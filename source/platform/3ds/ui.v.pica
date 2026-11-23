@@ -1,0 +1,18 @@
+; Bottom-screen text (bottom_c3d.c): positions arrive in clip space, the
+; colour is a fixed attribute. No uniforms and no constants, so binding this
+; program never changes the PVR shader's uniform registers.
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+.alias inpos v0
+.alias intc  v1
+.alias inclr v2
+
+.proc main
+	mov outpos, inpos
+	mov outtc0, intc
+	mov outclr, inclr
+	end
+.end

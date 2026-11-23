@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.png binary
+*.rsf text
+*.pica text
+third_party/pl_mpeg/pl_mpeg.h linguist-vendored
+source/core/natives/pl_mpeg_sa.h linguist-generated
+source/core/hw/gameid_tab.h linguist-generated

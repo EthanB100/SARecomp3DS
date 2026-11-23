@@ -1,0 +1,9 @@
+# The Python packages some tools need: python -m pip install -r tools/requirements.txt
+# numpy: tools/packaging/bnrcheck.py --render, tools/recomp/sh4static.py, tools/research/census_funcs.py,
+# tools/research/fastcheck.py (its page and audio comparisons).
+# Pillow: tools/packaging/mkbottom.py, tools/packaging/mkbanner.py --image and --layers, bnrcheck.py --render,
+# tools/research/fastcheck.py (its page pictures).
+# The other tools use the standard library only. Tested with Python 3.12, numpy 2.5 and Pillow 12.3 (the ranges
+# below keep to those major versions).
+numpy>=2.5,<3
+Pillow>=12.3,<13

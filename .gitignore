@@ -1,0 +1,107 @@
+build/
+*.3dsx
+*.smdh
+*.elf
+*.map
+# never commit game data (the bracket forms match both cases, also on a case-sensitive file system: the disc's
+# own names are upper case, IP.BIN, *.SFD, *.ADX)
+*.[bB][iI][nN]
+*.[rR][aA][wW]
+*.[gG][dD][iI]
+dist/
+# generated from the game's code (tools/recomp/sh4recomp.py); not committed
+source/recomp/recomp_*.c
+source/recomp/arm7_static.inc
+source/recomp.new/
+# the fast set (tools/regen_tables.sh --untimed): generated too, never committed
+source/recomp_fast*/
+source/recomp_fast*.new/
+# any generated include made from the game's code (an old checkout may still hold one)
+*_gen.inc
+# bottom-screen pictures (tools/packaging/mkbottom.py output; the pictures may be copyrighted art)
+*.bg
+# traces and dumps contain game code / data
+*.satb
+*.ppm
+*.wav
+*.mp3
+# local tool settings and worktrees
+.claude/
+# the HOME Menu banner sound, banner picture and app icon (may be game audio or art; see docs/BUILDING.md)
+assets/
+# written by build.sh
+source/platform/3ds/build_id.h
+*.cia
+*.bnr
+__pycache__/
+
+# --- never commit game data, personal data or machine settings ---
+# disc images and their containers
+*.[iI][sS][oO]
+*.[cC][dD][iI]
+*.[cC][hH][dD]
+*.[cC][uU][eE]
+*.nrg
+*.mds
+*.mdf
+*.zip
+*.7z
+# console firmware dumps (the DSP firmware comes from your own console)
+*.cdc
+# Azahar / emulator save states and memory cards
+*.cst
+*.sav
+*.vmu
+*.vms
+*.dci
+*.nvmem
+vmu_*.bin
+# pictures and other media (the bottom-screen pictures and screenshots may be copyrighted); the two committed
+# CIA icons are the only exceptions
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+*.tga
+*.dds
+*.mp4
+*.m1v
+*.mpg
+*.ogg
+*.[aA][dD][xX]
+!cia/icon.png
+!cia/icon-hwtest.png
+# run logs, replay logs and local session folders outside build/ (a log is a recording of someone's play)
+*.log
+log.txt
+log_prev.txt
+*_log.txt
+frames.csv
+logs/
+/data/
+# what the 3DS writes beside the log: a recording to replay, the boot header, the crash and hang reports
+replay.txt
+boot.txt
+crash.txt
+crash_resume.txt
+hang.txt
+# crash dumps (Luma3DS) and files extracted from the disc (movies, compressed files, textures)
+*.dmp
+*.[sS][fF][dD]
+*.[pP][rR][sS]
+*.[pP][vV][mM]
+*.[pP][vV][rR]
+# host runner and tool outputs written into the folder they run in (lists and pages derived from the game)
+hud_split.txt
+*.pages
+*.profraw
+*.profdata
+state.pkl
+static_state.json
+# this machine's settings (tools/local.env.example documents every key), and copies of them
+tools/local.env
+tools/local.env.*
+!tools/local.env.example
+# private notes, never committed
+*.local.md

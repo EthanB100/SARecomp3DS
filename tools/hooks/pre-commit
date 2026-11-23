@@ -1,0 +1,21 @@
+#!/bin/sh
+# Sample pre-commit hook: refuses a commit that stages game data or personal data (tools/check_public.py).
+#
+# Install once per clone (it then works in every worktree of that clone):
+#     git config core.hooksPath tools/hooks
+# git runs it on `git commit`; cherry-picks, rebases and merges without conflicts do not run it, so check those
+# with `python -I tools/check_public.py --commits-content <range>`. It uses SA_PYTHON (environment or tools/local.env)
+# if set, else the first of python3, python and py that runs Python 3. With no working Python 3 the commit is refused.
+# To check the author address too, set SA_CHECK_IDENTITY=1 and, for the addresses you do publish under,
+# SA_ALLOWED_EMAILS (both in the environment or in tools/local.env). To skip it once, in an emergency:
+# git commit --no-verify (do not commit game data).
+root=$(git rev-parse --show-toplevel) || exit 1
+. "$root/tools/localenv.sh"   # tools/local.env's values (SA_PYTHON), the environment's win
+py=${SA_PYTHON:-}
+if [ -z "$py" ]; then
+    for p in python3 python py; do  # the first that runs Python 3 (Windows' python3 may be the Store stub)
+        q=$(command -v "$p" 2>/dev/null) && "$q" -c "import sys; sys.exit(sys.version_info < (3,))" >/dev/null 2>&1 && { py=$q; break; }
+    done
+fi
+[ -n "$py" ] || { echo "pre-commit: no working Python 3 found (set SA_PYTHON); commit refused" >&2; exit 1; }
+exec "$py" -I "$root/tools/check_public.py" --staged

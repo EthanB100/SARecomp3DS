@@ -1,0 +1,212 @@
+# makerom v0.19.0 RSF of sarecomp3ds, the app (homebrew CIA for the New 3DS, Luma3DS). The Old 3DS is not
+# supported: its values below (SystemMode 80MB) let the CIA install there and say that it needs a New 3DS, and
+# serve a manual Old 3DS table build (its own small generated set: docs/ROADMAP.md).
+# Build: tools/packaging/build_cia.sh (makerom -f cia -target t -exefslogo -rsf cia/sarecomp3ds.rsf -elf -icon -banner)
+# The one RSF: it carries the app's identity, and tools/packaging/build_cia.sh --hwtest makes the hardware test's
+# RSF from it (dist/sarecomp3ds-hwtest.rsf: its own Title, ProductCode and UniqueId), so every other field is
+# changed here only.
+# Verified with makerom v0.19.0 + tools/packaging/ciainfo.py: Old 3DS mode 3 (80 MB; tools/packaging/build_cia.sh --o3ds-mode 96
+# gives mode 2), New 3DS mode 1 (124 MB),
+# 804 MHz + L2, kernel flags 0x216d (core 2), MaxCpu 0xD9, kernel 2.44, title ID 000400000FF35E00.
+
+BasicInfo:
+  Title                   : "SA3DS"        # exheader process name, only the first 8 chars are used
+  ProductCode             : "CTR-H-SA3DS"  # any string <=16 chars thanks to FreeProductCode
+  Logo                    : Homebrew       # Nintendo / Licensed / Distributed / iQue / iQueForSystem / Homebrew / HomebrewLegacy / None
+
+TitleInfo:
+  Category                : Application
+  UniqueId                : 0xFF35E        # 0xFF000-0xFF3FF "prototype" range (no gift fanfare) -> title ID 000400000FF35E00
+
+Option:
+  UseOnSD                 : true           # SD title (title ID high 00040000)
+  FreeProductCode         : true
+  MediaFootPadding        : false
+  EnableCrypt             : false          # never encrypt homebrew CIAs
+  EnableCompress          : false          # NEVER true: the BLZ footer holds the compressed length in 24 bits (16 MiB); the code compresses to ~25 MB, the length wraps and the CIA runs garbage at 0x100000. tools/packaging/ciacheck.py checks it
+
+AccessControlInfo:
+  CoreVersion                   : 2
+  DescVersion                   : 2
+  ReleaseKernelMajor            : "02"
+  ReleaseKernelMinor            : "44"     # 2.44 = FW 8.0: process gets the NEW linear mapping (0x30000000), like a .3dsx under Luma hbldr (mGBA/RetroArch use "33")
+
+  UseExtSaveData                : false
+  FileSystemAccess:
+    - DirectSdmc                           # also sets the ARM9 "UseDirectSdmc" capability
+    - DirectSdmcWrite
+
+  # Process settings
+  MemoryType                    : Application
+  ResourceLimitCategory         : Application
+  SystemMode                    : 80MB     # Old 3DS: APPMEMTYPE 3 ("Dev2"), 80 MiB APPLICATION, 28 MiB SYSTEM.
+                                           # 96MB (Dev1) left HOME Menu only 12 MiB: it crashed switching modes on a real Old 3DS
+  IdealProcessor                : 0        # main thread on core 0 (appcore)
+  AffinityMask                  : 1
+  Priority                      : 16       # makerom adds 32 for applications -> main thread prio 0x30
+  MaxCpu                        : 0xD9     # core-1 CPU-time descriptor: bit7 = "multi" preemption, max 89 % (same value Luma's hbldr gives every .3dsx); lets APT_SetAppCpuTimeLimit(80) succeed
+  HandleTableSize               : 0x200
+  DisableDebug                  : false
+  EnableForceDebug              : false
+  CanWriteSharedPage            : true
+  CanUsePrivilegedPriority      : false
+  CanUseNonAlphabetAndNumber    : true
+  PermitMainFunctionArgument    : true
+  CanShareDeviceMemory          : true     # as in buildtools/RetroArch templates (mGBA and Luma hbldr leave it off; harmless)
+  RunnableOnSleep               : false
+  SpecialMemoryArrange          : false    # keep code at 0x00100000 (ELF is linked there)
+
+  # New 3DS only (ignored by Old 3DS)
+  SystemModeExt                 : 124MB    # APPMEMTYPE 6 = the New 3DS boot default: no reboot needed. 178MB = APPMEMTYPE 7 (reboot)
+  CpuSpeed                      : 804MHz
+  EnableL2Cache                 : true
+  CanAccessCore2                : true     # kernel flag 0x2000: threadCreate(..., core 2) allowed
+
+  # Virtual address mappings
+  IORegisterMapping:
+    - 1ff00000-1ff7ffff                    # DSP memory
+  MemoryMapping:
+    - 1f000000-1f5fffff:r                  # VRAM, read-only
+
+  # Accessible SVCs <Name>: <ID>. 1-62 (libctru's runtime and the app; 62 = ControlPerformanceCounter, the hardware
+  # test's PMU lines), 71-88 (ports and sessions, interrupts, the process data cache: the app calls 84). The
+  # template's 96-125 (the debugger, other processes' memory, code sets and processes, resource limits, Backdoor,
+  # KernelSetState) are not granted: nothing calls them. 71-81 and 85-88 may go too once a console has booted
+  # without them.
+  SystemCallAccess:
+    ControlMemory: 1
+    QueryMemory: 2
+    ExitProcess: 3
+    GetProcessAffinityMask: 4
+    SetProcessAffinityMask: 5
+    GetProcessIdealProcessor: 6
+    SetProcessIdealProcessor: 7
+    CreateThread: 8
+    ExitThread: 9
+    SleepThread: 10
+    GetThreadPriority: 11
+    SetThreadPriority: 12
+    GetThreadAffinityMask: 13
+    SetThreadAffinityMask: 14
+    GetThreadIdealProcessor: 15
+    SetThreadIdealProcessor: 16
+    GetCurrentProcessorNumber: 17
+    Run: 18
+    CreateMutex: 19
+    ReleaseMutex: 20
+    CreateSemaphore: 21
+    ReleaseSemaphore: 22
+    CreateEvent: 23
+    SignalEvent: 24
+    ClearEvent: 25
+    CreateTimer: 26
+    SetTimer: 27
+    CancelTimer: 28
+    ClearTimer: 29
+    CreateMemoryBlock: 30
+    MapMemoryBlock: 31
+    UnmapMemoryBlock: 32
+    CreateAddressArbiter: 33
+    ArbitrateAddress: 34
+    CloseHandle: 35
+    WaitSynchronization1: 36
+    WaitSynchronizationN: 37
+    SignalAndWait: 38
+    DuplicateHandle: 39
+    GetSystemTick: 40
+    GetHandleInfo: 41
+    GetSystemInfo: 42
+    GetProcessInfo: 43
+    GetThreadInfo: 44
+    ConnectToPort: 45
+    SendSyncRequest1: 46
+    SendSyncRequest2: 47
+    SendSyncRequest3: 48
+    SendSyncRequest4: 49
+    SendSyncRequest: 50
+    OpenProcess: 51
+    OpenThread: 52
+    GetProcessId: 53
+    GetProcessIdOfThread: 54
+    GetThreadId: 55
+    GetResourceLimit: 56
+    GetResourceLimitLimitValues: 57
+    GetResourceLimitCurrentValues: 58
+    GetThreadContext: 59
+    Break: 60
+    OutputDebugString: 61
+    ControlPerformanceCounter: 62
+    CreatePort: 71
+    CreateSessionToPort: 72
+    CreateSession: 73
+    AcceptSession: 74
+    ReplyAndReceive1: 75
+    ReplyAndReceive2: 76
+    ReplyAndReceive3: 77
+    ReplyAndReceive4: 78
+    ReplyAndReceive: 79
+    BindInterrupt: 80
+    UnbindInterrupt: 81
+    InvalidateProcessDataCache: 82
+    StoreProcessDataCache: 83
+    FlushProcessDataCache: 84
+    StartInterProcessDma: 85
+    StopDma: 86
+    GetDmaState: 87
+    RestartDma: 88
+
+  # Services (max 34): what the app and libctru open. APT:U (applet, CPU time), cfg:u (the console model), dsp::DSP
+  # (sound), fs:USER (the SD card), gsp::Gpu (graphics), hid:USER and ir:rst (buttons; libctru's hidInit opens ir:rst
+  # for ZL, ZR and the C-stick), mcu::HWC and ptm:u (the battery line), ptm:sysm (the New 3DS clock and L2), and
+  # gsp::Lcd (the screens' own service: nothing opens it today; kept from the template). No network, camera,
+  # microphone, friends, SpotPass, StreetPass, notification, title-management or NVRAM service.
+  ServiceAccessControl:
+    - APT:U
+    - cfg:u
+    - dsp::DSP
+    - fs:USER
+    - gsp::Gpu
+    - gsp::Lcd
+    - hid:USER
+    - ir:rst
+    - mcu::HWC
+    - ptm:sysm
+    - ptm:u
+
+SystemControlInfo:
+  SaveDataSize: 0KB
+  RemasterVersion: 0
+  StackSize: 0x4000                       # initial stack only: libctru moves main() onto a __stacksize__ (32 KiB) block in the heap (stack_adjust.s)
+
+  # Sysmodules present on every Old and New 3DS (act, nfc, qtm deliberately left out: a missing module hangs at the logo)
+  Dependency:
+    ac: 0x0004013000002402
+    am: 0x0004013000001502
+    boss: 0x0004013000003402
+    camera: 0x0004013000001602
+    cecd: 0x0004013000002602
+    cfg: 0x0004013000001702
+    codec: 0x0004013000001802
+    csnd: 0x0004013000002702
+    dlp: 0x0004013000002802
+    dsp: 0x0004013000001a02
+    friends: 0x0004013000003202
+    gpio: 0x0004013000001b02
+    gsp: 0x0004013000001c02
+    hid: 0x0004013000001d02
+    http: 0x0004013000002902
+    i2c: 0x0004013000001e02
+    ir: 0x0004013000003302
+    mcu: 0x0004013000001f02
+    mic: 0x0004013000002002
+    ndm: 0x0004013000002b02
+    news: 0x0004013000003502
+    nim: 0x0004013000002c02
+    nwm: 0x0004013000002d02
+    pdn: 0x0004013000002102
+    ps: 0x0004013000003102
+    ptm: 0x0004013000002202
+    ro: 0x0004013000003702
+    socket: 0x0004013000002e02
+    spi: 0x0004013000002302
+    ssl: 0x0004013000002f02

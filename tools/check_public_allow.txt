@@ -1,0 +1,18 @@
+# tools/check_public_allow.txt - false alarms of tools/check_public.py, one per line: CHECK PATH-GLOB  # reason
+# Game data is never listed here. Add a line only for a file you wrote or a licensed third-party file.
+bin    cia/icon.png                 # drawn by tools/packaging/mkicon.py (the words SA 3DS on a gradient), no game art
+bin    cia/icon-hwtest.png          # drawn by tools/packaging/mkicon.py (the words SA TEST on a gradient), no game art
+hex    source/core/natives/pl_mpeg_sa.h     # pl_mpeg's MPEG-1 code tables (MIT), generated from third_party/pl_mpeg by tools/packaging/pl_mpeg_sa_gen.py
+numrun source/core/natives/pl_mpeg_sa.h     # the same tables
+hex    third_party/pl_mpeg/pl_mpeg.h  # pl_mpeg's MPEG-1 code tables (MIT, third party)
+numrun third_party/pl_mpeg/pl_mpeg.h  # the same tables
+hex    tools/research/libm_check.c           # edge-case float bit patterns for the libm self-check (IEEE 754 values)
+numrun tools/research/libm_check.c           # the same values
+hex    source/platform/host/hud_split.c  # libctru's 8x8 console font k_font[95][8] (zlib, notice in THIRD_PARTY_NOTICES.md)
+numrun source/platform/host/hud_split.c  # the same font
+b64    tools/packaging/mkbanner.py            # bannertool's 0x1580-byte CGFX banner template, zlib + base64 (MIT, notice in the file and THIRD_PARTY_NOTICES.md)
+numrun source/core/natives/game_native2.c   # k_g2_ranges: hashed code ranges {start, length, FNV-1a}, addresses and hashes, no game bytes
+numrun source/core/sh4.c            # ftrc_selfcheck's IEEE 754 double edge values (0x41DFFFFFFFC00000 = 2147483647.0, ...)
+numrun source/core/game/warp_targets.c   # k_story: each character's stage order for the Menu (its own level numbers)
+numrun tests/yuv_tex_check.c        # the YUV texture check's test sizes and strides
+numrun source/core/game/sceneskip_table.c   # the scene skip: event ids, story-flag numbers and values, code-window lengths and FNV-1a hashes (a description of behaviour, no game bytes)

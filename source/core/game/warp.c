@@ -1,0 +1,1433 @@
+/* The warp machine (warp.h). Built on the warp primitives of
+ * sawarp.c (the game variables and sa_write) and the scene classifier
+ * (scene.c, the results latch). Reads guest RAM and counts boundaries;
+ * never host time, the RTC, the speed or the SD card.
+ *
+ * States: IDLE, ARMED (waiting for a safe moment), REQUESTED (the game's
+ * level change is under way), back to IDLE with an outcome.
+ *
+ * ARMED to REQUESTED, at the first boundary where one holds:
+ *   redirect  the game itself asks to leave (exit request 3, level state
+ *             0xF, game mode 4/5, no VMS save, no movie): only the next level
+ *             and act are written (the bot's most-used path, the safest);
+ *   free      free play (game mode 4/5, level state 0xF, control and player
+ *             1's controller on, no event, no exit request, no save, no
+ *             movie, not in the results) for CALM_FRAMES boundaries in a
+ *             row: next level, next act and exit request 3, the way
+ *             SetNextLevelAndAct does;
+ *   forced    no free play for FORCE_FRAMES boundaries, but the level runs
+ *             (level state 0xF, no event, no exit request, no save, no
+ *             movie, not in the results) and has for CALM_FRAMES boundaries
+ *             in a row (not in a gap between two events): the same writes
+ *             (Sky Chase, boss-free stretches with control off).
+ *   A same-level warp (another act of the level the player is in) made
+ *   directly skips the level load; only an adventure field's area changes
+ *   that way, and only where a probe ran that step (warp_targets.h
+ *   direct_from). Another section of a stage, a boss or a sub-game, and an
+ *   unprobed area, go through a field first: Station Square area 1 (Mystic
+ *   Ruins area 1 from Station Square), then the target from there with a
+ *   level load, both logged (a stage's act change starts none of the
+ *   section's own tasks: Twinkle Park 2 had no ground). With the upgrades assist's
+ *   WARP_UPG_WARPED a probed same-level warp goes through the field too while
+ *   an upgrade flag of the character is missing (it keeps the player object,
+ *   so the flags would not reach the player).
+ *
+ * REQUESTED:
+ *   neutral input from the request until the level state leaves 0xF (at
+ *   most NEUTRAL_MAX fields; the platform applies it and logs it as input:);
+ *   began     level state 9 or 0x11 seen, or the level or act changed
+ *             (a pause or a death on the request's field is not a change);
+ *   door      at the first boundary after began in the target, when it is a stage whose
+ *             Quit returns to the previous level (warp_doors.h): the previous level and
+ *             act are written as the stage's door for the character, each only when it
+ *             differs (and entrance 0 where the character has no door record there);
+ *             a request to a field writes entrance 0 with its other writes (only when
+ *             it differs). Not for the warp bot's requests (door_step);
+ *   redirect  the game asks for another level on the way: the destination
+ *             is written again;
+ *   arrived   began, level state 0xF in the target level (for a same-level
+ *             target: in the target act), and control on or START_LATE
+ *             boundaries there (long boss intros); another act counts as
+ *             arrived-other;
+ *   rejected  not begun, level state 0xF, the request untouched (exit
+ *             request 3 and the destination still in place) for
+ *             REJECT_FRAMES boundaries: the old values are written back
+ *             (withdrawn), so a stale request cannot fire later;
+ *   failed    not arrived REQ_TIMEOUT boundaries after the request (not
+ *             while stuck in a start or a load); withdrawn if untouched;
+ *   hung      level state 4 or 0x15/0x16 for HANG_FRAMES boundaries in game
+ *             mode 4/5 (the badge says GAME STUCK; the Menu says how to quit);
+ *   cancelled the game left the story (game mode 1, 8, 0xA, 0xB), an attract
+ *             demo of the title screen runs (the demo flag, in game modes 4/5)
+ *             or, while armed, by command. Nothing is written.
+ * Demos are no story: no warp is armed and no assist writes there.
+ *
+ * Log lines (warp.h has the convention; N = boundary, K = request):
+ *   commands (also fed to the machine again by the host's shadow check):
+ *     warp: frame N req K char C chosen (applied at the story start)
+ *     warp: frame N req K char C refused (why)
+ *     warp: frame N req K armed level L act A char C at l,a mode M lstate S event E via V[ direct][ as C]
+ *     warp: frame N req K refused level L act A via V[ direct] (why)
+ *     warp: frame N req K cancelled by command | cancel ignored (why)
+ *     warp: frame N lives refill on|off; extras on|off; upgrades on|off; upgrades after the first warp;
+ *       bot mode on|off; follower on|off; tails follows on|off; end session
+ *   boundary lines:
+ *     warp: frame N req K char C applied at story start (was X)
+ *     warp: frame N story start (character X)
+ *     warp: frame N req K char C applied at story start (was X)   (also a warp as another character, warp_arm_as)
+ *     warp: frame N req K story restarted (character X, not written): end the session
+ *     warp: frame N req K waiting <reason>        (once per change of reason)
+ *     warp: frame N req K route via level L act A (why: another section of a stage: a level load starts it, or
+ *       not probed (a field's area), or the upgrades need a level load, or
+ *       "a Chao garden: the quit to the title starts there", a warp as another character from a stage)
+ *     warp: frame N req K press START (pause) | UP (pause menu: Quit) | START (Quit)
+ *       (a warp as another character, "the drive" below: the first field of each press)
+ *     warp: frame N req K story start as C from the title (character X)   (then the pokes char_as, story_start)
+ *     warp: frame N req K failed (the game did not pause | the pause menu did not answer | the game left the level
+ *       while pausing | the game did not stay paused | the quit did not reach the title | the story did not start[:
+ *       the title came back] | the story did not reach its first level)
+ *     warp: frame N req K request level L act A how free|forced|redirect|start
+ *     warp: frame N req K level change began (level state S)
+ *     warp: frame N req K redirect (the game asked for L,A)
+ *     warp: frame N req K route-arrived|arrived|arrived-other level L act A char C mode M after T[ ...]
+ *       (" (no control yet)" when it arrived by START_LATE; then, as reached means played:)
+ *     warp: frame N req K gameplay level L act A after T
+ *     warp: frame N req K left level L act A without gameplay[ (another warp)]
+ *     warp: frame N req K rejected (...): withdrawn
+ *     warp: frame N req K failed (...) now level L act A mode M lstate S[: withdrawn]
+ *     warp: frame N req K hung (level state S for 4800 frames) level L act A
+ *     warp: frame N hang over (level state S)
+ *     warp: frame N req K cancelled (left the story: mode M) | (story restarted)
+ *       | (attract demo: mode M level L act A)
+ *     warp: frame N upgrades applied char C (start|free|level, W writes)
+ *       (start, free: WARP_UPG_ONCE, once; level: WARP_UPG_WARPED, at a level start that wrote any)
+ *   poke: frame N wB AAAAAAAA VALUE old OLD req K why     (B = 8, 16, 32; why: next_level, next_act, exit_req and
+ *       entrance at a request; prev_level, prev_act, entrance at its door, e.g.
+ *       poke: frame N w16 8C7492F6 0021 old 001A req 2 prev_level; the follower setting's poke:
+ *       poke: frame N w8 8C7998A8 01 old 00 req 0 follower:story_flag_48; the tails setting's:
+ *       poke: frame N w32 8C78C18C 00000001 old 00000000 req 0 option:tails_home) */
+#include "core/game/warp.h"
+#include "core/game/warp_doors.h"
+#include "core/game/warp_targets.h"
+#include "core/game/warp_upgrades.h"
+#include "core/game/sawarp.h"
+#include "core/game/scene.h"
+#include "core/hw/dc_hw.h" /* DC_BTN_* (the drive's presses) */
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CALM_FRAMES 30
+#define FORCE_FRAMES 600
+#define REJECT_FRAMES 600
+#define REQ_TIMEOUT 4800
+#define START_LATE 3600
+#define HANG_FRAMES 4800
+#define NEUTRAL_MAX 10
+#define LIVES_MIN 4
+#define BADGE_OK 180
+#define BADGE_BAD 300
+#define MAX_LEVEL 43
+/* the drive of a warp as another character (drive_step): a press lasts PRESS_LEN fields; START every PAUSE_EVERY
+ * boundaries until the game pauses; in the pause menu Up at MENU_UP, START at MENU_OK; at most DRIVE_TRIES of each;
+ * at most DRIVE_ROUNDS returns from the pause to the wait for free play. Every phase in which the drive holds the
+ * player's input has a bound of its own, in boundaries spent in the phase whatever the game does (drive_bound): the
+ * pause PAUSE_MAX, its menu MENU_MAX, the quit to the title QUIT_MAX (a Chao garden's save takes 383), the story
+ * start START_MAX (normally 1-2), the story's opening up to its first level start OPEN_MAX boundaries without a
+ * scene (an event or a movie: Knuckles' opening movie takes 973, a story resumed from a played card may begin with a
+ * long scene; neither is counted there) and OPEN_ALL_MAX boundaries in all (five minutes: a scene that never ends) */
+#define PRESS_LEN 2
+#define PAUSE_EVERY 60
+#define MENU_UP 30
+#define MENU_OK 50
+#define DRIVE_TRIES 4
+#define DRIVE_ROUNDS 4
+#define PAUSE_MAX 600
+#define MENU_MAX 600
+#define QUIT_MAX 1200
+#define START_MAX 600
+#define OPEN_MAX 2400
+#define OPEN_ALL_MAX 18000
+
+enum { HOW_FREE, HOW_FORCED, HOW_REDIRECT, HOW_START };
+/* the upgrades assist in WARP_UPG_ONCE (once per session): before the first story start; waiting for the
+ * first level start without a player; the fallback (a player existed first: at the first free play); done.
+ * WARP_UPG_WARPED needs no state of its own: W.warped and the flag bytes themselves. */
+enum { UPG_NONE, UPG_WAIT, UPG_FALLBACK, UPG_DONE };
+static const char *const k_how[] = {"free", "forced", "redirect", "start"};
+
+typedef struct Snap {
+    SceneInfo si; /* mode, ls, lv, act, ev, ctrl, p1, vcb, vms, results, movie */
+    u32 next_lv, next_act, ch, exitreq;
+    s32 lives;
+} Snap;
+
+typedef struct Wrote { u32 addr; int size; u32 val, old; const char *why; } Wrote;
+
+static struct {
+    WarpPokeFn poke_cb;
+    WarpLogFn log_cb;
+    int on, dry, bot, lives, upgrades, extras, follower, ended;
+    int no_tails;           /* the tails setting is off (warp_set_tails(0)): the word at every level start */
+    int tails_wrote;        /* the word holds the 1 this machine wrote (cleared when it reads 0) */
+    u32 frame, req_n, pokes;
+    /* session character */
+    int sess_char, char_state;
+    u32 char_req, starts, prev_mode;
+    int have_prev;
+    /* the request */
+    int state, via;
+    u32 req;
+    int lv, act;   /* the target */
+    int dlv, dact; /* where the current leg goes (the field while routing) */
+    int as;        /* the request's character (warp_arm_as), -1: the game's own */
+    int as_start;  /* the armed warp waits for a story start, where the machine writes its character */
+    int as_used;   /* a story start has been given a warp's character (the upgrades then follow the character played) */
+    int drive;     /* while as_start: WARP_DRIVE_* (drive_step: the machine takes the game to that story start) */
+    u32 dr_n;      /* boundaries in the drive's phase (its presses' timing) */
+    int dr_ph;     /* drive_bound: the phase counted (WARP_DRIVE_*), its boundaries so far (the opening's without a
+                      scene) and its boundaries in all */
+    u32 dr_hold, dr_all;
+    int dr_rounds; /* returns from PAUSE or MENU to WAIT (DRIVE_ROUNDS) */
+    int dr_failed; /* the last outcome is the drive's failure (WarpStatus.drive_failed): its phase */
+    int dr_tries;
+    int title_done; /* the story start was asked for at the title (the character and game mode 0x10 written) */
+    int open;      /* the story start has begun: the warp is requested at its first level start */
+    u32 pad;       /* the buttons the drive presses in the next field (WarpStatus.pad) */
+    int routing, routed;
+    u32 calm, noplay, fcalm;
+    int wait, wait_logged;
+    u32 req_at, from_lv, from_act, in_level, untouched;
+    u32 armed_at; /* the boundary the current wait began (the arming, or a routed warp's field): WarpStatus.waited */
+    int how, same_level, began;
+    int door_done; /* the request's door write (door_step) has run */
+    Wrote wr[4];   /* next_level, next_act, exit_req, entrance */
+    int nwr;
+    u32 neutral;
+    int outcome;
+    u32 outcome_frame, outcome_seq;
+    /* hang */
+    u32 hang_n;
+    int played;             /* the last arrival has seen gameplay (or the watch ended) */
+    u32 watch_lv, watch_act, watch_req, watch_at;
+    int hung;
+    int upg;                /* the upgrades assist: UPG_* */
+    int warped;             /* a boundary has ended with a request in flight (never cleared): WarpStatus.warped */
+    SceneCtx sc;
+    /* dry mode: what was "written" this boundary (the old value of a later write) */
+    struct { u32 addr; int size; u32 val; } ov[16];
+    int nov;
+} W;
+
+static void wlog(const char *fmt, ...) {
+    char b[320];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    if (W.log_cb) W.log_cb(b);
+}
+
+static u32 rd(u32 a, int size) {
+    if (W.dry)
+        for (int i = W.nov - 1; i >= 0; i--)
+            if (W.ov[i].addr == a && W.ov[i].size == size) return W.ov[i].val;
+    return sa_rd(a, size);
+}
+
+static int allowed(u32 a, int size) {
+    if (size == 2 && (a == SA_V_NEXT_LEVEL || a == SA_V_NEXT_ACT || a == SA_V_EXIT_REQ || a == SA_V_CHAR)) return 1;
+    if (size == 2 && (a == SA_V_PREV_LEVEL || a == SA_V_PREV_ACT || a == SA_V_ENTRANCE)) return 1; /* door_step */
+    if (size == 1 && (a == SA_V_LIVES || a == SA_V_EF_STORY_SONIC)) return 1;
+    if (size == 4 && a == SA_V_GAMEMODE) return 1; /* drive_title: 0x10 at the title's first boundary only */
+    if (size == 4 && a == SA_V_NO_FOLLOWER) return 1;
+    for (const WarpUpgrade *u = g_warp_upgrades; u->ch != 0xFF; u++)
+        if (u->addr == a && u->size == size) return 1;
+    return 0;
+}
+
+/* The machine's only write path: the callback, the log line, then sa_write. */
+static void poke(u32 a, int size, u32 val, u32 req, const char *why) {
+    if (!allowed(a, size)) { /* a bug in this file: never write outside the table */
+        wlog("warp: frame %u poke refused (address %08X size %d is not a warp variable)", (unsigned)W.frame,
+             (unsigned)a, size);
+        return;
+    }
+    u32 mask = size == 1 ? 0xFFu : size == 2 ? 0xFFFFu : 0xFFFFFFFFu;
+    val &= mask;
+    u32 old = rd(a, size);
+    if (W.poke_cb) W.poke_cb(W.frame, a, size, val, old, req, why);
+    wlog("poke: frame %u w%d %08X %0*X old %0*X req %u %s", (unsigned)W.frame, size * 8, (unsigned)a, size * 2,
+         (unsigned)val, size * 2, (unsigned)old, (unsigned)req, why);
+    if (W.dry) {
+        if (W.nov < (int)(sizeof W.ov / sizeof W.ov[0])) {
+            W.ov[W.nov].addr = a;
+            W.ov[W.nov].size = size;
+            W.ov[W.nov].val = val;
+            W.nov++;
+        }
+    } else sa_write(a, size, val);
+    W.pokes++;
+}
+
+/* a write of the current request, remembered for a withdrawal */
+static void poke_req(u32 a, u32 val, const char *why) {
+    if (W.nwr < (int)(sizeof W.wr / sizeof W.wr[0])) {
+        W.wr[W.nwr].addr = a;
+        W.wr[W.nwr].size = 2;
+        W.wr[W.nwr].val = val & 0xFFFFu;
+        W.wr[W.nwr].old = rd(a, 2);
+        W.wr[W.nwr].why = why;
+        W.nwr++;
+    }
+    poke(a, 2, val, W.req, why);
+}
+
+static void snap(Snap *s) {
+    scene_read(&W.sc, &s->si);
+    s->next_lv = rd(SA_V_NEXT_LEVEL, 2);
+    s->next_act = rd(SA_V_NEXT_ACT, 2);
+    s->ch = rd(SA_V_CHAR, 2);
+    s->exitreq = rd(SA_V_EXIT_REQ, 2);
+    s->lives = (s8)rd(SA_V_LIVES, 1);
+}
+
+static int in_level_mode(u32 mode) { return mode == 4 || mode == 5; }
+static int left_story_mode(u32 mode) { return mode == 1 || mode == 8 || mode == 0xA || mode == 0xB; }
+/* In the player's story: a level or field (game mode 4/5) that is not an attract-mode demo. The
+ * title screen's demos (after GAME OVER, Quit or an ending, or just left idle) run in game modes
+ * 4/5 too, with the demo flag set (u32 0x8C1BFD60, scene.h): no warp, no assist writes there. The
+ * flag is cleared when the title loads again, before any story start. */
+static int in_story(const SceneInfo *si) { return in_level_mode(si->mode) && !si->demo; }
+static int hang_state(const SceneInfo *si) {
+    return in_story(si) && (si->ls == 4 || si->ls == 0x15 || si->ls == 0x16);
+}
+
+static const char *via_text(int via) {
+    switch (via & WARP_VIA_MASK) {
+    case WARP_VIA_MENU: return "menu";
+    case WARP_VIA_SCRIPT: return "script";
+    case WARP_VIA_BOT: return "bot";
+    default: return "?";
+    }
+}
+
+const char *warp_refusal_text(int ref) {
+    static const char *const t[WARP_REF_N] = {
+        "ok", "busy: a warp is in flight", "not in a story", "not offered for this character",
+        "the character is applied at the story start", "story restarted: end the session", "already there",
+        "no such level", "the character is already chosen", "not a character", "the story has started",
+        "the session has ended", "the game is stuck: end the session"};
+    return ref >= 0 && ref < WARP_REF_N ? t[ref] : "?";
+}
+
+const char *warp_wait_text(int w) {
+    static const char *const t[WARP_WAIT_N] = {"-",     "free play", "story", "save",   "movie", "pause",   "death",
+                                               "game over", "load", "event", "results", "exit", "control",
+                                               "story start"};
+    return w >= 0 && w < WARP_WAIT_N ? t[w] : "?";
+}
+
+void warp_init(WarpPokeFn poke_cb, WarpLogFn log_cb, int dry) {
+    memset(&W, 0, sizeof W);
+    W.poke_cb = poke_cb;
+    W.log_cb = log_cb;
+    W.dry = dry;
+    W.on = 1;
+    W.sess_char = -1;
+    W.as = -1;
+    W.played = 1;
+    W.wait = W.wait_logged = -1;
+    scene_ctx_init(&W.sc);
+    g_warp_extras = 0;
+}
+
+void warp_set_bot_mode(int on) {
+    W.bot = on != 0;
+    wlog("warp: frame %u bot mode %s", (unsigned)W.frame, W.bot ? "on" : "off");
+}
+
+/* ---- commands (input phase; they never write) -------------------------------------- */
+
+int warp_set_story_char(u32 frame, int ch) {
+    u32 req = ++W.req_n;
+    int ref = WARP_REF_OK;
+    if (W.ended) ref = WARP_REF_ENDED;
+    else if (W.char_state != WARP_CHAR_NONE) ref = WARP_REF_CHAR_SET;
+    else if (!warp_char_name(ch)) ref = WARP_REF_BAD_CHAR;
+    else if (W.starts > 0 && !(W.starts == 1 && W.have_prev && W.prev_mode == 0x10)) ref = WARP_REF_STARTED;
+    if (ref) {
+        wlog("warp: frame %u req %u char %d refused (%s)", (unsigned)frame, (unsigned)req, ch, warp_refusal_text(ref));
+        return ref;
+    }
+    W.sess_char = ch;
+    W.char_state = WARP_CHAR_PENDING;
+    W.char_req = req;
+    wlog("warp: frame %u req %u char %d chosen (applied at the story start)", (unsigned)frame, (unsigned)req, ch);
+    return 0;
+}
+
+int warp_arm(u32 frame, int lv, int act, int via) { return warp_arm_as(frame, lv, act, -1, via); }
+
+int warp_arm_as(u32 frame, int lv, int act, int as, int via) {
+    u32 req = ++W.req_n;
+    u32 mode = sa_rd32(SA_V_GAMEMODE), ls = sa_rd16(SA_V_LSTATE), clv = sa_rd16(SA_V_LEVEL), cact = sa_rd16(SA_V_ACT);
+    u32 ch = sa_rd16(SA_V_CHAR);
+    s32 ev = (s32)sa_rd32(SA_V_EVENT);
+    const char *direct = (via & WARP_VIA_DIRECT) ? " direct" : "";
+    char ast[16] = "";
+    if (as >= 0) snprintf(ast, sizeof ast, " as %d", as);
+    int ref = WARP_REF_OK;
+    if (W.ended) ref = WARP_REF_ENDED;
+    else if (lv < 0 || lv > MAX_LEVEL || act < 0 || act > 7) ref = WARP_REF_BAD_TARGET;
+    else if (as >= 0 && !warp_char_name(as)) ref = WARP_REF_BAD_CHAR;
+    else if (W.state != WARP_IDLE) ref = WARP_REF_BUSY;
+    else if (W.char_state == WARP_CHAR_RESTARTED) ref = WARP_REF_RESTARTED;
+    else if (W.char_state == WARP_CHAR_PENDING) ref = WARP_REF_CHAR_PENDING;
+    /* a menu warp from a hung level would wait for ever (a script or the bot may still try: the bot
+     * forces a request out of a level start) */
+    else if (W.hung && (via & WARP_VIA_MASK) == WARP_VIA_MENU) ref = WARP_REF_HUNG;
+    else if (!in_level_mode(mode) || sa_rd32(SA_V_DEMO)) ref = WARP_REF_NOT_STORY; /* a title demo is no story */
+    else if ((via & WARP_VIA_MASK) == WARP_VIA_MENU && !warp_target_offered(as >= 0 ? as : (int)ch, lv, act))
+        ref = WARP_REF_NOT_OFFERED;
+    else if (clv == (u32)lv && cact == (u32)act && (as < 0 || (u32)as == ch)) ref = WARP_REF_THERE;
+    if (ref) {
+        wlog("warp: frame %u req %u refused level %d act %d via %s%s (%s)%s", (unsigned)frame, (unsigned)req, lv, act,
+             via_text(via), direct, warp_refusal_text(ref), ast);
+        return -ref;
+    }
+    W.state = WARP_ARMED;
+    W.req = req;
+    W.lv = W.dlv = lv;
+    W.act = W.dact = act;
+    W.as = as;
+    W.as_start = as >= 0 && (u32)as != ch; /* another character: through the game's own story start */
+    W.drive = W.as_start ? WARP_DRIVE_WAIT : WARP_DRIVE_NONE;
+    W.dr_n = W.dr_hold = W.dr_all = 0;
+    W.dr_ph = WARP_DRIVE_NONE;
+    W.dr_rounds = W.dr_tries = W.dr_failed = 0;
+    W.title_done = W.open = 0;
+    W.pad = 0;
+    W.via = via;
+    W.calm = W.noplay = W.fcalm = 0;
+    W.wait = W.wait_logged = -1;
+    W.routing = W.routed = 0;
+    W.neutral = 0;
+    W.armed_at = frame;
+    wlog("warp: frame %u req %u armed level %d act %d char %u at %u,%u mode %X lstate %X event %d via %s%s%s",
+         (unsigned)frame, (unsigned)req, lv, act, (unsigned)ch, (unsigned)clv, (unsigned)cact, (unsigned)mode,
+         (unsigned)ls, (int)ev, via_text(via), direct, ast);
+    return (int)req;
+}
+
+static void finish(u32 frame, int outcome) {
+    W.state = WARP_IDLE;
+    W.outcome = outcome;
+    W.outcome_frame = frame;
+    W.outcome_seq++;
+    W.neutral = 0;
+    W.routing = 0;
+    W.as_start = 0;
+    W.drive = WARP_DRIVE_NONE;
+    W.title_done = W.open = 0;
+    W.pad = 0;
+    W.dr_failed = 0;
+}
+
+void warp_cancel(u32 frame) {
+    /* a warp as another character can be cancelled until the machine pauses the game (from then on it is in flight:
+     * the quit, the title and the story start follow). Only a drive that gives up in the pause menu (drive_bound,
+     * MENU_MAX) leaves it open, its cursor maybe on Quit: the buttons are the player's again, and the player chooses */
+    if (W.state == WARP_ARMED && (W.open || (W.as_start && W.drive != WARP_DRIVE_WAIT)))
+        wlog("warp: frame %u req %u cancel ignored (in flight)", (unsigned)frame, (unsigned)W.req);
+    else if (W.state == WARP_ARMED) {
+        wlog("warp: frame %u req %u cancelled by command", (unsigned)frame, (unsigned)W.req);
+        finish(frame, WARP_OUT_CANCELLED);
+    } else
+        wlog("warp: frame %u req %u cancel ignored (%s)", (unsigned)frame, (unsigned)W.req,
+             W.state == WARP_REQUESTED ? "in flight" : "nothing armed");
+}
+
+void warp_set_lives(int on) {
+    W.lives = on != 0;
+    wlog("warp: frame %u lives refill %s", (unsigned)W.frame, W.lives ? "on" : "off");
+}
+
+void warp_set_upgrades(int mode) {
+    if (mode == WARP_UPG_WARPED) {
+        W.upgrades = WARP_UPG_WARPED;
+        wlog("warp: frame %u upgrades after the first warp", (unsigned)W.frame);
+        return;
+    }
+    W.upgrades = mode != 0 ? WARP_UPG_ONCE : WARP_UPG_OFF;
+    wlog("warp: frame %u upgrades %s", (unsigned)W.frame, W.upgrades ? "on" : "off");
+}
+
+void warp_set_extras(int on) {
+    W.extras = on != 0;
+    g_warp_extras = W.extras;
+    wlog("warp: frame %u extras %s", (unsigned)W.frame, W.extras ? "on" : "off");
+}
+
+void warp_set_follower(int on) {
+    W.follower = on != 0;
+    wlog("warp: frame %u follower %s", (unsigned)W.frame, W.follower ? "on" : "off");
+}
+
+void warp_set_tails(int follows) {
+    W.no_tails = follows == 0;
+    wlog("warp: frame %u tails follows %s", (unsigned)W.frame, W.no_tails ? "off" : "on");
+}
+
+void warp_end(u32 frame) {
+    if (W.ended) return;
+    W.ended = 1;
+    wlog("warp: frame %u end session", (unsigned)frame);
+}
+
+/* ---- boundary steps ------------------------------------------------------------------ */
+
+static int wait_reason(const Snap *s) {
+    const SceneInfo *si = &s->si;
+    if (!in_story(si)) return WARP_WAIT_MODE;
+    if (si->vms) return WARP_WAIT_SAVE;
+    if (si->movie) return WARP_WAIT_MOVIE;
+    if (s->exitreq == 3 && si->ls == 0xF) return WARP_WAIT_EXIT; /* the game asks to leave: redirect */
+    if (si->ls == 0x10) return WARP_WAIT_PAUSE;
+    if (si->ls == 6 || si->ls == 8) return WARP_WAIT_DEATH;
+    if (si->ls == 0x12 || si->ls == 0x13) return WARP_WAIT_GAMEOVER;
+    if (si->ls != 0xF) return WARP_WAIT_LOAD;
+    if (si->ev != -1) return WARP_WAIT_EVENT;
+    if (si->results) return WARP_WAIT_RESULTS;
+    if (s->exitreq != 0) return WARP_WAIT_EXIT;
+    if (!(si->ctrl && si->p1)) return WARP_WAIT_CONTROL;
+    return WARP_WAIT_FREE;
+}
+
+static int forced_ok(const Snap *s) {
+    const SceneInfo *si = &s->si;
+    return in_story(si) && (si->ls == 0xF || (W.bot && si->ls == 4)) && si->ev == -1 && s->exitreq == 0 &&
+           !si->vms && !si->movie && !si->results;
+}
+
+static void left_unplayed(const char *why);
+
+/* the character whose upgrades the assist writes: the session character once applied, else the game's own */
+static int upg_char(const Snap *s) {
+    return W.char_state == WARP_CHAR_APPLIED && !W.as_used ? W.sess_char : (int)s->ch;
+}
+
+/* WARP_UPG_WARPED: the number of ch's upgrade flags that do not read their value yet */
+static void send_request(const Snap *s, int how);
+
+static int upg_missing(int ch) {
+    int n = 0;
+    for (const WarpUpgrade *u = g_warp_upgrades; u->ch != 0xFF; u++)
+        if (u->ch == (u32)ch && rd(u->addr, u->size) != u->bits) n++;
+    return n;
+}
+
+/* The door and entrance writes (warp_doors.h) are for the player's warps (the menu, a script); the warp bot chains
+ * stages and never quits, so its runs and recordings (the yardstick) stay as they were. */
+static int doors_on(void) { return (W.via & WARP_VIA_MASK) != WARP_VIA_BOT; }
+
+/* After a warp into a stage, the game's previous level and act still name where the player came from, and its
+ * pause-menu Quit returns there (another stage, a wrong area, or a level that does not exist: "Red Mountain act 5"
+ * from Twinkle Park, which loads for ever). At the first boundary of the request in the target stage (the load has
+ * copied current to previous there; nothing reads them before a Quit, and deaths, Restart and Game Over keep them)
+ * they are written as the stage's door (warp_doors.c), each only when it differs; for a character without a door
+ * record there, the entrance 0 too. Not withdrawn (the level change has happened). */
+static void door_step(const Snap *s) {
+    W.door_done = 1;
+    int field = 0, area = 0, d = warp_door((int)s->ch, W.dlv, &field, &area);
+    if (d == WARP_DOOR_NONE) return;
+    if (rd(SA_V_PREV_LEVEL, 2) != (u32)field) poke(SA_V_PREV_LEVEL, 2, (u32)field, W.req, "prev_level");
+    if (rd(SA_V_PREV_ACT, 2) != (u32)area) poke(SA_V_PREV_ACT, 2, (u32)area, W.req, "prev_act");
+    if (d == WARP_DOOR_NORECORD && rd(SA_V_ENTRANCE, 2) != 0) poke(SA_V_ENTRANCE, 2, 0, W.req, "entrance");
+}
+
+static void request(const Snap *s, int how) {
+    const SceneInfo *si = &s->si;
+    if (!W.played) left_unplayed(" (another warp)");
+    W.dlv = W.lv;
+    W.dact = W.act;
+    if (si->lv == (u32)W.lv && si->act == (u32)W.act && !W.routing) { /* the player walked in by themselves */
+        wlog("warp: frame %u req %u arrived level %u act %u char %u mode %X after 0 (already there)", (unsigned)W.frame,
+             (unsigned)W.req, (unsigned)si->lv, (unsigned)si->act, (unsigned)s->ch, (unsigned)si->mode);
+        finish(W.frame, WARP_OUT_ARRIVED);
+        return;
+    }
+    if (!W.routed && si->lv == (u32)W.lv && !(W.via & WARP_VIA_DIRECT) && (W.via & WARP_VIA_MASK) != WARP_VIA_BOT) {
+        const WarpTarget *t = warp_target_find(W.lv, W.act);
+        /* Only an adventure field's area changes directly. In a stage, a boss or a sub-game the game's act change
+         * (level state 9 -> 4, no level load) starts none of the section's own tasks: Twinkle Park 2 from Twinkle
+         * Park 1 had no ground (its block-mask task never ran), Ice Cap 2 from Ice Cap 3 dropped Sonic from the sky,
+         * the pinball table from Casinopolis 2 had no ball: such a warp goes through a field and a
+         * level load of the target, as the game itself enters a section */
+        int stage = t && t->cat != WT_FIELD;
+        int direct = t && !stage && si->act < 8 && (t->direct_from & (1u << si->act));
+        /* a direct same-level warp keeps the player object (no level start, no player-work init): with
+         * WARP_UPG_WARPED and an upgrade flag still missing it goes through a field, whose level start writes the
+         * flags before the player is made again */
+        int upg = direct && W.upgrades == WARP_UPG_WARPED && upg_missing(upg_char(s)) > 0;
+        if (!direct || upg) { /* through a field */
+            W.routing = 1;
+            W.dlv = si->lv == 26 ? 33 : 26;
+            W.dact = 0;
+            if (upg)
+                wlog("warp: frame %u req %u route via level %d act %d (same-level warp: the upgrades need a level load)",
+                     (unsigned)W.frame, (unsigned)W.req, W.dlv, W.dact);
+            else if (stage)
+                wlog("warp: frame %u req %u route via level %d act %d (another section of a stage: a level load "
+                     "starts it)", (unsigned)W.frame, (unsigned)W.req, W.dlv, W.dact);
+            else
+                wlog("warp: frame %u req %u route via level %d act %d (same-level warp from act %u not probed)",
+                     (unsigned)W.frame, (unsigned)W.req, W.dlv, W.dact, (unsigned)si->act);
+        }
+    }
+    send_request(s, how);
+}
+
+/* the request of the current leg (W.dlv, W.dact): its line and writes */
+static void send_request(const Snap *s, int how) {
+    const SceneInfo *si = &s->si;
+    wlog("warp: frame %u req %u request level %d act %d how %s", (unsigned)W.frame, (unsigned)W.req, W.dlv, W.dact,
+         k_how[how]);
+    W.nwr = 0;
+    poke_req(SA_V_NEXT_LEVEL, (u32)W.dlv, "next_level");
+    poke_req(SA_V_NEXT_ACT, (u32)W.dact, "next_act");
+    if (how != HOW_REDIRECT) poke_req(SA_V_EXIT_REQ, 3, "exit_req");
+    /* a field: its area's main way in (entrance 0), whatever the last door, train or story code left there */
+    if (doors_on() && warp_field_level(W.dlv) && rd(SA_V_ENTRANCE, 2) != 0) poke_req(SA_V_ENTRANCE, 0, "entrance");
+    W.state = WARP_REQUESTED;
+    W.door_done = 0;
+    W.how = how;
+    W.req_at = W.frame;
+    W.began = 0;
+    W.in_level = 0;
+    W.untouched = 0;
+    W.from_lv = si->lv;
+    W.from_act = si->act;
+    W.same_level = si->lv == (u32)W.dlv;
+    W.neutral = how != HOW_REDIRECT ? NEUTRAL_MAX : 0;
+}
+
+/* the current request's writes back where they are still ours */
+static void withdraw(void) {
+    for (int i = W.nwr - 1; i >= 0; i--) {
+        Wrote *w = &W.wr[i];
+        if (rd(w->addr, w->size) != w->val) continue;
+        char why[40];
+        snprintf(why, sizeof why, "withdraw:%s", w->why);
+        poke(w->addr, w->size, w->old, W.req, why);
+    }
+    W.nwr = 0;
+}
+
+/* ---- the drive of a warp as another character ---------------------------------------------------------------
+ * The game loads a character's motions and textures only at a story start (game mode 0x10, ChangeCharacter), so a
+ * warp as another character goes through one, and the machine takes the game there by the game's own paths, with no
+ * button from the player (the player's input is replaced by the drive's from its first press to the request):
+ *   WAIT   in the story. In a field, at free play for CALM_FRAMES boundaries in a row: PAUSE. In an action stage,
+ *          a boss or a sub-game (where Quit leads back into the story, not to the title): a request to a Chao
+ *          garden (route_field: the character's own, another one from a garden; free, forced or redirect as any
+ *          warp, logged as a route), and on from there. Cancellable until PAUSE.
+ *   PAUSE  START (PRESS_LEN fields, every PAUSE_EVERY boundaries) until the level state reads 0x10; back to WAIT if
+ *          free play ends first (at most DRIVE_ROUNDS times from PAUSE or MENU).
+ *   MENU   the pause menu (cursor u16 0x8C74930C, 0 when it opens): Up at MENU_UP (wraps to the last item, Quit),
+ *          START at MENU_OK once the cursor has left 0; the game then quits (level state 0x14), saves (NOW SAVING,
+ *          into the temporary save: the play app closed the file at the arming) and goes to the title (game mode 0xA).
+ *   QUIT   at the first boundary in game mode 0xA, before the title's module is set up (as the title's Adventure does
+ *          at its end: SetCharacter, game mode 0x10): the character (poke "char_as") and game mode 0x10 (poke
+ *          "story_start"); the title is skipped and the story of that character starts from the card the game holds.
+ *          A player who quit by themselves takes the same step; at a title already running (game mode 0xB) the
+ *          machine waits for the player's own Adventure (the character is then written at game mode 0x10, story_step),
+ *          and QUIT's bound goes on there: the drive's input (no button of the player's) ends with it.
+ *   START  until game mode 0x10 (or the story's first level) is seen; then (W.open, after as_start) the story start
+ *          runs: at its first level start (level state 4, no event) the warp is requested (how start): the story's
+ *          opening scenes are not played; else at its free play.
+ * PAUSE, MENU, QUIT, START and the story's opening (W.open) hold the player's input; each has a bound in boundaries
+ * spent in it (drive_bound: PAUSE_MAX, MENU_MAX, QUIT_MAX, START_MAX; the opening OPEN_MAX outside its scenes and
+ * OPEN_ALL_MAX in all), counted whatever the game does. Past
+ * it the drive fails ("failed (the game did not pause | the pause menu did not answer | the game left the level while
+ * pausing | the game did not stay paused | the quit did not reach the title | the story did not start | the story did
+ * not reach its first level)") and the buttons are the player's again (WarpStatus.drive_failed: the play app's bottom
+ * screen says so). Boundaries, not host time: on the console a still screen (a Chao garden's save that the
+ * fast runtime once ran at 4.3 fields a second) stretches a bound in seconds, never in fields, and a recording replays.
+ * Every press is a line ("press START (pause)", ...) and the input itself is logged by the platform (input:), so a
+ * recording replays; the dry machine of the shadow check makes the same lines from the same state. */
+static void drive_press(u32 btn, int first, const char *what) {
+    W.pad = btn;
+    if (first) wlog("warp: frame %u req %u press %s", (unsigned)W.frame, (unsigned)W.req, what);
+}
+
+/* the story of the warp's character has started (game mode 0x10 seen, or the story's first level after the title's
+ * request): from here the warp goes on as any other, requested at that story's first level start (W.open) */
+static void story_begun(void) {
+    W.as_start = 0;
+    W.as_used = 1;
+    W.open = 1;
+    W.drive = WARP_DRIVE_NONE;
+    W.pad = 0;
+    W.calm = W.noplay = W.fcalm = 0;
+    W.wait = W.wait_logged = -1;
+}
+
+/* the drive gives up: the buttons are the player's again from the next field (WarpStatus.drive_input 0; the play app
+ * says so on the bottom screen, WarpStatus.drive_failed) */
+static void drive_fail(const char *why) {
+    int ph = W.as_start ? W.drive : W.open ? WARP_DRIVE_OPEN : WARP_DRIVE_START;
+    wlog("warp: frame %u req %u failed (%s)", (unsigned)W.frame, (unsigned)W.req, why);
+    finish(W.frame, WARP_OUT_FAILED);
+    W.dr_failed = ph;
+}
+
+static void drive_set(int d) {
+    W.drive = d;
+    W.dr_n = 0;
+}
+
+/* back from the pause or its menu to the wait for free play (an event, a death or a load came first, or the pause
+ * ended without the quit): at most DRIVE_ROUNDS times, then the drive gives up (it would press START for ever) */
+static void drive_rewait(void) {
+    if (++W.dr_rounds > DRIVE_ROUNDS) {
+        drive_fail("the game did not stay paused");
+        return;
+    }
+    drive_set(WARP_DRIVE_WAIT);
+    W.calm = W.noplay = W.fcalm = 0;
+    W.wait_logged = -1;
+}
+
+/* The bound of every phase in which the drive holds the player's input (PAUSE, MENU, QUIT, START, and the story's
+ * opening while W.open): the boundaries spent in the phase, counted at every boundary whatever the game does (a level
+ * mode or not, a title demo, a save, a still screen), never host time (a recording replays, and the shadow check makes
+ * the same lines). The opening counts only its boundaries without a scene (an event or a movie, which play out: a
+ * story resumed from a played card may start with a long one, and the player cannot skip it while the drive holds the
+ * input), and gives up at OPEN_ALL_MAX boundaries in all. Past the phase's bound the warp has failed and the input is
+ * the player's again. Returns 1 then. */
+static int drive_bound(const Snap *s) {
+    int ph = W.as_start ? W.drive : W.open ? WARP_DRIVE_OPEN : WARP_DRIVE_NONE;
+    if (ph != W.dr_ph) {
+        W.dr_ph = ph;
+        W.dr_hold = W.dr_all = 0;
+    }
+    if (ph <= WARP_DRIVE_WAIT) return 0;
+    static const u32 k_max[] = {0, 0, PAUSE_MAX, MENU_MAX, QUIT_MAX, START_MAX, OPEN_MAX};
+    int scene = ph == WARP_DRIVE_OPEN && (s->si.ev != -1 || s->si.movie);
+    W.dr_all++;
+    if (!scene) W.dr_hold++;
+    if (W.dr_hold < k_max[ph] && (ph != WARP_DRIVE_OPEN || W.dr_all < OPEN_ALL_MAX)) return 0;
+    const char *away = in_level_mode(s->si.mode) ? NULL : "the game left the level while pausing";
+    drive_fail(ph == WARP_DRIVE_PAUSE   ? (away ? away : "the game did not pause")
+               : ph == WARP_DRIVE_MENU  ? (away ? away : "the pause menu did not answer")
+               : ph == WARP_DRIVE_QUIT  ? "the quit did not reach the title"
+               : ph == WARP_DRIVE_START ? "the story did not start"
+                                        : "the story did not reach its first level");
+    return 1;
+}
+
+/* in an action stage, a boss or a sub-game: on to a Chao garden (a route leg; route-arrived brings the drive back).
+ * A garden is a field without story events (an adventure field of a story that has just started plays its next
+ * event there: Amy's in Station Square ran 4,700 boundaries on the PC); its pause menu's Quit goes to the title as a
+ * field's does. The garden the real game gives the character played: Station Square's (Sonic, Tails, Knuckles,
+ * Amy), the Egg Carrier's (Gamma), Mystic Ruins' (Big). From a garden: another one. */
+static void route_field(const Snap *s, int how) {
+    if (!W.played) left_unplayed(" (another warp)");
+    W.routing = 1;
+    W.dlv = s->ch == SA_CHAR_GAMMA ? 40 : s->ch == SA_CHAR_BIG ? 41 : 39;
+    if (s->si.lv == (u32)W.dlv) W.dlv = s->ch == SA_CHAR_BIG ? 39 : 41;
+    W.dact = 0;
+    wlog("warp: frame %u req %u route via level %d act %d (a Chao garden: the quit to the title starts there)",
+         (unsigned)W.frame, (unsigned)W.req, W.dlv, W.dact);
+    W.nwr = 0;
+    send_request(s, how);
+}
+
+/* the title's first boundary: the character and the story start (once) */
+static void drive_title(const Snap *s) {
+    const SceneInfo *si = &s->si;
+    if (si->mode != 0xA || si->vms || si->movie) return; /* the title already runs (0xB): the player's Adventure */
+    if (W.title_done) {
+        drive_fail("the story did not start: the title came back");
+        return;
+    }
+    wlog("warp: frame %u req %u story start as %d from the title (character %u)", (unsigned)W.frame, (unsigned)W.req,
+         W.as, (unsigned)s->ch);
+    poke(SA_V_CHAR, 2, (u32)W.as, W.req, "char_as");
+    poke(SA_V_GAMEMODE, 4, 0x10, W.req, "story_start");
+    W.title_done = 1;
+    drive_set(WARP_DRIVE_START);
+}
+
+static void drive_step(const Snap *s) {
+    const SceneInfo *si = &s->si;
+    W.wait = WARP_WAIT_START;
+    if (W.drive == WARP_DRIVE_START) {
+        if (si->mode == 0xA) drive_title(s); /* back at the title: the story did not start */
+        else if (in_level_mode(si->mode) && !si->demo) story_begun(); /* (no boundary saw game mode 0x10) */
+        return;
+    }
+    if (!in_level_mode(si->mode)) {
+        /* (the phases' bounds count here too, drive_bound: at a title already running, game mode 0xB, the drive's
+         * input, which replaces the player's, would otherwise hold every button back until a demo brought 0xA) */
+        if (si->mode == 0xA || si->mode == 0xB) drive_title(s);
+        else if (W.drive == WARP_DRIVE_QUIT && W.dr_n++ < PRESS_LEN) W.pad = DC_BTN_START; /* the press goes on */
+        return;
+    }
+    if (si->demo) return; /* a title demo (the player left the title idle): the drive waits for the title */
+    int w = wait_reason(s);
+    switch (W.drive) {
+    case WARP_DRIVE_WAIT: {
+        int field = si->mode == 5;
+        if (w == WARP_WAIT_EXIT && s->exitreq == 3 && !field) { /* the game asks to leave: to a Chao garden instead */
+            route_field(s, HOW_REDIRECT);
+            return;
+        }
+        if (w == WARP_WAIT_FREE) {
+            W.noplay = W.fcalm = 0;
+            if (++W.calm >= CALM_FRAMES) {
+                if (!field) {
+                    route_field(s, HOW_FREE);
+                    return;
+                }
+                drive_set(WARP_DRIVE_PAUSE);
+                W.dr_tries = 0;
+                drive_step(s);
+                return;
+            }
+        } else {
+            W.calm = 0;
+            W.noplay++;
+            if (forced_ok(s)) W.fcalm++;
+            else W.fcalm = 0;
+            if (W.noplay >= FORCE_FRAMES && W.fcalm >= CALM_FRAMES) { /* no free play: on to a(nother) field */
+                route_field(s, HOW_FORCED);
+                return;
+            }
+        }
+        if (w != W.wait_logged) {
+            wlog("warp: frame %u req %u waiting %s", (unsigned)W.frame, (unsigned)W.req, warp_wait_text(w));
+            W.wait_logged = w;
+        }
+        break;
+    }
+    case WARP_DRIVE_PAUSE:
+        if (si->ls == 0x10) { /* paused */
+            drive_set(WARP_DRIVE_MENU);
+            W.dr_tries = 0;
+            break;
+        }
+        if (w != WARP_WAIT_FREE) { /* an event, a death or a load came first: wait again */
+            drive_rewait();
+            break;
+        }
+        if (W.dr_n % PAUSE_EVERY == 0 && ++W.dr_tries > DRIVE_TRIES) {
+            drive_fail("the game did not pause");
+            return;
+        }
+        if (W.dr_n % PAUSE_EVERY < PRESS_LEN) drive_press(DC_BTN_START, W.dr_n % PAUSE_EVERY == 0, "START (pause)");
+        W.dr_n++;
+        break;
+    case WARP_DRIVE_MENU: {
+        if (si->ls != 0x10) { /* the pause ended without the quit */
+            drive_rewait();
+            break;
+        }
+        u32 cur = rd(SA_V_PAUSE_SEL, 2), n = W.dr_n++;
+        if (n >= MENU_UP && n < MENU_UP + PRESS_LEN && cur == 0)
+            drive_press(DC_BTN_UP, n == MENU_UP, "UP (pause menu: Quit)");
+        else if (n == MENU_OK) {
+            if (cur != 0) {
+                drive_press(DC_BTN_START, 1, "START (Quit)");
+                drive_set(WARP_DRIVE_QUIT);
+                W.dr_n = 1;
+            } else if (++W.dr_tries >= DRIVE_TRIES) {
+                drive_fail("the pause menu did not answer");
+                return;
+            } else W.dr_n = MENU_UP - 10; /* Up again */
+        }
+        break;
+    }
+    case WARP_DRIVE_QUIT: /* (its bound: drive_bound) */
+        if (W.dr_n++ < PRESS_LEN) W.pad = DC_BTN_START;
+        break;
+    default: break;
+    }
+}
+
+static void armed_step(const Snap *s) {
+    if (drive_bound(s)) return;
+    if (W.as_start) { /* another character: the drive to its story start */
+        drive_step(s);
+        if (W.as_start || W.state != WARP_ARMED) return;
+    }
+    if (W.open) { /* the story start of a warp as another character */
+        const SceneInfo *si = &s->si;
+        if (in_story(si) && si->ls == 4 && si->ev == -1) { /* its first level start: on to the target from here */
+            W.open = 0;
+            W.routed = 0;
+            request(s, HOW_START);
+            return;
+        }
+        if (in_story(si) && si->ls == 0xF) W.open = 0; /* no level start seen: at its free play, as any warp */
+        /* (a story's opening movie, Knuckles' 915 boundaries, plays out: START does not skip it, seen on the PC) */
+    }
+    int w = wait_reason(s);
+    if (w == WARP_WAIT_EXIT && s->exitreq == 3) {
+        request(s, HOW_REDIRECT);
+        return;
+    }
+    if (w == WARP_WAIT_FREE) {
+        W.noplay = W.fcalm = 0;
+        if (++W.calm >= CALM_FRAMES) {
+            request(s, HOW_FREE);
+            return;
+        }
+    } else {
+        W.calm = 0;
+        W.noplay++;
+        if (forced_ok(s)) W.fcalm++; /* not in a one-field gap between two events */
+        else W.fcalm = 0;
+        if (W.noplay >= FORCE_FRAMES && W.fcalm >= CALM_FRAMES) {
+            request(s, HOW_FORCED);
+            return;
+        }
+        if (w != W.wait_logged) {
+            wlog("warp: frame %u req %u waiting %s", (unsigned)W.frame, (unsigned)W.req, warp_wait_text(w));
+            W.wait_logged = w;
+        }
+    }
+    W.wait = w;
+}
+
+static void arrive(const Snap *s) {
+    const SceneInfo *si = &s->si;
+    u32 after = W.frame - W.req_at;
+    if (W.routing) { /* the field of a routed warp: on to the target from here */
+        wlog("warp: frame %u req %u route-arrived level %u act %u char %u mode %X after %u", (unsigned)W.frame,
+             (unsigned)W.req, (unsigned)si->lv, (unsigned)si->act, (unsigned)s->ch, (unsigned)si->mode,
+             (unsigned)after);
+        W.routing = 0;
+        W.routed = 1;
+        W.state = WARP_ARMED;
+        W.armed_at = W.frame;
+        W.dlv = W.lv;
+        W.dact = W.act;
+        W.calm = W.noplay = W.fcalm = 0;
+        W.wait = W.wait_logged = -1;
+        W.neutral = 0;
+        W.nwr = 0;
+        return;
+    }
+    int other = si->act != (u32)W.dact;
+    int play = si->ctrl && si->p1;
+    if (other)
+        wlog("warp: frame %u req %u arrived-other level %u act %u char %u mode %X after %u (target act %d)%s",
+             (unsigned)W.frame, (unsigned)W.req, (unsigned)si->lv, (unsigned)si->act, (unsigned)s->ch,
+             (unsigned)si->mode, (unsigned)after, W.dact, play ? "" : " (no control yet)");
+    else
+        wlog("warp: frame %u req %u arrived level %u act %u char %u mode %X after %u%s", (unsigned)W.frame,
+             (unsigned)W.req, (unsigned)si->lv, (unsigned)si->act, (unsigned)s->ch, (unsigned)si->mode,
+             (unsigned)after, play ? "" : " (no control yet)");
+    finish(W.frame, other ? WARP_OUT_ARRIVED_OTHER : WARP_OUT_ARRIVED);
+    /* reached means played: an arrival without control (a long intro, a cutscene-only boss) is
+     * followed by a gameplay line once the player has control there, or a left-without line */
+    W.played = play;
+    W.watch_lv = si->lv;
+    W.watch_act = si->act;
+    W.watch_req = W.req;
+    W.watch_at = W.req_at;
+}
+
+static void left_unplayed(const char *why) {
+    wlog("warp: frame %u req %u left level %u act %u without gameplay%s", (unsigned)W.frame, (unsigned)W.watch_req,
+         (unsigned)W.watch_lv, (unsigned)W.watch_act, why);
+    W.played = 1;
+}
+
+/* after an arrival without control: the first gameplay in that level, or leaving it */
+static void gameplay_step(const Snap *s) {
+    const SceneInfo *si = &s->si;
+    if (W.played) return;
+    if (si->lv != W.watch_lv || !in_story(si)) left_unplayed("");
+    else if (si->ls == 0xF && si->ctrl && si->p1 && si->ev == -1) {
+        wlog("warp: frame %u req %u gameplay level %u act %u after %u", (unsigned)W.frame, (unsigned)W.watch_req,
+             (unsigned)si->lv, (unsigned)si->act, (unsigned)(W.frame - W.watch_at));
+        W.played = 1;
+    }
+}
+
+static void requested_step(const Snap *s) {
+    const SceneInfo *si = &s->si;
+    u32 el = W.frame - W.req_at;
+    if (W.neutral) {
+        if (si->ls != 0xF) W.neutral = 0;
+        else W.neutral--;
+    }
+    if (!W.began && (si->ls == 9 || si->ls == 0x11 || si->lv != W.from_lv || si->act != W.from_act)) {
+        W.began = 1;
+        W.neutral = 0;
+        wlog("warp: frame %u req %u level change began (level state %X)", (unsigned)W.frame, (unsigned)W.req,
+             (unsigned)si->ls);
+    }
+    if (W.began && !W.door_done && !W.routing && doors_on() && in_level_mode(si->mode) && si->lv == (u32)W.dlv &&
+        warp_quit_level(W.dlv))
+        door_step(s);
+    int at = W.began && in_level_mode(si->mode) && si->ls == 0xF && si->lv == (u32)W.dlv &&
+             (!W.same_level || si->act == (u32)W.dact);
+    if (at) {
+        W.in_level++;
+        if ((si->ctrl && si->p1) || W.in_level >= START_LATE) {
+            arrive(s);
+            return;
+        }
+    } else if ((!W.began || si->lv != (u32)W.dlv) && s->exitreq == 3 && si->ls == 0xF && in_level_mode(si->mode) &&
+               (s->next_lv != (u32)W.dlv || s->next_act != (u32)W.dact) && !si->vms && !si->movie) {
+        /* the game asks for another level change on the way: the destination again */
+        wlog("warp: frame %u req %u redirect (the game asked for %u,%u)", (unsigned)W.frame, (unsigned)W.req,
+             (unsigned)s->next_lv, (unsigned)s->next_act);
+        poke(SA_V_NEXT_LEVEL, 2, (u32)W.dlv, W.req, "next_level");
+        poke(SA_V_NEXT_ACT, 2, (u32)W.dact, W.req, "next_act");
+        /* (the game's exit set an entrance for its own destination) */
+        if (doors_on() && warp_field_level(W.dlv) && rd(SA_V_ENTRANCE, 2) != 0)
+            poke(SA_V_ENTRANCE, 2, 0, W.req, "entrance");
+        W.untouched = 0;
+        return;
+    }
+    int untouched = s->exitreq == 3 && s->next_lv == (u32)W.dlv && s->next_act == (u32)W.dact;
+    if (!W.began && si->ls == 0xF && untouched) {
+        if (++W.untouched >= REJECT_FRAMES) {
+            wlog("warp: frame %u req %u rejected (level state F for %u frames, request untouched): withdrawn",
+                 (unsigned)W.frame, (unsigned)W.req, (unsigned)REJECT_FRAMES);
+            withdraw();
+            finish(W.frame, WARP_OUT_REJECTED);
+            return;
+        }
+    } else W.untouched = 0;
+    if (el >= REQ_TIMEOUT && !hang_state(si)) {
+        wlog("warp: frame %u req %u failed (not reached in %u frames) now level %u act %u mode %X lstate %X%s",
+             (unsigned)W.frame, (unsigned)W.req, (unsigned)el, (unsigned)si->lv, (unsigned)si->act, (unsigned)si->mode,
+             (unsigned)si->ls, untouched ? ": withdrawn" : "");
+        if (untouched) withdraw();
+        finish(W.frame, WARP_OUT_FAILED);
+    }
+}
+
+static void story_step(const Snap *s) {
+    u32 mode = s->si.mode;
+    int entered = mode == 0x10 && (!W.have_prev || W.prev_mode != 0x10);
+    if (entered) W.starts++;
+    if (entered && W.starts == 1 && W.upg == UPG_NONE) W.upg = UPG_WAIT; /* the assist's moment comes after it */
+    if (mode != 0x10) return;
+    if (W.state == WARP_ARMED && W.as_start) {
+        /* a warp as another character (warp_arm_as): written here, before the game's ChangeCharacter(GetCharacter())
+         * loads that character's motions and textures (a write at a level change skips them: Big hangs), as the session
+         * character is; drive_title wrote it already when the machine asked for this story start at the title. The
+         * story is a new one (the session's card, as the game keeps it): no restart rule */
+        if (!W.title_done) {
+            wlog("warp: frame %u req %u char %d applied at story start (was %u)", (unsigned)W.frame, (unsigned)W.req,
+                 W.as, (unsigned)s->ch);
+            poke_req(SA_V_CHAR, (u32)W.as, "char_as");
+            W.nwr = 0; /* not withdrawn: the game acts on it at once */
+        }
+        story_begun();
+        return;
+    }
+    if (W.char_state == WARP_CHAR_PENDING && W.starts == 1) {
+        wlog("warp: frame %u req %u char %d applied at story start (was %u)", (unsigned)W.frame, (unsigned)W.char_req,
+             W.sess_char, (unsigned)s->ch);
+        poke(SA_V_CHAR, 2, (u32)W.sess_char, W.char_req, "char");
+        W.char_state = WARP_CHAR_APPLIED;
+    } else if (entered && W.starts > 1 && W.char_state == WARP_CHAR_APPLIED) {
+        wlog("warp: frame %u req %u story restarted (character %u, not written): end the session", (unsigned)W.frame,
+             (unsigned)W.char_req, (unsigned)s->ch);
+        W.char_state = WARP_CHAR_RESTARTED;
+        if (W.state != WARP_IDLE) {
+            wlog("warp: frame %u req %u cancelled (story restarted)", (unsigned)W.frame, (unsigned)W.req);
+            finish(W.frame, WARP_OUT_CANCELLED);
+        }
+    } else if (entered)
+        wlog("warp: frame %u story start (character %u)", (unsigned)W.frame, (unsigned)s->ch);
+}
+
+static void hang_step(const Snap *s) {
+    const SceneInfo *si = &s->si;
+    if (!hang_state(si)) {
+        if (W.hung) wlog("warp: frame %u hang over (level state %X)", (unsigned)W.frame, (unsigned)si->ls);
+        W.hung = 0;
+        W.hang_n = 0;
+        return;
+    }
+    if (++W.hang_n != HANG_FRAMES) return;
+    W.hung = 1;
+    wlog("warp: frame %u req %u hung (level state %X for %u frames) level %u act %u", (unsigned)W.frame,
+         (unsigned)(W.state != WARP_IDLE ? W.req : 0), (unsigned)si->ls, (unsigned)HANG_FRAMES, (unsigned)si->lv,
+         (unsigned)si->act);
+    if (W.state != WARP_IDLE) finish(W.frame, WARP_OUT_HUNG);
+}
+
+/* The upgrades assist (verified on host runs): a character's upgrade flags are bytes of the story's
+ * event-flag array (warp_upgrades.c), which the player-work init turns into the player's upgrade bits
+ * whenever the player object is created (the first level, every level load, every death restart). Each
+ * is written exactly 1 (the save packer keeps a flag only if its byte is 1) at a boundary where the game
+ * mode is 4/5, the level state is 4 (level start) and no player exists yet (u32 0x8C78C5A8 = 0): after
+ * the save-record unpacker has rewritten the whole array (a poke at the story start is lost two fields
+ * later) and after the story-start location chooser (Gamma's Jet Booster set earlier starts him in the
+ * Egg Carrier), and two or more fields before the player is created. Every level load, death restart
+ * and story start passes that moment; a direct same-level warp does not (request() routes it).
+ *
+ * WARP_UPG_ONCE (upgrades_give): the session character's rows, once per session, at the first such
+ * moment after the first story start. Fallback, if a player exists before that moment: at the first
+ * free play (the bits then come with the next level load or death). Never after a story restart.
+ *
+ * WARP_UPG_WARPED (upgrades_level): from the boundary after the session's first request on (W.warped,
+ * set at the end of warp_boundary, after this step), at every such moment, the rows of the character
+ * played that do not read their value yet; nothing before a request. The play app closes its save file
+ * at the boundary of that request (playwarp.c), so no flag written here reaches it. */
+static void upgrades_give(const Snap *s, const char *how) {
+    int ch = upg_char(s), n = 0;
+    for (const WarpUpgrade *u = g_warp_upgrades; u->ch != 0xFF; u++) {
+        if (u->ch != (u32)ch) continue;
+        char why[48];
+        snprintf(why, sizeof why, "upgrade:%s", u->name ? u->name : "?");
+        poke(u->addr, u->size, u->bits, 0, why); /* even if it reads 1 already: the old value is logged */
+        n++;
+    }
+    wlog("warp: frame %u upgrades applied char %d (%s, %d writes)", (unsigned)W.frame, ch, how, n);
+    W.upg = UPG_DONE;
+}
+
+static void upgrades_level(const Snap *s) {
+    int ch = upg_char(s), n = 0;
+    for (const WarpUpgrade *u = g_warp_upgrades; u->ch != 0xFF; u++) {
+        if (u->ch != (u32)ch || rd(u->addr, u->size) == u->bits) continue;
+        char why[48];
+        snprintf(why, sizeof why, "upgrade:%s", u->name ? u->name : "?");
+        poke(u->addr, u->size, u->bits, 0, why);
+        n++;
+    }
+    if (n) wlog("warp: frame %u upgrades applied char %d (level, %d writes)", (unsigned)W.frame, ch, n);
+}
+
+/* The tails setting at the upgrades' moment (a level start, no player yet: after the save-record unpacker and
+ * before the player loader's follower check). Twinkle Park's and Lost World's stage code and the follower loader
+ * clear the word, so it is written at every such moment, not once. Our 1 seen gone (0) is forgotten, so a 1 the game
+ * writes itself later (Twinkle Park act 0's story condition) is never cleared by the switch back. */
+static void tails_step(const Snap *s) {
+    u32 word = rd(SA_V_NO_FOLLOWER, 4);
+    if (word == 0) W.tails_wrote = 0;
+    if (s->si.ls != 4 || rd(SA_V_PLAYER1, 4) != 0) return;
+    if (W.no_tails) {
+        if (s->ch == 0 && word == 0) { /* Sonic: only he has a follower to send home */
+            poke(SA_V_NO_FOLLOWER, 4, 1, 0, "option:tails_home");
+            W.tails_wrote = 1;
+        }
+    } else if (W.tails_wrote && word == 1) { /* switched back: our 1 out, once; the game decides again */
+        poke(SA_V_NO_FOLLOWER, 4, 0, 0, "option:tails_follows");
+        W.tails_wrote = 0;
+    }
+}
+
+static void assist_step(const Snap *s) {
+    const SceneInfo *si = &s->si;
+    if (!in_story(si)) return; /* menus, loads between modes, the title's attract demos: no assist writes */
+    if (W.lives && s->lives < LIVES_MIN) poke(SA_V_LIVES, 1, LIVES_MIN, 0, "lives");
+    if (W.upgrades == WARP_UPG_ONCE && W.char_state != WARP_CHAR_RESTARTED) {
+        u32 player = rd(SA_V_PLAYER1, 4);
+        if (W.upg == UPG_WAIT) {
+            if (si->ls == 4 && player == 0) upgrades_give(s, "start");
+            else if (player != 0) W.upg = UPG_FALLBACK;
+        }
+        if (W.upg == UPG_FALLBACK && si->ls == 0xF && si->ctrl && si->p1 && si->ev == -1) upgrades_give(s, "free");
+    }
+    /* no restarted-story test: the character is read at each level start */
+    if (W.upgrades == WARP_UPG_WARPED && W.warped && si->ls == 4 && rd(SA_V_PLAYER1, 4) == 0) upgrades_level(s);
+    /* The follower setting (warp.h): event flag 0x48 at the upgrades' moment, a level start before the player
+     * exists. After the save-record unpacker (a write at the story start is lost two fields later) and before the
+     * player loader asks for the follower (the check reads the flag when player 1 is made), so the act starting
+     * now already has him. The flag stays set (nothing in the six slow acts clears it): one poke a session. */
+    if (W.follower && si->ls == 4 && rd(SA_V_PLAYER1, 4) == 0 && rd(SA_V_EF_STORY_SONIC, 1) != 1)
+        poke(SA_V_EF_STORY_SONIC, 1, 1, 0, "follower:story_flag_48");
+    /* The tails setting (warp.h): nothing is read while it is at the game's behaviour and no 1 of ours is left. */
+    if (W.no_tails || W.tails_wrote) tails_step(s);
+}
+
+void warp_boundary(u32 frame) {
+    if (!W.on || W.ended) return;
+    W.frame = frame;
+    W.nov = 0;
+    W.pad = 0; /* the drive's press of the next field, if any, is set below */
+    Snap s;
+    snap(&s);
+    story_step(&s);
+    if (W.as_start) {
+        /* the warp as another character waits through the title and its demos for the story start */
+    } else if (left_story_mode(s.si.mode) && W.state != WARP_IDLE) {
+        wlog("warp: frame %u req %u cancelled (left the story: mode %X)", (unsigned)frame, (unsigned)W.req,
+             (unsigned)s.si.mode);
+        finish(frame, WARP_OUT_CANCELLED);
+    } else if (s.si.demo && W.state != WARP_IDLE) { /* the title's attract demo: not the player's story */
+        wlog("warp: frame %u req %u cancelled (attract demo: mode %X level %u act %u)", (unsigned)frame,
+             (unsigned)W.req, (unsigned)s.si.mode, (unsigned)s.si.lv, (unsigned)s.si.act);
+        finish(frame, WARP_OUT_CANCELLED);
+    }
+    hang_step(&s);
+    if (W.state != WARP_REQUESTED) gameplay_step(&s);
+    if (W.state == WARP_ARMED) armed_step(&s);
+    else if (W.state == WARP_REQUESTED) requested_step(&s);
+    assist_step(&s);
+    W.prev_mode = s.si.mode;
+    W.have_prev = 1;
+    /* the latch, last and after assist_step: the boundary of the first request writes no upgrade flag, so the
+     * play app closes its save file (at this boundary, when it sees warped) before any flag exists in RAM */
+    /* also a warp as another character from its arming on (the save file is closed before the quit to the title and
+     * the story start, which the game saves) */
+    if (W.state == WARP_REQUESTED || W.as_start || W.as_used) W.warped = 1;
+}
+
+int warp_apply_logged(u32 addr, int size, u32 val, u32 old) {
+    if ((size != 1 && size != 2 && size != 4) || (addr & (u32)(size - 1)) || (addr & 0x1C000000u) != 0x0C000000u ||
+        addr >= 0xE0000000u)
+        return 0;
+    int ok = sa_rd(addr, size) == old;
+    sa_write(addr, size, val);
+    return ok;
+}
+
+void warp_status(WarpStatus *o) {
+    memset(o, 0, sizeof *o);
+    o->state = W.state;
+    o->req = W.req;
+    o->lv = W.lv;
+    o->act = W.act;
+    o->as = W.state != WARP_IDLE ? W.as : -1;
+    o->drive = W.state == WARP_IDLE ? WARP_DRIVE_NONE
+               : W.as_start         ? W.drive
+               : W.state == WARP_ARMED && W.open ? WARP_DRIVE_START
+                                                  : WARP_DRIVE_NONE;
+    o->pad = W.pad;
+    /* the drive's presses replace the player's input (from the pause to the request) */
+    o->drive_input = W.state == WARP_ARMED && o->drive > WARP_DRIVE_WAIT;
+    o->routing = W.routing;
+    o->drive_failed = W.state == WARP_IDLE && W.outcome == WARP_OUT_FAILED ? W.dr_failed : 0;
+    o->wait = W.state == WARP_ARMED ? W.wait : WARP_WAIT_NONE;
+    o->waited = W.state == WARP_ARMED && W.frame > W.armed_at ? W.frame - W.armed_at : 0;
+    o->outcome = W.outcome;
+    o->outcome_frame = W.outcome_frame;
+    o->outcome_seq = W.outcome_seq;
+    o->char_state = W.char_state;
+    o->story_char = W.sess_char;
+    o->game_char = (int)sa_rd16(SA_V_CHAR);
+    o->lives = W.lives;
+    o->upgrades = W.upgrades;
+    o->follower = W.follower;
+    o->tails_follows = !W.no_tails;
+    o->warped = W.warped;
+    o->extras = W.extras;
+    o->hung = W.hung;
+    o->neutral = W.neutral;
+    o->frame = W.frame;
+    o->pokes = W.pokes;
+    o->ended = W.ended;
+    o->played = W.played;
+    o->demo = in_level_mode(sa_rd32(SA_V_GAMEMODE)) && sa_rd32(SA_V_DEMO) != 0;
+    /* not in the GAME STUCK state either: a menu warp armed in a hung level would wait for ever
+     * (the bot forces its requests out of a level start, so its chains keep going) */
+    o->can_arm = W.on && !W.ended && W.state == WARP_IDLE && W.char_state != WARP_CHAR_PENDING &&
+                 W.char_state != WARP_CHAR_RESTARTED && (!W.hung || W.bot) && in_level_mode(sa_rd32(SA_V_GAMEMODE)) &&
+                 !o->demo;
+}
+
+int warp_busy(void) {
+    if (sa_rd32(SA_V_GAMEMODE) == 0x10) return 1;
+    if (!W.on) return 0;
+    if (W.state == WARP_REQUESTED || W.neutral) return 1;
+    return W.state == WARP_ARMED && W.as_start && W.drive > WARP_DRIVE_WAIT; /* its drive presses the buttons */
+}
+
+int warp_status_line(char *buf, int n) {
+    static const char *const st[] = {"idle", "armed", "requested"};
+    static const char *const ch[] = {"none", "pending", "applied", "restarted"};
+    if (!buf || n <= 0) return 0;
+    return snprintf(buf, (size_t)n, "warp state %s req %u target %d,%d%s wait %s outcome %d char %s %d lives %d hung %d"
+                    " pokes %u frame %u", st[W.state % 3], (unsigned)W.req, W.lv, W.act, W.routing ? " (routing)" : "",
+                    W.state == WARP_ARMED ? warp_wait_text(W.wait) : "-", W.outcome, ch[W.char_state % 4], W.sess_char,
+                    W.lives, W.hung, (unsigned)W.pokes, (unsigned)W.frame);
+}
+
+const char *warp_badge(void) {
+    if (W.hung) return "GAME STUCK";
+    if (W.char_state == WARP_CHAR_RESTARTED) return "STORY RESTARTED";
+    if (W.state == WARP_ARMED) return "WARP WAIT";
+    if (W.state == WARP_REQUESTED) return "WARPING";
+    u32 since = W.frame - W.outcome_frame;
+    if (W.outcome_seq && (W.outcome == WARP_OUT_ARRIVED || W.outcome == WARP_OUT_ARRIVED_OTHER) && since < BADGE_OK)
+        return "WARP OK";
+    if (W.outcome_seq && W.outcome == WARP_OUT_REJECTED && since < BADGE_BAD) return "WARP REJECTED";
+    if (W.outcome_seq && W.outcome == WARP_OUT_FAILED && since < BADGE_BAD) return "WARP FAILED";
+    return "";
+}
+
+/* ---- command lines (shadow check) ----------------------------------------------------- */
+
+static int via_code(const char *w) {
+    if (!strcmp(w, "menu")) return WARP_VIA_MENU;
+    if (!strcmp(w, "script")) return WARP_VIA_SCRIPT;
+    if (!strcmp(w, "bot")) return WARP_VIA_BOT;
+    return -1;
+}
+
+int warp_command_line(const char *line, u32 *frame) {
+    unsigned fr, req;
+    int n = 0;
+    if (sscanf(line, "warp: frame %u %n", &fr, &n) != 1 || !n) return 0;
+    const char *p = line + n;
+    int m = 0;
+    if (sscanf(p, "req %u %n", &req, &m) == 1 && m) {
+        const char *q = p + m;
+        int ch;
+        if (sscanf(q, "char %d", &ch) == 1 && (strstr(q, ") chosen") || strstr(q, " chosen (") || strstr(q, " refused (")))
+            goto yes;
+        if (!strncmp(q, "armed level ", 12) || !strncmp(q, "refused level ", 14) ||
+            !strncmp(q, "cancelled by command", 20) || !strncmp(q, "cancel ignored", 14))
+            goto yes;
+        return 0;
+    }
+    if (!strncmp(p, "lives refill o", 14) || !strncmp(p, "extras o", 8) || !strncmp(p, "upgrades on", 11) ||
+        !strncmp(p, "upgrades off", 12) || !strncmp(p, "upgrades after", 14) || !strncmp(p, "end session", 11) ||
+        !strncmp(p, "bot mode o", 10) || !strncmp(p, "follower on", 11) || !strncmp(p, "follower off", 12) ||
+        !strncmp(p, "tails follows on", 16) || !strncmp(p, "tails follows off", 17))
+        goto yes;
+    return 0;
+yes:
+    if (frame) *frame = fr;
+    return 1;
+}
+
+void warp_feed_command(const char *line) {
+    unsigned fr, req;
+    int n = 0;
+    if (sscanf(line, "warp: frame %u %n", &fr, &n) != 1 || !n) return;
+    const char *p = line + n;
+    int m = 0, ch, lv, act;
+    char vw[16];
+    if (sscanf(p, "req %u %n", &req, &m) == 1 && m) {
+        const char *q = p + m;
+        if (sscanf(q, "char %d", &ch) == 1) { warp_set_story_char(fr, ch); return; }
+        const char *v = strstr(q, " via ");
+        if ((sscanf(q, "armed level %d act %d", &lv, &act) == 2 || sscanf(q, "refused level %d act %d", &lv, &act) == 2) &&
+            v && sscanf(v, " via %15s", vw) == 1) {
+            int via = via_code(vw);
+            if (via < 0) return;
+            if (!strncmp(v + 5 + strlen(vw), " direct", 7)) via |= WARP_VIA_DIRECT;
+            const char *a = strstr(v, " as "); /* warp_arm_as: the line's last words */
+            int as = -1;
+            if (a && sscanf(a, " as %d", &as) != 1) as = -1;
+            warp_arm_as(fr, lv, act, as, via);
+            return;
+        }
+        if (!strncmp(q, "cancelled by command", 20) || !strncmp(q, "cancel ignored", 14)) warp_cancel(fr);
+        return;
+    }
+    if (!strncmp(p, "lives refill on", 15)) warp_set_lives(1);
+    else if (!strncmp(p, "lives refill off", 16)) warp_set_lives(0);
+    else if (!strncmp(p, "extras on", 9)) warp_set_extras(1);
+    else if (!strncmp(p, "extras off", 10)) warp_set_extras(0);
+    else if (!strncmp(p, "upgrades on", 11)) warp_set_upgrades(1);
+    else if (!strncmp(p, "upgrades off", 12)) warp_set_upgrades(0);
+    else if (!strncmp(p, "upgrades after", 14)) warp_set_upgrades(WARP_UPG_WARPED);
+    else if (!strncmp(p, "end session", 11)) warp_end(fr);
+    else if (!strncmp(p, "bot mode on", 11)) warp_set_bot_mode(1);
+    else if (!strncmp(p, "bot mode off", 12)) warp_set_bot_mode(0);
+    else if (!strncmp(p, "follower on", 11)) warp_set_follower(1);
+    else if (!strncmp(p, "follower off", 12)) warp_set_follower(0);
+    else if (!strncmp(p, "tails follows on", 16)) warp_set_tails(1);
+    else if (!strncmp(p, "tails follows off", 17)) warp_set_tails(0);
+}
+
+/* ---- scripted commands ------------------------------------------------------------------ */
+
+enum { SC_CHAR, SC_WARP, SC_WARPD, SC_MENU_WARP, SC_CANCEL, SC_LIVES, SC_EXTRAS, SC_UPGRADES, SC_FOLLOWER, SC_TAILS,
+       SC_BTN, SC_SKIP, SC_END };
+
+int warp_script_parse(WarpScript *s, const char *text) {
+    memset(s, 0, sizeof *s);
+    const char *p = text;
+    while (p && *p) {
+        while (*p == ';' || *p == ' ') p++;
+        if (!*p) break;
+        if (s->n >= WARP_SCRIPT_MAX) return -1;
+        char *e;
+        unsigned long f = strtoul(p, &e, 10);
+        if (e == p || *e != ':') return -1;
+        p = e + 1;
+        while (*p == ' ') p++;
+        WarpScriptCmd *c = &s->cmd[s->n];
+        c->frame = (u32)f;
+        int a = 0, b = 0, cc = -1, k = -1, used = 0;
+        if (sscanf(p, "char %d%n", &a, &used) == 1) k = SC_CHAR;
+        else if (sscanf(p, "warpd %d,%d,%d%n", &a, &b, &cc, &used) == 3) k = SC_WARPD;
+        else if (sscanf(p, "warp %d,%d,%d%n", &a, &b, &cc, &used) == 3) k = SC_WARP;
+        else if (sscanf(p, "menu %d,%d,%d%n", &a, &b, &cc, &used) == 3) k = SC_MENU_WARP;
+        else if ((cc = -1, sscanf(p, "warpd %d,%d%n", &a, &b, &used) == 2)) k = SC_WARPD;
+        else if (sscanf(p, "warp %d,%d%n", &a, &b, &used) == 2) k = SC_WARP;
+        else if (sscanf(p, "menu %d,%d%n", &a, &b, &used) == 2) k = SC_MENU_WARP;
+        else if (!strncmp(p, "cancel", 6)) { k = SC_CANCEL; used = 6; }
+        else if (sscanf(p, "lives %d%n", &a, &used) == 1) k = SC_LIVES;
+        else if (sscanf(p, "extras %d%n", &a, &used) == 1) k = SC_EXTRAS;
+        else if (sscanf(p, "upgrades %d%n", &a, &used) == 1) k = SC_UPGRADES;
+        else if (sscanf(p, "follower %d%n", &a, &used) == 1) k = SC_FOLLOWER;
+        else if (sscanf(p, "tails %d%n", &a, &used) == 1) k = SC_TAILS;
+        else if (sscanf(p, "btn %x,%d%n", (unsigned *)&a, &b, &used) == 2) k = SC_BTN;
+        else if (!strncmp(p, "end", 3)) { k = SC_END; used = 3; }
+        else if (!strncmp(p, "skip", 4)) { k = SC_SKIP; used = 4; }
+        if (k < 0) return -1;
+        p += used;
+        while (*p == ' ') p++;
+        if (*p && *p != ';') return -1;
+        c->kind = k;
+        c->a = a;
+        c->b = b;
+        c->c = cc;
+        s->n++;
+    }
+    /* stable order by frame */
+    for (int i = 1; i < s->n; i++) {
+        WarpScriptCmd t = s->cmd[i];
+        int j = i - 1;
+        while (j >= 0 && s->cmd[j].frame > t.frame) { s->cmd[j + 1] = s->cmd[j]; j--; }
+        s->cmd[j + 1] = t;
+    }
+    return s->n;
+}
+
+int warp_script_run(WarpScript *s, u32 frame) {
+    int end = 0;
+    while (s->i < s->n && s->cmd[s->i].frame < frame) s->i++; /* missed frames (should not happen) */
+    while (s->i < s->n && s->cmd[s->i].frame == frame) {
+        WarpScriptCmd *c = &s->cmd[s->i++];
+        switch (c->kind) {
+        case SC_CHAR: warp_set_story_char(frame, c->a); break;
+        case SC_WARP: warp_arm_as(frame, c->a, c->b, c->c, WARP_VIA_SCRIPT); break;
+        case SC_WARPD: warp_arm_as(frame, c->a, c->b, c->c, WARP_VIA_SCRIPT | WARP_VIA_DIRECT); break;
+        case SC_MENU_WARP: warp_arm_as(frame, c->a, c->b, c->c, WARP_VIA_MENU); break;
+        case SC_CANCEL: warp_cancel(frame); break;
+        case SC_LIVES: warp_set_lives(c->a); break;
+        case SC_EXTRAS: warp_set_extras(c->a); break;
+        case SC_UPGRADES: warp_set_upgrades(c->a); break;
+        case SC_FOLLOWER: warp_set_follower(c->a); break;
+        case SC_TAILS: warp_set_tails(c->a); break;
+        case SC_BTN: s->btn = (u32)c->a; s->btn_until = frame + (u32)(c->b > 0 ? c->b : 0); break;
+        case SC_SKIP: s->skip_at = frame + 1u; break;
+        case SC_END: warp_end(frame); end = 1; break;
+        }
+    }
+    return end;
+}
+
+u32 warp_script_buttons(const WarpScript *s, u32 frame) { return frame < s->btn_until ? s->btn : 0; }
+
+int warp_script_skip(const WarpScript *s, u32 frame) { return s->skip_at == frame + 1u; }

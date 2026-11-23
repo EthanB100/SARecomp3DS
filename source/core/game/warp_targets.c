@@ -1,0 +1,315 @@
+/* The warp targets (warp_targets.h). Evidence: the game's
+ * start-position tables (one per character, pointers at 0x8C04FA6C and
+ * 0x8C04FB80-0x8C04FB8C), the disc's SET files per character letter, and the
+ * warp bot's probe runs (docs/COVERAGE.md; Perfect Chaos as Sonic is cutscenes only, Big's Chaos 6 and
+ * Tails' Ice Cap 3 still need a probe, Ice Cap 3 only from other levels). Sonic's extras: a bot chain
+ * (SA_WARP=0:s@300;12,0@2500;...;38,1@1500, blank card) played every one; Hot Shelter 2-4 and Final Egg 4 showed
+ * Sonic in a black void (no level for him there): marked bad, never offered.
+ * Sections per character: the trial tables' start acts and the SET files per character letter give each
+ * character's sections (Tails' Sky Deck 2-3 sets are stubs of 58 and 7 objects: not his, not offered); Sonic's own
+ * story logs show his Twinkle Park as two sections (the goal in act 2, then Station Square), so the third is Amy's and
+ * offered to Sonic only outside the story; Tails' Ice Cap 3 (his snowboard race) was played by the bot on the PC
+ * (3,000 fields in gameplay, no death). A section is numbered among the character's own (warp_section).
+ *
+ * direct_from: the same-level steps the probes ran (act k to k+1 in every
+ * multi-act stage and field, Ice Cap 3 back to 2); Ice Cap 2 to 3 broke. The
+ * machine makes only the fields' steps directly (warp_targets.h). */
+#include "core/game/warp_targets.h"
+#include "core/game/scene.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define S WT_CH(0)
+#define T WT_CH(2)
+#define K WT_CH(3)
+#define A WT_CH(5)
+#define E WT_CH(6)
+#define B WT_CH(7)
+#define D(k) (1u << (k)) /* direct from act k */
+
+int g_warp_extras;
+
+/* level, act, category, story, extra, probe, bad, direct_from, level name, note */
+static const WarpTarget k_t[] = {
+    /* action stages */
+    {1, 0, WT_ACTION, S | E, 0, 0, 0, 0, "Emerald Coast", NULL},
+    {1, 1, WT_ACTION, S, 0, 0, T, D(0), "Emerald Coast", NULL},
+    {1, 2, WT_ACTION, B, S, 0, 0, D(1), "Emerald Coast", NULL},
+    {2, 0, WT_ACTION, S | E, 0, 0, 0, 0, "Windy Valley", NULL},
+    {2, 1, WT_ACTION, S, 0, 0, 0, D(0), "Windy Valley", NULL},
+    {2, 2, WT_ACTION, S | T, 0, 0, 0, D(1), "Windy Valley", NULL},
+    {3, 0, WT_ACTION, S, 0, 0, 0, 0, "Twinkle Park", NULL},
+    {3, 1, WT_ACTION, S | A | B, 0, 0, 0, D(0), "Twinkle Park", NULL},
+    {3, 2, WT_ACTION, A, S, 0, 0, D(1), "Twinkle Park", NULL},
+    {4, 0, WT_ACTION, S | T, 0, 0, 0, 0, "Speed Highway", NULL},
+    {4, 1, WT_ACTION, S, 0, 0, 0, D(0), "Speed Highway", NULL},
+    {4, 2, WT_ACTION, S | K, 0, 0, 0, D(1), "Speed Highway", NULL},
+    {5, 0, WT_ACTION, S, 0, 0, 0, 0, "Red Mountain", NULL},
+    {5, 1, WT_ACTION, S | E, 0, 0, 0, D(0), "Red Mountain", NULL},
+    {5, 2, WT_ACTION, K, 0, 0, 0, 0, "Red Mountain", NULL},
+    {6, 0, WT_ACTION, S | T, 0, 0, 0, 0, "Sky Deck", NULL},
+    {6, 1, WT_ACTION, S, 0, 0, 0, D(0), "Sky Deck", NULL},
+    {6, 2, WT_ACTION, S | K, 0, 0, 0, D(1), "Sky Deck", NULL},
+    {7, 0, WT_ACTION, S, 0, 0, 0, 0, "Lost World", NULL},
+    {7, 1, WT_ACTION, S | K, 0, 0, 0, D(0), "Lost World", NULL},
+    {7, 2, WT_ACTION, S, 0, 0, 0, D(1), "Lost World", NULL},
+    {8, 0, WT_ACTION, S, 0, 0, 0, 0, "Ice Cap", NULL},
+    {8, 1, WT_ACTION, S, 0, 0, 0, D(0) | D(2), "Ice Cap", NULL},
+    {8, 2, WT_ACTION, S | T, 0, 0, 0, 0, "Ice Cap", "The snowboard race"},
+    {8, 3, WT_ACTION, B, 0, 0, 0, 0, "Ice Cap", NULL},
+    {9, 0, WT_ACTION, S | K, 0, 0, 0, 0, "Casinopolis", NULL},
+    {9, 1, WT_ACTION, S | T, 0, 0, 0, D(0), "Casinopolis", NULL},
+    {9, 2, WT_ACTION, S, 0, 0, 0, D(1), "Casinopolis", "pinball table"},
+    {9, 3, WT_ACTION, S, 0, 0, 0, D(2), "Casinopolis", "pinball table"},
+    {10, 0, WT_ACTION, S | A, 0, 0, 0, 0, "Final Egg", NULL},
+    {10, 1, WT_ACTION, S, 0, 0, 0, D(0), "Final Egg", NULL},
+    {10, 2, WT_ACTION, S | E, 0, 0, 0, D(1), "Final Egg", NULL},
+    {10, 3, WT_ACTION, 0, 0, 0, S, D(2), "Final Egg", NULL},
+    {12, 0, WT_ACTION, A | B, S, 0, 0, 0, "Hot Shelter", NULL},
+    {12, 1, WT_ACTION, A, 0, 0, S, D(0), "Hot Shelter", NULL},
+    {12, 2, WT_ACTION, E, 0, 0, S, D(1), "Hot Shelter", NULL},
+    {12, 3, WT_ACTION, 0, 0, 0, S, D(2), "Hot Shelter", NULL},
+    /* bosses */
+    {15, 0, WT_BOSS, S, 0, 0, 0, 0, "Chaos 0", NULL},
+    {16, 0, WT_BOSS, K, S, 0, 0, 0, "Chaos 2", NULL},
+    {17, 0, WT_BOSS, S | T | K, 0, 0, 0, 0, "Chaos 4", NULL},
+    {18, 0, WT_BOSS, S, 0, B, 0, 0, "Chaos 6", NULL},
+    {18, 1, WT_BOSS, K, 0, 0, 0, 0, "Chaos 6", NULL},
+    {19, 0, WT_BOSS, S, 0, 0, 0, 0, "Perfect Chaos", "cutscenes, no fight"},
+    {20, 0, WT_BOSS, S | T, 0, 0, 0, 0, "Egg Hornet", NULL},
+    {21, 0, WT_BOSS, T, 0, 0, 0, 0, "Egg Walker", NULL},
+    {22, 0, WT_BOSS, S, 0, 0, 0, 0, "Egg Viper", NULL},
+    {23, 0, WT_BOSS, A, 0, 0, 0, 0, "ZERO", NULL},
+    {24, 0, WT_BOSS, E, 0, 0, 0, 0, "E-101 Beta", NULL},
+    {25, 0, WT_BOSS, E, 0, 0, 0, 0, "E-101 mkII", NULL},
+    /* adventure fields (areas) */
+    {26, 0, WT_FIELD, WT_ALL, 0, 0, 0, 0, "Station Square", NULL},
+    {26, 1, WT_FIELD, WT_ALL, 0, 0, 0, D(0), "Station Square", NULL},
+    {26, 2, WT_FIELD, WT_ALL, 0, 0, 0, D(1), "Station Square", NULL},
+    {26, 3, WT_FIELD, WT_ALL, 0, 0, 0, D(2), "Station Square", NULL},
+    {26, 4, WT_FIELD, WT_ALL, 0, 0, 0, D(3), "Station Square", NULL},
+    {26, 5, WT_FIELD, WT_ALL, 0, 0, 0, D(4), "Station Square", NULL},
+    {29, 0, WT_FIELD, WT_ALL, 0, 0, 0, 0, "Egg Carrier out", NULL},
+    {29, 1, WT_FIELD, WT_ALL, 0, 0, 0, D(0), "Egg Carrier out", NULL},
+    {29, 2, WT_FIELD, WT_ALL, 0, 0, 0, D(1), "Egg Carrier out", NULL},
+    {29, 3, WT_FIELD, WT_ALL, 0, 0, 0, D(2), "Egg Carrier out", NULL},
+    {29, 4, WT_FIELD, WT_ALL, 0, 0, 0, D(3), "Egg Carrier out", NULL},
+    {29, 5, WT_FIELD, 0, 0, 0, WT_ALL, D(4), "Egg Carrier out", NULL},
+    {32, 0, WT_FIELD, WT_ALL, 0, 0, 0, 0, "Egg Carrier in", NULL},
+    {32, 1, WT_FIELD, WT_ALL, 0, 0, 0, D(0), "Egg Carrier in", NULL},
+    {32, 2, WT_FIELD, WT_ALL, 0, 0, 0, D(1), "Egg Carrier in", NULL},
+    {32, 3, WT_FIELD, WT_ALL, 0, 0, 0, D(2), "Egg Carrier in", NULL},
+    {32, 4, WT_FIELD, WT_ALL, 0, 0, 0, D(3), "Egg Carrier in", NULL},
+    {32, 5, WT_FIELD, WT_ALL & ~E, 0, 0, E, D(4), "Egg Carrier in", NULL},
+    {33, 0, WT_FIELD, WT_ALL, 0, 0, 0, 0, "Mystic Ruins", NULL},
+    {33, 1, WT_FIELD, WT_ALL, 0, 0, 0, D(0), "Mystic Ruins", NULL},
+    {33, 2, WT_FIELD, WT_ALL, 0, 0, 0, D(1), "Mystic Ruins", NULL},
+    {33, 3, WT_FIELD, WT_ALL, 0, 0, 0, D(2), "Mystic Ruins", NULL},
+    {34, 0, WT_FIELD, WT_ALL, 0, 0, 0, 0, "The Past", NULL},
+    {34, 1, WT_FIELD, WT_ALL, 0, 0, 0, D(0), "The Past", NULL},
+    {34, 2, WT_FIELD, WT_ALL, 0, 0, 0, D(1), "The Past", NULL},
+    /* sub-games */
+    {35, 0, WT_SUBGAME, WT_ALL, 0, 0, 0, 0, "Twinkle Circuit", NULL},
+    {35, 1, WT_SUBGAME, 0, S, 0, 0, D(0), "Twinkle Circuit", NULL},
+    {35, 2, WT_SUBGAME, 0, S, 0, 0, D(1), "Twinkle Circuit", NULL},
+    {35, 3, WT_SUBGAME, 0, S, 0, 0, D(2), "Twinkle Circuit", NULL},
+    {35, 4, WT_SUBGAME, 0, S, 0, 0, D(3), "Twinkle Circuit", NULL},
+    {35, 5, WT_SUBGAME, 0, S, 0, 0, D(4), "Twinkle Circuit", NULL},
+    {36, 0, WT_SUBGAME, S | T, 0, 0, 0, 0, "Sky Chase 1", NULL},
+    {37, 0, WT_SUBGAME, S | T, 0, 0, 0, 0, "Sky Chase 2", NULL},
+    {38, 0, WT_SUBGAME, S | T, 0, 0, 0, 0, "Sand Hill", NULL},
+    {38, 1, WT_SUBGAME, 0, S, 0, 0, 0, "Sand Hill", NULL},
+    {0, 0, WT_SUBGAME, A, 0, 0, S, 0, "Hedgehog Hammer", NULL},
+    {0, 1, WT_SUBGAME, 0, 0, 0, S, 0, "Hedgehog Hammer", NULL},
+    /* Chao areas */
+    {39, 0, WT_CHAO, S | T | K | A, 0, E | B, 0, 0, "SS Chao Garden", "blank card: hatch an egg first"},
+    {40, 0, WT_CHAO, S | K | E, 0, T | A | B, 0, 0, "EC Chao Garden", "blank card: hatch an egg first"},
+    {41, 0, WT_CHAO, S | K | B, 0, T | A | E, 0, 0, "MR Chao Garden", "blank card: hatch an egg first"},
+    {42, 0, WT_CHAO, S | T, 0, K | A | E | B, 0, 0, "Chao Race", "needs a Chao from the SS garden"},
+};
+#define NT ((int)(sizeof k_t / sizeof k_t[0]))
+
+static int is_char(int ch) { return ch == 0 || ch == 2 || ch == 3 || ch == 5 || ch == 6 || ch == 7; }
+
+static int offered(const WarpTarget *t, int ch) {
+    if (!is_char(ch)) return 0;
+    u32 m = WT_CH(ch);
+    if (t->bad & m) return 0;
+    return (t->story & m) || (g_warp_extras && (t->extra & m));
+}
+
+/* Story order: the levels of each character's story, in the order they are played (menu order; levels not in
+ * the list, the extras and fields, follow in table order; acts keep their act order). The ids are the table's
+ * level numbers. Stages: StrategyWiki "Sonic Adventure/Table of Contents" and the character pages (the
+ * per-character stage lists, Sky Chase and Sand Hill included) and its Sonic pages for the bosses (Chaos 0 in the
+ * prologue, Egg Hornet at the end of Emerald Coast, Chaos 4 after Ice Cap). The other characters' boss positions
+ * are from memory of the DC story (the second source, the Sonic Wiki, blocked automated access): Egg Hornet
+ * after Windy Valley (Tails), Chaos 2 after Casinopolis (Knuckles), ZERO after Final Egg (Amy), E-101 Beta
+ * after Final Egg and mkII last (Gamma), Chaos 6 then Egg Viper (Sonic); Perfect Chaos last (the Last Story). */
+static const u8 k_story[8][24] = {
+    /* Sonic */ {15, 1, 20, 2, 9, 8, 17, 36, 3, 4, 5, 37, 6, 7, 10, 18, 22, 19, 0}, /* Perfect Chaos: the Last Story */
+    /* 1 (unused) */ {0},
+    /* Tails */ {2, 20, 9, 8, 17, 36, 38, 37, 6, 4, 21, 0},
+    /* Knuckles */ {4, 9, 16, 5, 7, 17, 6, 18, 0},
+    /* 4 (unused) */ {0},
+    /* Amy */ {3, 12, 10, 23, 0},
+    /* Gamma */ {10, 24, 1, 2, 5, 12, 25, 0},
+    /* Big */ {3, 8, 1, 12, 18, 0},
+};
+
+static int story_rank(int ch, int level) {
+    for (int i = 0; i < 24 && k_story[ch][i]; i++)
+        if (k_story[ch][i] == level) return i;
+    return 100;
+}
+
+const WarpTarget *warp_targets(int ch, int cat, int *n) {
+    static WarpTarget sel[NT];
+    int k = 0;
+    for (int i = 0; i < NT; i++) {
+        if (cat == WT_EXTRA) { /* the extra rows of every category: offered, and not the character's story */
+            if (offered(&k_t[i], ch) && !(k_t[i].story & WT_CH(ch))) sel[k++] = k_t[i];
+        } else if (k_t[i].cat == cat && offered(&k_t[i], ch))
+            sel[k++] = k_t[i];
+    }
+    if (is_char(ch)) /* stable insertion sort by the story rank of the level */
+        for (int i = 1; i < k; i++) {
+            WarpTarget v = sel[i];
+            int r = story_rank(ch, v.level), j = i;
+            while (j > 0 && story_rank(ch, sel[j - 1].level) > r) { sel[j] = sel[j - 1]; j--; }
+            sel[j] = v;
+        }
+    if (n) *n = k;
+    return sel;
+}
+
+const WarpTarget *warp_target_find(int lv, int act) {
+    for (int i = 0; i < NT; i++)
+        if (k_t[i].level == lv && k_t[i].act == act) return &k_t[i];
+    return NULL;
+}
+
+int warp_target_offered(int ch, int lv, int act) {
+    const WarpTarget *t = warp_target_find(lv, act);
+    return t && offered(t, ch);
+}
+
+/* The sections: a character's story rows of an action stage, in act order (= the order they are played in, for every
+ * character: the trial tables' start acts and the console's story logs), numbered from 1. */
+int warp_section(int ch, int lv, int act, int *n) {
+    int k = 0, m = 0;
+    for (int i = 0; i < NT; i++) {
+        const WarpTarget *t = &k_t[i];
+        if (t->level != lv || t->cat != WT_ACTION || !is_char(ch) || !(t->story & WT_CH(ch))) continue;
+        m++;
+        if (t->act == act) k = m;
+    }
+    if (n) *n = m;
+    return k;
+}
+
+/* the first character (in id order) whose story has this row: whose section it is */
+static int owner(const WarpTarget *t) {
+    for (int ch = 0; ch < 8; ch++)
+        if (is_char(ch) && (t->story & WT_CH(ch))) return ch;
+    return -1;
+}
+
+/* a sub-game's other courses (the rows after act 0, offered outside the story): course k of n, numbered from 1 */
+static int course(int lv, int act, int *n) {
+    int k = 0, m = 0;
+    for (int i = 0; i < NT; i++)
+        if (k_t[i].level == lv && k_t[i].cat == WT_SUBGAME && k_t[i].act > 0) {
+            m++;
+            if (k_t[i].act == act) k = m;
+        }
+    if (n) *n = m;
+    return k;
+}
+
+static const char *suffix(int lv, int act) {
+    if (lv == 9 && act >= 2) return " (pinball)";
+    if (lv == 8 && act == 2) return " (snowboard)";
+    return "";
+}
+
+const char *warp_place_name(int ch, int lv, int act) {
+    static char buf[4][48];
+    static int r;
+    char *b = buf[r++ & 3];
+    const WarpTarget *t = warp_target_find(lv, act);
+    if (!t) { /* (only a script's warp reaches a level outside the table) */
+        const char *s = lv >= 0 ? scene_level_name((u32)lv) : NULL;
+        if (s) snprintf(b, sizeof buf[0], "%s", s);
+        else snprintf(b, sizeof buf[0], "Level %d", lv);
+        return b;
+    }
+    const char *nm = t->level_name;
+    switch (t->cat) {
+    case WT_ACTION: {
+        int n = 0, k = warp_section(ch, lv, act, &n), o = -1;
+        if (!k && (o = owner(t)) >= 0) k = warp_section(o, lv, act, &n); /* another character's: theirs */
+        if (k && n > 1) snprintf(b, sizeof buf[0], "%s %d", nm, k);
+        else snprintf(b, sizeof buf[0], "%s", nm);
+        if (o >= 0) snprintf(b + strlen(b), sizeof buf[0] - strlen(b), " (%s)", warp_char_name(o));
+        return b;
+    }
+    case WT_FIELD: snprintf(b, sizeof buf[0], "%s %d", nm, act + 1); return b;
+    case WT_SUBGAME: { /* Twinkle Circuit's other courses: "course 1" to "course 5"; Sand Hill 2 as the menu had it */
+        int n = 0, k = act > 0 ? course(lv, act, &n) : 0;
+        if (k && n > 1) snprintf(b, sizeof buf[0], "%s course %d", nm, k);
+        else if (act > 0) snprintf(b, sizeof buf[0], "%s %d", nm, act + 1);
+        else snprintf(b, sizeof buf[0], "%s", nm);
+        return b;
+    }
+    default: snprintf(b, sizeof buf[0], "%s", nm); return b; /* bosses (Knuckles' Chaos 6 is act 1), Chao areas */
+    }
+}
+
+void warp_section_label(int ch, int lv, int act, char *out, size_t n) {
+    const WarpTarget *t = warp_target_find(lv, act);
+    if (!out || !n) return;
+    out[0] = 0;
+    if (!t) return;
+    if (t->cat == WT_FIELD) snprintf(out, n, "Area %d", act + 1);
+    else if (t->cat == WT_SUBGAME) { /* several other courses: "Course k"; one (Sand Hill 2): no label */
+        int m = 0, k = act > 0 ? course(lv, act, &m) : 0;
+        if (k && m > 1) snprintf(out, n, "Course %d", k);
+    }
+    else if (t->cat == WT_ACTION) {
+        int m = 0, k = warp_section(ch, lv, act, &m), o;
+        if (k) {
+            if (m > 1) snprintf(out, n, "Section %d%s", k, suffix(lv, act));
+        } else if ((o = owner(t)) >= 0) { /* outside ch's story: the owner's section */
+            k = warp_section(o, lv, act, &m);
+            if (m > 1) snprintf(out, n, "%s's section %d", warp_char_name(o), k);
+            else snprintf(out, n, "%s's section", warp_char_name(o));
+        }
+    }
+}
+
+const char *warp_level_name(int lv) {
+    for (int i = 0; i < NT; i++)
+        if (k_t[i].level == lv) return k_t[i].level_name;
+    const char *s = lv >= 0 ? scene_level_name((u32)lv) : NULL;
+    return s ? s : "?";
+}
+
+const char *warp_cat_name(int cat) {
+    static const char *const n[] = {"Action stages", "Bosses", "Adventure fields", "Sub-games", "Chao areas",
+                                    "Outside the story"};
+    return cat >= 0 && cat < WT_NCAT ? n[cat] : "?";
+}
+
+const char *warp_char_name(int ch) {
+    switch (ch) {
+    case 0: return "Sonic";
+    case 2: return "Tails";
+    case 3: return "Knuckles";
+    case 5: return "Amy";
+    case 6: return "Gamma";
+    case 7: return "Big";
+    default: return NULL;
+    }
+}

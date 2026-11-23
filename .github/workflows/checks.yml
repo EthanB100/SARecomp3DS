@@ -1,0 +1,41 @@
+# The checks that need no toolchain and no game data. The game-data guard runs on every push and pull request (on a
+# pull request also on each of its commits, so a file added and removed again is found); the checks of tests/run.sh
+# and a devkitPro compile are ROADMAP items until they run on Linux.
+name: checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  game-data-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: No game data, generated code or personal data in the tracked files
+        run: python -I tools/check_public.py --tree
+
+  game-data-guard-commits:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: No game data, generated code or personal data in any commit of the pull request
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python -I tools/check_public.py --commits-content "$BASE..$HEAD"

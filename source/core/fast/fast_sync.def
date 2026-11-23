@@ -1,0 +1,84 @@
+/* The fast build's sync points (the contract between the runtime and the generator): one source for the runtime
+ * (source/core/fast/fast.c, which includes this file) and the untimed generator (tools/recomp/sh4gen_*.py --untimed, which
+ * parses the FS lines). Do not reformat the FS lines: one per line, FS(start_pc, end_pc, kind, "name"), end
+ * inclusive (the address of the range's last instruction), PAL v1.003 addresses (P1, 0x8C......).
+ *
+ * The rule for every engine in fast mode: no compiled code (v2, threaded, function tier, native) runs into,
+ * through or chains into a range. A block whose code [pc, pc + bytes) touches a range is refused; code that
+ * reaches a range exits to the runtime with c->pc there, and the range runs in the interpreter, which stops
+ * where the kind says. The runtime decides what happens at a stop:
+ *
+ *   FS_WAIT    a loop waiting for an interrupt-set variable (or a callee's result). At its first instruction:
+ *              a pending acceptable interrupt is taken; else the first arrival runs one pass, and coming round
+ *              again with no interrupt, no time and no other sync point in between lets time pass to the next
+ *              event (docs/design/fast-runtime.md). U1's sync point rule: an rte that returns anywhere into
+ *              the range stops the CPU there, and pending completions are taken before the loop re-tests.
+ *   FS_POLL    the movie player's server, called whenever no movie thread is ready: every arrival lets time
+ *              pass to the next event (at most 64 lines), then the server looks at its clock (the untimed mode's SPK_POLL,
+ *              with a coarser quantum).
+ *   FS_BIOS    the BIOS stubs (the disc calls): pending interrupts are taken at every arrival; a stub reached
+ *              again with no other sync point in between (a loop polling the disc) lets one line pass.
+ *   FS_TAKE    pending interrupts are taken at every arrival, nothing else (the movie threads' loop).
+ *   FS_EPOINT  not a stop: the step hash's E points (docs/design/step-hash.md 2). Generated code must enter them
+ *              by a lookup (never run or chain through them), so the step-hash block or the interpreter hook
+ *              sees every arrival while the hash is on (docs/FASTCHECK.md 7).
+ *
+ * Sources: U1 (irqsync.c; docs/design/step-hash.md), the untimed mode's study, the census poll loops (docs/design/native-sets.md),
+ * docs/design/fast-runtime.md. Loops the idle detector proves (no store, same registers: the SPG_STATUS polls 0x8C6044D8,
+ * 0x8C6044DE and the ADX one 0x8C658408 in loads) need no entry: every engine stops there through idle_check.
+ * The census's "tight loops reading an interrupt-set variable" (0x8C03FEB8, 0x8C6523D4, 0x8C65C0EC, 0x8C089998)
+ * are bounded searches, not waits. */
+
+/* the frame and step waits (the main loop's frame wait 0x8C051790, GameFrame's step wait 0x8C0517F6) */
+FS(0x8C051790u, 0x8C051790u, FS_EPOINT, "E point: frame wait")
+FS(0x8C051794u, 0x8C051798u, FS_WAIT, "frame wait")
+FS(0x8C0517F6u, 0x8C0517F6u, FS_EPOINT, "E point: step wait")
+FS(0x8C0517FAu, 0x8C0517FEu, FS_WAIT, "step wait")
+
+/* Kamui: the render-done wait (its idle callback is called from inside the loop) and the table wait
+ * `do r0 = search(r4) while (r0 != 1)` (U1's watchdog found it on the title screen; the callee stores) */
+FS(0x8C641F98u, 0x8C641FBEu, FS_WAIT, "Kamui render wait")
+FS(0x8C650F46u, 0x8C650F4Cu, FS_WAIT, "Kamui table wait")
+
+/* the 24 memory-card waits of 1ST_READ, `H: jsr @rX ; mov.l @rY,r4 ; cmp/eq #-1,r0 ; bt H` (the backup library's
+ * busy flag, cleared by its Maple server); 13 with r14/r13 (game_native.c gn_vmuwait in the exact engine), 11 with
+ * other registers. The runtime checks the shape of each at boot and logs any further one it finds. */
+FS(0x8C010B42u, 0x8C010B48u, FS_WAIT, "card wait")
+FS(0x8C0114A4u, 0x8C0114AAu, FS_WAIT, "card wait")
+FS(0x8C0114D8u, 0x8C0114DEu, FS_WAIT, "card wait")
+FS(0x8C01150Cu, 0x8C011512u, FS_WAIT, "card wait")
+FS(0x8C01153Cu, 0x8C011542u, FS_WAIT, "card wait")
+FS(0x8C011580u, 0x8C011586u, FS_WAIT, "card wait")
+FS(0x8C0115AAu, 0x8C0115B0u, FS_WAIT, "card wait")
+FS(0x8C0115BEu, 0x8C0115C4u, FS_WAIT, "card wait")
+FS(0x8C0115E8u, 0x8C0115EEu, FS_WAIT, "card wait")
+FS(0x8C01167Au, 0x8C011680u, FS_WAIT, "card wait")
+FS(0x8C01170Cu, 0x8C011712u, FS_WAIT, "card wait")
+FS(0x8C0117CCu, 0x8C0117D2u, FS_WAIT, "card wait")
+FS(0x8C011804u, 0x8C01180Au, FS_WAIT, "card wait")
+FS(0x8C011A68u, 0x8C011A6Eu, FS_WAIT, "card wait")
+FS(0x8C011AAAu, 0x8C011AB0u, FS_WAIT, "card wait")
+FS(0x8C011AE4u, 0x8C011AEAu, FS_WAIT, "card wait")
+FS(0x8C011B8Eu, 0x8C011B94u, FS_WAIT, "card wait")
+FS(0x8C011D30u, 0x8C011D36u, FS_WAIT, "card wait")
+FS(0x8C011E6Au, 0x8C011E70u, FS_WAIT, "card wait")
+FS(0x8C011FFEu, 0x8C012004u, FS_WAIT, "card wait")
+FS(0x8C01212Eu, 0x8C012134u, FS_WAIT, "card wait")
+FS(0x8C0121B8u, 0x8C0121BEu, FS_WAIT, "card wait")
+FS(0x8C012200u, 0x8C012206u, FS_WAIT, "card wait")
+FS(0x8C053AD4u, 0x8C053ADAu, FS_WAIT, "card wait")
+
+/* Not here (yet): the Chao garden module's two memory-card waits (overlay code at 0x8C901FC4 and 0x8C902004, the
+ * garden's save). fast.c makes them FS_WAIT stop heads and ranges by itself, guarded by their bytes (k_ovl_sig): a
+ * range only while the Chao bytes are there, because the installed fast set has blocks of another overlay over
+ * 0x8C901FF6-0x8C902017, which a plain range would refuse whatever is loaded. Their FS lines come with the next
+ * regeneration of the set, which then cuts blocks there (docs/design/fast-runtime.md "Overlay card waits"). */
+
+/* MOVIE.BIN (loaded at 0x8CEB0000 while a movie plays): the CRI thread loop `for (;;) if (ready == 1) switch to the
+ * thread; else server();` and the server's entry (its passes change nothing until an interrupt: idle_skip.c).
+ * Overlay code: the runtime stops there only while the bytes are MOVIE.BIN's (it checks them). */
+FS(0x8CECF91Cu, 0x8CECF91Cu, FS_POLL, "CRI server")
+FS(0x8CECF9FAu, 0x8CECF9FAu, FS_TAKE, "CRI thread loop")
+
+/* the BIOS stubs the boot routes the syscalls to (hle.c, 0x8C001100 + 0x20 * n) */
+FS(0x8C001100u, 0x8C0011FEu, FS_BIOS, "BIOS stubs")
