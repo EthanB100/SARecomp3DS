@@ -12,9 +12,8 @@ build it from your own disc, and what you build stays with you.
 
 ## What you need
 
-- A New 3DS or New 2DS with custom firmware (Luma3DS) and FBI. The Old 3DS is too slow.
-- Your own Sonic Adventure disc, European release PAL v1.003 (MK-5100050), as a `.gdi` with its tracks. No other
-  release runs.
+- A New 3DS or New 2DS with custom firmware (Luma3DS) and FBI.
+- Your own Sonic Adventure disc, European release PAL v1.003 (MK-5100050), as a `.gdi` with its tracks.
 - The RAM snapshot `postpal-main-ram.bin`, made from your disc by the installer of the PC project
   [Sonic Adventure Recompiled](https://github.com/sonicfreak1337/SARecomp).
 - A Windows PC with devkitPro, Git for Windows, Python 3 and clang.
