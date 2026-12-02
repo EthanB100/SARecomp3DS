@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- One command, `tools/setup.sh`, goes from your disc to the files for the SD card: it checks the programs, the disc
+  and the snapshot, makes the generated code and builds the app and its CIA. The build guide is five steps.
+
 ## 0.1.0 - 2026-12-02
 
 The first public release: source code and documents, no builds.

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Make the generated set the apps need, from your disc and RAM snapshot (docs/BUILDING.md, step 7).
+# Make the generated set the apps need, from your disc and RAM snapshot. tools/setup.sh runs it; docs/BUILDING.md,
+# part 2, "What make_set.sh runs", says what each step does.
 #
 # usage: tools/make_set.sh [--quick | --chains FILE] [--force | --redo STEP] [--stop-after STEP]
 #
@@ -291,4 +292,6 @@ for st in $STEPS; do
   "step_$st"
   stopping "$st"
 done
-say "make_set: the generated set is ready ($(mins "$T0") in all). Next: ./build.sh -j2 (docs/BUILDING.md, step 8)"
+NEXT=" Next: ./build.sh -j2 and tools/packaging/build_cia.sh (docs/BUILDING.md, part 2)"
+[ -z "${SA_SETUP:-}" ] || NEXT=   # tools/setup.sh runs this and goes on by itself
+say "make_set: the generated set is ready ($(mins "$T0") in all).$NEXT"

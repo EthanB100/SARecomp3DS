@@ -18,7 +18,7 @@ Differences from the app:
 
 - A New 3DS with Luma3DS and FBI, and the charger.
 - `sarecomp3ds-hwtest.cia`, which you build yourself ([BUILDING.md](BUILDING.md)). Don't pass it on.
-- The game files the app needs, set up as in [BUILDING.md](BUILDING.md) step 9.
+- The game files the app needs, set up as in [BUILDING.md](BUILDING.md) (`tools/setup.sh` lays them out in `dist/sdcard`).
 - A recording:
   - the yardstick, made on the PC with `tools/yardstick.sh` ([TESTING.md](TESTING.md)); anyone can make it, but it
     needs the fast PC runner;

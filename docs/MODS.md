@@ -53,10 +53,11 @@ and write wrong addresses, which can damage the save in memory.
 ## Regenerating the code for a mod
 
 Changed overlay code runs interpreted until you regenerate. Point `SA_GDI` at the modded disc and run
-`tools/make_set.sh --force` ([BUILDING.md](BUILDING.md) step 7) in a checkout whose `build/` holds no traces of the
-stock disc: the generator takes every trace in `build/trace`. `--chains FILE` limits the warp bot to the stages you
-changed. The set must stay within `--budget-kb 45000`, or the link fails past the 3DS code region. If a link target
-still does not verify, the log says `direct links are OFF` and the game runs correctly but slower.
+`tools/make_set.sh --force` ([BUILDING.md](BUILDING.md), "Making the generated set") in a checkout whose `build/`
+holds no traces of the stock disc: the generator takes every trace in `build/trace`. `--chains FILE` limits the warp
+bot to the stages you changed. The set must stay within `--budget-kb 45000`, or the link fails past the 3DS code
+region. If a link target still does not verify, the log says `direct links are OFF` and the game runs correctly but
+slower.
 
 The fast runtime checks its own anchors at boot (its wait loops, the movie hook) and drops any that do not match. A mod
 that changes `MOVIE.BIN` or the code around those anchors has not been tried.

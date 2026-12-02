@@ -33,6 +33,8 @@ assets/
 source/platform/3ds/build_id.h
 *.cia
 *.bnr
+# programs (makerom.exe may sit in the repository folder for tools/setup.sh)
+*.exe
 __pycache__/
 
 # --- never commit game data, personal data or machine settings ---

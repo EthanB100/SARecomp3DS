@@ -16,7 +16,7 @@ build it from your own disc, and what you build stays with you.
 - Your own Sonic Adventure disc, European release PAL v1.003 (MK-5100050), as a `.gdi` with its tracks.
 - The RAM snapshot `postpal-main-ram.bin`, made from your disc by the installer of the PC project
   [Sonic Adventure Recompiled](https://github.com/sonicfreak1337/SARecomp).
-- A Windows PC with devkitPro, Git for Windows, Python 3 and clang.
+- A Windows PC with 8 GB of RAM.
 
 This project cannot help you get the game, a disc image or the snapshot, and closes requests for them.
 
@@ -43,14 +43,13 @@ Known issues:
 
 [docs/BUILDING.md](docs/BUILDING.md) has every step. In short:
 
-1. Install devkitPro (3DS), Git for Windows, Python 3, clang and makerom.
-2. Run the Sonic Adventure Recompiled installer with your disc to get the snapshot.
-3. Clone this repository, copy `tools/local.env.example` to `tools/local.env` and fill in your disc and snapshot.
-4. `tools/make_set.sh`: the PC plays the game in its interpreter and generates the code from your disc. This is the
-   long step: one and a half to three hours, unattended.
-5. `./build.sh -j2` and `tools/packaging/build_cia.sh`, then install `dist/sarecomp3ds.cia` with FBI.
-6. Copy the disc, its tracks and the snapshot to `sdmc:/3ds/sarecomp/`, and the DSP firmware to
-   `sdmc:/3ds/dspfirm.cdc`.
+1. Install Git for Windows, Python 3, Visual Studio's C++ build tools with clang, devkitPro (3DS) and makerom.
+2. Run the Sonic Adventure Recompiled installer once with your disc: it makes the RAM snapshot.
+3. In Git Bash, clone this repository and run `tools/setup.sh "<path to your .gdi>"`. It checks everything, then the
+   PC plays the game and generates the code from your disc: one and a half to three hours the first time,
+   unattended.
+4. Copy `dist/sdcard` to your SD card, install `cias/sarecomp3ds.cia` with FBI and start "Sonic Adventure". Sound
+   also needs `sdmc:/3ds/dspfirm.cdc` from your own console.
 
 ## Controls
 
