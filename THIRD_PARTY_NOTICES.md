@@ -95,8 +95,8 @@ redistribute it freely, subject to the following restrictions:
 
 ## Used to build and test, not included
 
-Their licences apply to the binaries you build with them (a `.3dsx` or CIA links libctru, citro3d and the
-newlib/libgcc runtime).
+Their licences apply to the binaries built with them, the release CIA included (a `.3dsx` or CIA links libctru,
+citro3d and the newlib/libgcc runtime).
 
 | Software | Used for | Licence |
 |---|---|---|

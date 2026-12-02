@@ -7,7 +7,8 @@
 
 ## 0.1.0 - 2026-12-02
 
-The first public release: source code and documents, no builds.
+The first public release. Its release page has a ready-to-install `sarecomp3ds.cia`: playing needs only your disc
+and, for now, the RAM snapshot. Building it yourself is for developers and modders.
 
 - Sonic Adventure (PAL v1.003) on the New 3DS, from the boot movies through every story, not yet at full speed.
 - The game's own code through an interpreter, code recompiled from your disc and hand-written native blocks; the

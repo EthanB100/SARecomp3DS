@@ -22,7 +22,8 @@ body:
     attributes:
       label: Build
       options:
-        - Sonic Adventure 3DS, the app (HOME Menu name "Sonic Adventure")
+        - The app, the CIA from the Releases page (HOME Menu name "Sonic Adventure")
+        - The app, built yourself
         - The hardware test (HOME Menu name "SA 3DS hardware test")
         - The PC test runner
     validations:
@@ -70,5 +71,5 @@ body:
       options:
         - label: The attachment contains no save card, RAM snapshot or disc file.
           required: true
-        - label: I built this myself from this repository.
+        - label: I run the CIA from this repository's Releases page, or a build I made myself from this repository.
           required: true

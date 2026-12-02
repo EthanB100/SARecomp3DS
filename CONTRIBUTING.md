@@ -12,7 +12,8 @@ wrote it, is held to the same checks.
 ## Never commit game data
 
 Nothing from the game, nothing generated from it, and no build ever goes into the repository or anywhere public: not
-in a file, a commit, an issue, a pull request or a comment. This project publishes no builds.
+in a file, a commit, an issue, a pull request or a comment. The one exception is the release CIA that the maintainer
+publishes on the Releases page ("Releases" below). The repository holds source code only.
 
 That covers:
 
@@ -51,6 +52,22 @@ Every commit you push is public through the pull request, even if a later commit
 slipped in, rewrite your branch; a removal commit is not enough.
 
 No network: the apps have no network code and no tool opens a network connection. Keep it that way.
+
+## Releases
+
+Each release on the Releases page carries a ready-to-install `sarecomp3ds.cia`, built by the maintainer. It holds the
+program, the game's code translated for the 3DS, and the HOME Menu banner, its sound and the icon. A player still
+needs their own disc. One file serves everyone, as there is one European release.
+
+A release CIA is:
+
+- built from the tagged public commit, with `./build.sh` and `tools/packaging/build_cia.sh`;
+- built with the maintainer's banner picture, banner sound and icon (`assets/`, which is never committed);
+- checked by `ciainfo.py` and `ciacheck.py` (`build_cia.sh` runs both and must end with
+  `ciacheck: OK: the CIA's code is the ELF`);
+- tried on a console before it is published, with its SHA-256 on the release page.
+
+No other build is published, the hardware test included: a build you make yourself stays with you.
 
 ## Which checks a change needs
 

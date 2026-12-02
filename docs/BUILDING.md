@@ -1,12 +1,14 @@
-# Building and installing
+# Building it yourself
 
-This guide takes you from your disc to playing on your New 3DS. Part 1 is the path for a player: install the
-programs, run one command, copy one folder to the SD card. Part 2 is for developers.
+Most people don't need this guide: install the ready CIA from the Releases page, as the
+[README](../README.md#install) says. This guide is for building the app from source, to change it or to mod it.
+Part 1 builds it from your disc on a Windows PC: install the programs, run one command, copy one folder to the SD
+card. Part 2 is for developers.
 
 Nothing you make here may be shared: the generated code, the builds and everything else made from your disc stay on
 your machine ([CONTRIBUTING.md](../CONTRIBUTING.md) has the rule).
 
-# Part 1: from your disc to playing
+# Part 1: building the app from your disc
 
 ## 1. What you need
 
@@ -107,19 +109,15 @@ The app keeps its save card, settings and log in `sdmc:/3ds/sarecomp/` and write
 | `MISSING: the RAM snapshot` or `checkdisc: ... is not the ... snapshot` | Run the Sonic Adventure Recompiled installer with your disc (step 3), or give `--snapshot DIR`. |
 | `no file C:...` from setup | Put the path in quotes. |
 | `setup.sh: stopped at the set step` | The step's log is in `build/make_set/`. Run setup again: it resumes. |
-| `No .gdi found in sdmc:/3ds/sarecomp` | Copy `dist/sdcard` to the SD card again. |
-| `N .gdi files in ...` | There is no `sa.gdi`: copy `dist/sdcard` to the card again, or add `gdi=<file name>` to `sdmc:/3ds/sarecomp/config.txt`. |
-| `Boot failed` and `missing .../postpal-main-ram.bin` | The snapshot is not in `sdmc:/3ds/sarecomp/`. |
-| `could not open disc ...` | A track file is missing on the card or misnamed: the names must match the `.gdi`'s lines. |
-| `Not enough memory` ... `Install and launch the CIA` | You started a `.3dsx`. Install the CIA. |
-| `Audio: off (no DSP firmware?)`, no sound | `sdmc:/3ds/dspfirm.cdc` is missing (step 5). |
-| `Mixed build` | Delete `build/3ds-fast` and `dist/sarecomp3ds.cia`, then run setup again. |
+| `Mixed build` on the 3DS | Delete `build/3ds-fast` and `dist/sarecomp3ds.cia`, then run setup again. |
 | The PC runs out of memory while building | Close other programs; one generated file needs up to 3.5 GB. Setup builds one file at a time on a PC with less than about 7 GB. |
 | The link stops with `program image ... ends past 0x04000000` | The set is too big for the 3DS. Generate it again with a lower `--budget-kb` (part 2, "What `make_set.sh` runs"). |
 | The game runs, but very slowly everywhere | Check that `source/recomp_fast/recomp_table.c` exists, delete `dist/sarecomp3ds.cia` and run setup again. |
 | `regen_tables.sh: no base trace ...` | It expects the project's own traces. Use `tools/setup.sh` or `tools/make_set.sh`. |
 
-For anything else, turn the log on and look at [LOGS.md](LOGS.md).
+What the 3DS shows when a file on the SD card is missing or wrong is in the README's
+[Troubleshooting](../README.md#troubleshooting); copying `dist/sdcard` to the card again fixes most of it. For anything
+else, turn the log on and look at [LOGS.md](LOGS.md).
 
 # Part 2: for developers
 

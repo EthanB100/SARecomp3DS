@@ -2,11 +2,12 @@
 
 Sonic Adventure 3DS runs the Dreamcast game Sonic Adventure (the European disc, PAL v1.003) on the New Nintendo 3DS.
 It is not a port of the game's source: the 3DS runs the Dreamcast's own program through an SH-4 interpreter, code
-recompiled ahead of time from your disc, and hand-written replacements for the hottest loops. The game's own sound
+recompiled ahead of time from the disc, and hand-written replacements for the hottest loops. The game's own sound
 driver runs on an emulated sound chip, and its graphics are redrawn with citro3d.
 
-This is an unofficial homebrew project. The repository holds no game data and there are no builds to download: you
-build it from your own disc, and what you build stays with you.
+This is an unofficial homebrew project. Each release on the
+[Releases page](https://github.com/EthanB100/sarecomp3ds/releases) has a ready-to-install `sarecomp3ds.cia`. You
+need your own disc to play. The repository itself holds source code only.
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it works.
 
@@ -14,9 +15,9 @@ build it from your own disc, and what you build stays with you.
 
 - A New 3DS or New 2DS with custom firmware (Luma3DS) and FBI.
 - Your own Sonic Adventure disc, European release PAL v1.003 (MK-5100050), as a `.gdi` with its tracks.
-- The RAM snapshot `postpal-main-ram.bin`, made from your disc by the installer of the PC project
-  [Sonic Adventure Recompiled](https://github.com/sonicfreak1337/SARecomp).
-- A Windows PC with 8 GB of RAM.
+- For now, the RAM snapshot `postpal-main-ram.bin`, made from your disc on a Windows PC by the installer of the PC
+  project [Sonic Adventure Recompiled](https://github.com/sonicfreak1337/SARecomp). A later release makes it from the
+  disc by itself.
 
 This project cannot help you get the game, a disc image or the snapshot, and closes requests for them.
 
@@ -39,17 +40,37 @@ Known issues:
 
 [docs/ROADMAP.md](docs/ROADMAP.md) has the rest of what is open.
 
-## Quick start
+## Install
 
-[docs/BUILDING.md](docs/BUILDING.md) has every step. In short:
+1. Download `sarecomp3ds.cia` from the [Releases page](https://github.com/EthanB100/sarecomp3ds/releases).
+2. Copy your `.gdi` and its track files into `sdmc:/3ds/sarecomp/` on the SD card. Keep the track names the `.gdi`
+   lists.
+   For now, also copy `postpal-main-ram.bin` into that folder.
+3. Sound needs `sdmc:/3ds/dspfirm.cdc`, dumped from your own console. If your card doesn't have it, run
+   [DSP1](https://github.com/zoogie/DSP1) once from the Homebrew Launcher.
+4. Copy the CIA anywhere on the SD card, select it in FBI and choose "Install CIA".
+5. Start "Sonic Adventure" from the HOME Menu.
 
-1. Install Git for Windows, Python 3, Visual Studio's C++ build tools with clang, devkitPro (3DS) and makerom.
-2. Run the Sonic Adventure Recompiled installer once with your disc: it makes the RAM snapshot.
-3. In Git Bash, clone this repository and run `tools/setup.sh "<path to your .gdi>"`. It checks everything, then the
-   PC plays the game and generates the code from your disc: one and a half to three hours the first time,
-   unattended.
-4. Copy `dist/sdcard` to your SD card, install `cias/sarecomp3ds.cia` with FBI and start "Sonic Adventure". Sound
-   also needs `sdmc:/3ds/dspfirm.cdc` from your own console.
+At the first start the bottom screen asks "Help improve the game?". "No, thanks" keeps no log; you can change it
+later in the Menu (Settings, Log). Then the boot movies play.
+
+To build the app yourself, or to change it, follow [docs/BUILDING.md](docs/BUILDING.md): one command,
+`tools/setup.sh`, on a Windows PC.
+
+## Troubleshooting
+
+| The app shows | Do this |
+|---|---|
+| `No .gdi found in sdmc:/3ds/sarecomp` | Copy your `.gdi` and its tracks into that folder. |
+| `N .gdi files in ...` | Name yours `sa.gdi`, or add `gdi=<file name>` to `sdmc:/3ds/sarecomp/config.txt`. |
+| `Boot failed` and `missing .../postpal-main-ram.bin` | The snapshot is not in `sdmc:/3ds/sarecomp/`. |
+| `Boot failed` and `... is not the Sonic Adventure PAL v1.003 snapshot` or `this app runs only the European Sonic Adventure` | The snapshot or the disc is of another release. Only PAL v1.003 runs. |
+| `could not open disc ...` | A track file is missing or misnamed: the names must match the `.gdi`'s lines. |
+| `Not enough memory` ... `Install and launch the CIA` | You started a `.3dsx`. Install the CIA. |
+| `This release needs a New 3DS.` | The Old 3DS is not supported. |
+| `Audio: off (no DSP firmware?)`, no sound | `sdmc:/3ds/dspfirm.cdc` is missing: run DSP1 (Install, step 3). |
+
+For anything else, turn the log on and look at [docs/LOGS.md](docs/LOGS.md).
 
 ## Controls
 
@@ -71,7 +92,7 @@ one on. [docs/LOGS.md](docs/LOGS.md) says what a log holds and what never to att
 
 ## Documents
 
-[docs/BUILDING.md](docs/BUILDING.md) to build and install; [CONTRIBUTING.md](CONTRIBUTING.md) to change the code;
+[docs/BUILDING.md](docs/BUILDING.md) to build it yourself; [CONTRIBUTING.md](CONTRIBUTING.md) to change the code;
 everything else is in [docs/](docs/).
 
 ## Credits
