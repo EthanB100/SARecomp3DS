@@ -5,9 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for the report. Please read "Before you attach" below: logs can hold your inputs, and a save card or
-        a game file must never be attached. This project cannot provide the game, a disc image or the RAM snapshot;
-        issues that ask for them are closed.
+        Never attach a save card, the RAM snapshot or a disc file. Requests for the game, a disc image or the
+        snapshot are closed.
   - type: dropdown
     id: where
     attributes:
@@ -32,14 +31,14 @@ body:
     id: build_id
     attributes:
       label: Build id
-      description: "The `sys: build` line of `log.txt` or `boot.txt` (the build's version and time)."
+      description: "The `sys: build` line of `log.txt` or `boot.txt`."
     validations:
       required: true
   - type: input
     id: console
     attributes:
       label: Console and firmware
-      description: "The `sys: model`, `sys: env` and `sys: kernel ... firm ... sysver` lines of the log, or your Luma3DS version."
+      description: "The log's `sys: model` and `sys: kernel` lines, or your Luma3DS version."
   - type: textarea
     id: what
     attributes:
@@ -50,40 +49,20 @@ body:
     id: steps
     attributes:
       label: Steps
-      description: Which story, stage and act, what you pressed; or the replay and run file of a test run; or the `SA_*` switches of a PC run.
+      description: Story, stage and act, and what you pressed; or the run file of a test run; or the `SA_*` switches of a PC run.
   - type: textarea
     id: logs
     attributes:
       label: Logs
       description: |
-        Attach `log.txt`, or the run folder as a zip.
+        Attach `log.txt` (in `sdmc:/3ds/sarecomp/`), or the hardware test's run folder `logs/NNNN/` as a zip.
 
-        **The app keeps no log by default.** Turn it on first (the Menu, Settings, Log, Session log), restart the
-        app, make the problem happen again, then attach `log.txt`. A `log=1` line in `config.txt` works only while
-        `settings.txt` has no `log=` line; after the first-start answer it has one, and then the Menu, that line
-        or deleting the file decides. A `log.txt` of an earlier session may still be on the card: check that it is the
-        new one (its date and its `sys: build` line).
+        The app keeps no log by default: turn it on (the Menu, Settings, Log, Session log), restart the app, make
+        the problem happen again, then attach `log.txt`. Check that it is the new one (its `sys: build` line).
 
-        **Where they are.** The app writes `sdmc:/3ds/sarecomp/log.txt` (the run before is `log_prev.txt`).
-        The hardware test writes a run folder, `sdmc:/3ds/sarecomp/logs/NNNN/`, with `boot.txt`, `log.txt`,
-        `frames.csv`, `shots/`, `vmu.bin` and, after a problem, `crash.txt` or `hang.txt`. Attach only `log.txt` or
-        the run folder, never the whole `sarecomp` folder: your memory card (`vmu_a1.bin`) and the game files sit in
-        the same folder as the log.
-
-        **What is in them:** your console's model, system version (it ends in the region letter), kernel and Luma3DS
-        versions, the SD card's size and free space, the names of the `.gdi` files and of your bottom-screen pictures
-        in the folder, the battery state at the start, the build id and title ID, every setting (unknown `config.txt`
-        lines as they are), a checksum of the memory card (not its contents), the speed and where you are in the game;
-        with `record=1` (the Menu's Bug-report recording) or from the hardware test also every controller input,
-        the console's clock at the start and a copy of the memory card (that is how a run is replayed); after a crash
-        the emulated program's registers; pictures of the game in `shots/`. **What is not in them:** no
-        name, serial number, friend code, Mii, MAC address, language, country, Wi-Fi settings or network traffic: the
-        apps never read them and have no network code.
-
-        **Before you attach:** delete `shots/` if you do not want to share pictures of your game (with `shot_bottom=1`
-        they also show your own bottom-screen picture). Do **not** attach `vmu.bin`, `vmu_a1.bin`, `vmu_a1.bak`,
-        `vmu_a1.tmp`, `log_vmu.bin`, `log_prev_vmu.bin` or `replay_vmu.bin` (your save card), and never
-        `postpal-main-ram.bin` or a disc track: those are the game's data and will be removed from the issue.
+        Never attach your save card (`vmu_a1.bin`, `vmu_a1.bak`, `vmu_a1.tmp`, `log_vmu.bin`, `log_prev_vmu.bin`,
+        `replay_vmu.bin`, a run folder's `vmu.bin`), `postpal-main-ram.bin` or a disc track, and never the whole
+        `sarecomp` folder. docs/LOGS.md says what a log holds.
   - type: checkboxes
     id: confirm
     attributes:

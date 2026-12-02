@@ -19,9 +19,9 @@
  *   FS_BIOS    the BIOS stubs (the disc calls): pending interrupts are taken at every arrival; a stub reached
  *              again with no other sync point in between (a loop polling the disc) lets one line pass.
  *   FS_TAKE    pending interrupts are taken at every arrival, nothing else (the movie threads' loop).
- *   FS_EPOINT  not a stop: the step hash's E points (docs/design/step-hash.md 2). Generated code must enter them
+ *   FS_EPOINT  not a stop: the step hash's E points (docs/design/step-hash.md "Where a step ends: the E points"). Generated code must enter them
  *              by a lookup (never run or chain through them), so the step-hash block or the interpreter hook
- *              sees every arrival while the hash is on (docs/FASTCHECK.md 7).
+ *              sees every arrival while the hash is on.
  *
  * Sources: U1 (irqsync.c; docs/design/step-hash.md), the untimed mode's study, the census poll loops (docs/design/native-sets.md),
  * docs/design/fast-runtime.md. Loops the idle detector proves (no store, same registers: the SPG_STATUS polls 0x8C6044D8,

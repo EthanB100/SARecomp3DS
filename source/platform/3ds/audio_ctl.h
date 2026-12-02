@@ -78,7 +78,7 @@
  *
  * No 3DS calls in here: tools/research/audio_sim.c runs this same code on the host
  * against a model of the DSP queue, fed with a replay's AICA output and a
- * session's frame timing (see docs/design/sound.md, "Audio output"). */
+ * session's frame timing (see docs/design/sound.md, "Audio output (3DS)"). */
 #pragma once
 
 #include "core/types.h"

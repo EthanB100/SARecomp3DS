@@ -334,7 +334,7 @@ static const struct { s16 level, act; f32 x, y, z; } k_exit[] = {
 };
 
 /* Tails' races: the race (0x8C798790's value) of a level and act, -1 none. Its path, the one the game's
- * own race indicator measures (research notes in docs/design/rendering.md): {Tails' path, the rival's} at
+ * own race indicator measures (docs/design/rendering.md, "Bottom-screen HUD"): {Tails' path, the rival's} at
  * 0x8C1BE9F8 + 8 * race, pointers to their point counts at 0x8C1BEA20 + 8 * race; points are 16 bytes
  * {u32, f32 x, y, z}; the race ends within 150 units of the last one. */
 static int race_of(s32 lv, s32 act) {

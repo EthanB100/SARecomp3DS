@@ -1,0 +1,6 @@
+# A short chains file for a first playable set (tools/make_set.sh --quick): the chains of the bot gate
+# (tools/gates.sh bot). The format is in chains.txt next to this file.
+
+sonic_quick|0|s@300;8,2@600;5,0@300;26,1@300|1|3000
+knuckles_quick|3|5,2|1|3000
+big_quick|7|8,3|1|3000

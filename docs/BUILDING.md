@@ -1,266 +1,308 @@
-# Building
+# Building and installing
 
-From a disc image and the RAM snapshot to the two 3DS apps (the app and the hardware test), their CIAs and the PC test
-runner. The repository holds no game data
-and no code generated from the game: you make it on your machine from your own disc, and it never goes into git
-([CONTRIBUTING.md](../CONTRIBUTING.md), "Never commit game data").
+This guide takes you from nothing to playing on your New 3DS. Part 1 is the path for a player; part 2 is for
+developers.
 
-The scripts are written for Windows today (Git Bash for the shell scripts, Windows PowerShell 5.1 for the Azahar
-drivers, a Win32 PC test runner). A Linux or macOS runner is a [ROADMAP](ROADMAP.md) item.
+Nothing you make here may be shared: the generated code, the builds and everything else made from your disc stay on
+your machine ([CONTRIBUTING.md](../CONTRIBUTING.md) has the rule).
 
-## What you need
+Plan on an afternoon. Most of it is the PC tracing the game in step 7, which runs unattended.
 
-| What | Notes |
-|---|---|
-| devkitPro with devkitARM, libctru and citro3d | default folder `C:\devkitPro` (`DEVKITPRO_WIN` names another); `build.sh` runs make inside devkitPro's msys2 |
-| Git for Windows (Git Bash) | runs `build.sh` and the tools' shell scripts |
-| Python 3 on `PATH` | run the tools as `python -I tools/<folder>/<tool>.py`, with `cygpath -m` paths on Windows; a few tools need numpy or Pillow: `python -m pip install -r tools/requirements.txt` |
-| LLVM clang | for the PC test runner and `tests/run.sh`: `CLANG`, else `clang` on `PATH`, else Visual Studio's LLVM clang (named on a printed line) |
-| Project_CTR makerom v0.19.0 | for CIAs ([releases](https://github.com/3DSGuy/Project_CTR/releases)): `MAKEROM`, else `makerom` on `PATH`. The release page shows a SHA-256 for each zip: compare it with your download before you unpack it. `tools/packaging/build_cia.sh` prints the SHA-256 of the `makerom.exe` it runs |
-| Azahar (optional) | a portable copy kept for this project, for the drivers in `tools/azahar/` |
-| The disc | **Sonic Adventure PAL v1.003 (MK-5100050)**, your own, unmodified: the `.gdi` and its tracks (track names bare or in quotes; a CHD after `chdman extractcd`, [MODS.md](MODS.md) "Accepted disc images"). Only the European PAL v1.003 disc runs (the only PAL release of the full game; other regions' discs are refused) ([MODS.md](MODS.md) for modded discs) |
-| The RAM snapshot `postpal-main-ram.bin` | 16,777,216 bytes: main RAM right after the PAL 50/60 Hz screen. Today it comes from the installer of the PC project Sonic Adventure Recompiled by SoNiCFReaK ([github.com/sonicfreak1337/SARecomp](https://github.com/sonicfreak1337/SARecomp)): the release this project was built and tested with is v0.50.0-beta.1 (`SonicAdventureRecompiled-0.50.0-beta.1-Windows.exe`; later releases not tested), which works from your own disc (its README: the game's files come from your disc, none ship with the installer) and writes it to `%LOCALAPPDATA%\SARecomp\experimental-content\content-*\`. A builder that makes it from the disc alone is a [ROADMAP](ROADMAP.md) item |
+# Part 1: from nothing to playing
 
-## Local settings: `tools/local.env`
+## 1. What you need
 
-Copy `tools/local.env.example` to `tools/local.env` (git-ignored) and fill it in. A variable set in the environment wins
-over the file; use forward slashes in paths. The shell scripts read it through `tools/localenv.sh`, the Python tools
-through `tools/localenv.py`, the Azahar drivers through `tools/localenv.ps1`.
+- A New 3DS or New 2DS with custom firmware (Luma3DS) and FBI. The Old 3DS is too slow and is not supported.
+- Your own Sonic Adventure disc, the European release PAL v1.003 (product MK-5100050), as a `.gdi` with its track
+  files. No other release runs. Convert a `.chd` first with `chdman extractcd -i disc.chd -o disc.gdi`; a CDI does not
+  work ([MODS.md](MODS.md) "Accepted disc images").
+- A Windows PC with 8 GB of RAM or more and several GB of free disc space. The scripts need Windows today.
 
-| Key | For |
-|---|---|
-| `SA_GDI` | the disc image (its tracks next to it): every host run, gate and replay |
-| `SA_CONTENT` | the folder that holds `postpal-main-ram.bin`; empty: the newest `content-*` folder the PC project's installer (README, What you need) wrote, named on a printed line |
-| `DEVKITPRO_WIN` | devkitPro's folder (default `C:/devkitPro`) |
-| `SA_PYTHON` | the python that runs `tools/layout/coldsplit.py` during a 3DS build (default: the first on `PATH` that runs) |
-| `SA_BUILD_SLOTS`, `SA_BUILD_SLOTS_DIR` | how many 3DS builds may compile at once on the PC (default 2; 0 = no limit) and the folder of their slots (default `%LOCALAPPDATA%\sarecomp3ds\build-slots`) |
-| `MAKEROM`, `CLANG` | the tools above |
-| `SA_AZAHAR` | the portable Azahar folder of `tools/azahar/` |
-| `SA_SESSION` | an extra recorded session folder (`log.txt` and its scene map `host/scenes.txt`, the layout of `funcprof.sh --session`) that the layout tools and `fastcheck.py` also profile (optional) |
-| `SA_DSPFIRM` | your console's `dspfirm.cdc`, for the Azahar runs' sound (optional) |
-| `SA_ALLOWED_EMAILS`, `SA_CHECK_IDENTITY` | the commit-address check of `tools/check_public.py` (CONTRIBUTING.md) |
+## 2. Install the tools
 
-## A first build, with no generated code
+1. **devkitPro.** Run the devkitPro installer for Windows (devkitpro.org) into `C:\devkitPro` and select the 3DS
+   development tools. If you install with pacman instead, `pacman -S 3ds-dev` in devkitPro's MSYS2 shell. The build
+   uses devkitPro's own MSYS2 shell, devkitARM, libctru, citro3d and picasso.
+2. **Git for Windows.** Every command in this guide runs in its Git Bash.
+3. **Python 3** (3.12 is tested) on `PATH`, then the two packages a few tools need:
 
-A fresh clone has no generated code, and everything still builds: without `source/recomp/recomp_table.c` (and without
-a fast set) the PC runner and the apps run the interpreter and the native blocks only (`RECOMP_EMPTY`): far slower, with
-the same results.
+   ```bash
+   python -m pip install -r tools/requirements.txt    # numpy and Pillow; run it after step 3
+   ```
+4. **clang for Windows**, for the PC runner that traces the game. The clang of Visual Studio's "C++ Clang tools"
+   component works; the scripts find it there by themselves, or set `CLANG` in step 5.
+5. **makerom v0.19.0** from [Project_CTR's releases](https://github.com/3DSGuy/Project_CTR/releases), to make the
+   CIA. Compare the SHA-256 the release page gives with your download. Put `makerom.exe` on `PATH` or set `MAKEROM`
+   in step 5.
+
+## 3. Get the source
 
 ```bash
-tests/run.sh                       # the checks that need no game data
-tools/run_host.sh 600              # the PC runner: builds build/host/sarecomp-host.exe, runs 600 fields
-./build.sh -j2                     # the app, interpreter only: sarecomp3ds.3dsx
+git clone https://github.com/EthanB100/sarecomp3ds.git
+cd sarecomp3ds
 ```
 
-`tools/gates.sh` refuses a runner without recompiled code unless `GATES_ALLOW_EMPTY=1` (its "recompiled" runs would be
-the interpreter); `GATES_ALLOW_EMPTY=1 tools/gates.sh g5600` compares the interpreter with itself and checks the final
-line ([TESTING.md](TESTING.md)).
+A path without spaces is simplest. A path with spaces works too: `build.sh` maps it to a spare drive letter while it
+builds.
 
-## From the disc to a generated set
+## 4. Get the RAM snapshot
 
-The generated code is what makes the builds fast. Every step below reads the game, so everything it writes stays out of
-git. A script that does it in one go is a [ROADMAP](ROADMAP.md) item. The speeds in this repository were measured with the
-reference set, made from traces that include two recordings of play, which are not published. A set made from your own traces is
-as exact and may be faster or slower.
+The app starts the game from a picture of the Dreamcast's memory taken on the 50/60 Hz screen,
+`postpal-main-ram.bin` (16,777,216 bytes). Today it comes from the installer of the PC project
+[Sonic Adventure Recompiled](https://github.com/sonicfreak1337/SARecomp) by SoNiCFReaK, which builds it from your own
+disc. This project was made and tested with release v0.50.0-beta.1
+(`SonicAdventureRecompiled-0.50.0-beta.1-Windows.exe`); later releases are untested.
 
-1. **Traces** (`*.satb`, in `build/trace/`): which code the game runs. The PC runner writes one for any run with
-   `SA_NO_RECOMP=1 SA_TRACE_BLOCKS=<file>.satb` (the interpreter sees every block):
-   - unattended boots: `SA_PRESS_START40=1` (START now and then: title, Sonic's story, the Chaos 0 fight) or no input at
-     all (the boot movies and the attract demos);
-   - the warp bot: `SA_WARP=<level>,<act>,<character>` plays a chosen act by itself; `tools/recomp/covrun.py` runs the
-     whole matrix of levels and characters and writes a manifest ([COVERAGE.md](COVERAGE.md));
-   - your own play: a log the app recorded with the log on and `record=1` and `audio_clock=emulated` (the Menu's
-     Bug-report recording, or both lines in `config.txt`), replayed with `SA_REPLAY=log.txt` (the PC runner replays it
-     in fast mode);
-   - static discovery, once a few traces of the kinds above exist (its opcode model learns from them):
-     `python -I tools/recomp/sh4static.py run --gdi <your.gdi> --work <dir> --out build/trace --manifest
-     build/trace/manifest.csv` finds the code of every program file on the disc (it reads `boot.bin` from the snapshot
-     folder too) and writes count-0 traces in groups (`static_main`, `_stages`, `_fields`, `_bosses`, `_subgames`,
-     `_menus`, `_chao`, `_events`) with their manifest rows ([COVERAGE.md](COVERAGE.md) "Static discovery").
+Run that installer with your disc. It writes a folder
+`%LOCALAPPDATA%\SARecomp\experimental-content\content-<numbers>\` that holds `postpal-main-ram.bin` and `boot.bin`.
+You need both on the PC; the 3DS needs only `postpal-main-ram.bin`. Note the folder's name: you give it to the tools in
+the next step.
 
-   `tools/recomp/satbtool.py` merges, diffs and counts traces and writes manifest rows.
-2. **The manifest** `build/trace/manifest.csv` (`file,kind,group,priority,records,insns,notes`) says which traces enter
-   the set, in which group and priority; static groups are added in priority order while the budget allows.
-3. **Generate the exact set:** `tools/recomp/sh4recomp.py <traces...> --v2 --min-count 1 --hot-min 40000 --pieces 8
-   --piece-min 5000000 --fpu-spec-min 2000 --budget-kb 45000 --manifest build/trace/manifest.csv --out build/regen`
-   (`--help` explains each option). `tools/regen_tables.sh` runs exactly this command over the reference set's traces
-   (six base traces, two of them recordings of play, plus the warp-bot and static traces) and prints it
-   first: use it as the template for your own list. Name your traces explicitly; a glob takes files without their
-   manifest rows. `--hot-min` is a run count, so fewer or shorter traces need a lower value. `--budget-kb 45000` keeps
-   the generated code within the 3DS's memory ([ARCHITECTURE.md](ARCHITECTURE.md) "Memory on the 3DS"); the generator
-   prints what it dropped.
-4. **Install it** into `source/recomp/`: `tools/regen_tables.sh --install .` does it for its own output; by hand, copy
-   `build/regen/recomp_*.c` with plain `cp` (no `-p`), `touch` them, and delete `recomp_*.c` files the new set does not
-   have. A copy that keeps old modification times makes make link stale objects (duplicate `B_` symbols).
-5. **The sound driver** (optional; without it the ARM7 is interpreted): `tools/recomp/arm7gen.py <aram.bin>
-   <arm7_pcs.txt>` writes `source/recomp/arm7_static.inc` from a sound-RAM dump (`SA_RAM_DUMP=N`) and the driver's
-   executed words (`SA_ARM7_READS=1 SA_ARM7_PCS=<file>`).
-6. **The function tier** (optional): `tools/recomp/funcprof.sh` profiles recordings on a special runner and writes
-   `build/trace/funcs.txt`; the generator adds the tier when the file exists. It profiles the reference set's recordings by
-   default (`--trace`, `--session`). To keep only the functions the tier pays for, run
-   `tools/recomp/sh4func_prof.py ... --keep-model` on the profiles it made
-   ([design/function-tier.md](design/function-tier.md), "Which functions pay").
-7. **The fast set** (`source/recomp_fast/`, for the two apps): `tools/regen_tables.sh --untimed --slices
-   --links --tskip --nolink build/nolink_fast.txt --install .` (or the same options of `sh4recomp.py`:
-   `--untimed --sync-def source/core/fast/fast_sync.def --slices --links --tskip --clinks --nolink FILE`, no pieces).
-   `build/nolink_fast.txt` lists the PCs no direct link may target: run the fast PC runner with `SA_LINKS_LIST=<file>`
-   for a few hundred fields, merge the PCs it reports (`sort -u`), regenerate, and check the boot line `links: N targets
-   verified and watched` ([design/fast-generated-set.md](design/fast-generated-set.md)). Without a fast set the apps
-   link the exact one. `--tier-rules FILE` (optional, this set only) gives v2 code to blocks below `--hot-min`: a
-   count per trace group and address range, or one block by its table key
-   ([design/threaded-tier.md](design/threaded-tier.md) "Tier rules"); the file is game-derived and lives next to the
-   traces. A set made with rules gets its own nolink
-   pass, the fold check of its block files and per-field runs of the recordings its new code comes from
-   ([design/fast-generated-set.md](design/fast-generated-set.md) "Tier rules").
-8. **The link order** (optional): `tools/layout/linkorder_regen.sh` profiles recordings in fast mode and writes
-   `build/linkorder_fast.ld`, the hot-first order of the fast set's generated functions
-   ([design/link-order.md](design/link-order.md)). Remake it after every new fast set, or new functions land in the
-   cold tail. Without the file the link uses `source/platform/3ds/textorder.ld` (file order).
+## 5. Tell the tools where things are
 
-**Why your set is as exact as anyone's.** Every generated block is the interpreter's own handlers in the interpreter's
-order, and every block carries a hash of the code bytes it was made from: code that differs at run time (an overlay, a
-mod, a block your traces never saw) is simply not run from the set. A set made from other traces covers other code and
-runs at another speed, but its state is the interpreter's, field for field, and the gates prove it on your machine
-([TESTING.md](TESTING.md)). What a contributor cannot reproduce is only the reference set and the gates that replay its unpublished
-recordings (they print `SKIP`).
+```bash
+cp tools/local.env.example tools/local.env
+```
 
-**Checking a set:** a set is named by the first 8 hex digits of the sha256 of the `sha256sum recomp_*.c` output made
-inside its folder (`cd source/recomp && sha256sum recomp_*.c | sha256sum`). The same traces and generator give the same
-hash. After a regeneration: the gates, the rounding check (`EXTRA_CFLAGS=-frounding-math tools/gates.sh` must give the
-same results), a 3DS build of both apps, then the link order.
+Edit `tools/local.env` (it is never committed). Use forward slashes.
 
-| Generated or derived file | Made by | Needed by |
+| Key | Set it to |
+|---|---|
+| `SA_GDI` | your `.gdi`, for example `C:/games/sa/sa.gdi` (its tracks next to it) |
+| `SA_CONTENT` | the snapshot folder from step 4, for example `C:/Users/you/AppData/Local/SARecomp/experimental-content/content-123` (empty: the tools use the newest `content-*` folder there) |
+| `DEVKITPRO_WIN` | only if devkitPro is not in `C:/devkitPro` |
+| `MAKEROM`, `CLANG` | only if they are not on `PATH` |
+
+The file explains the other keys. A variable set in your shell wins over the file.
+
+## 6. A first build
+
+This proves the toolchain. It has no generated code yet, so the app it makes runs only the interpreter and is far too
+slow to play.
+
+```bash
+tests/run.sh       # 22 checks that need no game data, each prints OK (5 to 10 minutes)
+./build.sh -j2     # about a minute; ends with sarecomp3ds.3dsx in the repository folder
+```
+
+The build warns `source/recomp/recomp_table.c is missing: interpreter-only build`. That is expected here.
+
+## 7. Make the generated set
+
+The generated set is the game's own code turned into C on your PC. It is what makes the app playable. The recompiler
+translates only code it has seen run, so the PC first plays the game in its interpreter and records which code runs.
+One script does all of it:
+
+```bash
+tools/make_set.sh
+```
+
+It reads your disc and snapshot from `tools/local.env`, prints each step with a rough time, and ends with
+`make_set: the generated set is ready`. What it does, in order:
+
+1. Builds the PC runner (under a minute).
+2. Traces the boot and the attract demos, two runs side by side (about 15 minutes).
+3. Lets the warp bot play every stage, boss, field and sub-game of the six stories, two at a time
+   (`tools/recomp/chains.txt`, 20 chains; one to two hours).
+4. Scans every program file on the disc for code nobody played (under a minute).
+5. Writes the set into `source/recomp_fast` (a minute or two).
+6. Compiles the sound driver into `source/recomp/arm7_static.inc` (seconds).
+7. Builds the set's own PC runner and checks the direct links between blocks; targets that don't verify go into
+   `build/nolink_fast.txt` and the set is made again without them (10 to 20 minutes).
+
+In all it takes about one and a half to three hours, almost all of it unattended. With the app of step 8 the
+repository folder grows to about 1.5 GB. Everything it writes is made from your disc and stays out of git:
+`build/` and `source/recomp_fast/` are ignored.
+
+The warp step ends with a line like `warp: 20 runs, 252 targets: 231 ok, 15 partial, 3 no control, 3 failed`. A
+few targets the bot doesn't reach or leaves early are normal; `build/make_set/targets.csv` lists them.
+
+You can stop it at any time with Ctrl+C. Run it again and it goes on where it stopped: a chain that was cut off runs
+again from its start, and a step whose output is there and whose inputs have not changed is skipped. `--force`
+redoes everything, `--redo STEP` one step and those after it, `--help` lists the options.
+
+For a first playable set sooner, `tools/make_set.sh --quick` plays three short chains instead of the full list
+(about 40 minutes in all). The app then runs more of the game in the interpreter, slower in the stages nobody played.
+Run `tools/make_set.sh` later without `--quick`: it keeps what is done and adds the rest.
+
+If a step fails, the script stops with the step's name and its log in `build/make_set/`. A warp-bot chain that fails
+is only a warning: the set is made without it, and `build/cov/<chain>_trace/err.txt` says why.
+
+## 8. Build the app and its CIA
+
+```bash
+./build.sh -j2                      # 5 to 10 minutes: sarecomp3ds.3dsx and .elf
+tools/packaging/build_cia.sh        # seconds: dist/sarecomp3ds.cia
+```
+
+`build_cia.sh` checks the CIA and ends with `ciacheck: OK: the CIA's code is the ELF`. A line `CIA CHECK FAILED`
+means the CIA must not go to a console. Without your own pictures in `assets/` ("CIAs" in part 2) the HOME Menu
+banner shows the title as plain text.
+
+## 9. Put the files on the SD card
+
+```
+sdmc:/3ds/dspfirm.cdc                         DSP firmware (step 10)
+sdmc:/3ds/sarecomp/postpal-main-ram.bin       the snapshot from step 4
+sdmc:/3ds/sarecomp/sa.gdi                     your disc
+sdmc:/3ds/sarecomp/track01.bin ...            and its tracks, as the .gdi names them
+sdmc:/cias/sarecomp3ds.cia                    anywhere FBI can browse to
+```
+
+The app opens `sa.gdi`, or the only `.gdi` in the folder. With another name and several `.gdi` files there, add
+`gdi=<file name>` to `sdmc:/3ds/sarecomp/config.txt`. The app keeps its save card, settings and log in the same
+folder and writes nowhere else.
+
+## 10. The DSP firmware
+
+Sound needs `sdmc:/3ds/dspfirm.cdc`, dumped from your own console. If the file is not there, run the DSP1 homebrew
+([zoogie/DSP1](https://github.com/zoogie/DSP1)) once from the Homebrew Launcher; it writes the file. Many
+custom-firmware setups have done this already.
+
+## 11. Install with FBI
+
+Open FBI, browse to the CIA on the SD card and choose "Install CIA". The HOME Menu then shows "Sonic Adventure". Start
+the game from there: a `.3dsx` started from the Homebrew Launcher does not get the memory it needs.
+
+## 12. First start
+
+The bottom screen asks "Help improve the game?". "No, thanks" keeps no log; you can change it later in the Menu
+(Settings, Log). Then the game loads the snapshot and the disc and the boot movies play.
+
+## Troubleshooting
+
+| You see | Do this |
+|---|---|
+| `No .gdi found in sdmc:/3ds/sarecomp` | Copy the `.gdi`, its tracks and the snapshot into that folder. |
+| `N .gdi files in ...` | Name your disc `sa.gdi`, or add `gdi=<file name>` to `config.txt`. |
+| `Boot failed` and `missing .../postpal-main-ram.bin` | The snapshot is not in `sdmc:/3ds/sarecomp/`. |
+| `postpal-main-ram.bin is not the Sonic Adventure PAL v1.003 snapshot` | The snapshot comes from another release or is damaged; make it again (step 4). |
+| `disc is "..." ...: this app runs only the European Sonic Adventure, PAL v1.003` | Your disc is another release. No other release can run. |
+| `could not open disc ...` | A track file is missing or misnamed: the names must match the `.gdi`'s lines. |
+| `Not enough memory` ... `Install and launch the CIA` | You started a `.3dsx`. Install the CIA (step 11). |
+| `Audio: off (no DSP firmware?)`, no sound | `sdmc:/3ds/dspfirm.cdc` is missing (step 10). |
+| `Mixed build` | Delete `build/3ds-fast` and build again. |
+| The PC runs out of memory while building | Build with `./build.sh -j1`: one generated file needs up to 3.5 GB. |
+| The link stops with `program image ... ends past 0x04000000` | The set is too big for the 3DS. Generate it again with a lower `--budget-kb` (part 2, "What `make_set.sh` runs"). |
+| The game runs, but very slowly everywhere | Check that `source/recomp_fast/recomp_table.c` exists, then rebuild (step 8). |
+| `regen_tables.sh: no base trace ...` | It expects the project's own traces. Use `tools/make_set.sh` (step 7). |
+
+For anything else, turn the log on and look at [LOGS.md](LOGS.md).
+
+# Part 2: for developers
+
+## The hardware test
+
+`./build.sh --hwtest -j2` and `tools/packaging/build_cia.sh --hwtest` make `dist/sarecomp3ds-hwtest.cia`, "SA 3DS
+hardware test", title ID `000400000FF35F00`. It installs beside the app (`000400000FF35E00`) and shares its SD folder.
+[CONSOLE_TESTING.md](CONSOLE_TESTING.md) says what it does. One checkout builds one app at a time.
+
+## What `make_set.sh` runs
+
+Each step's command is in `tools/make_set.sh`; the logs are in `build/make_set/`. In short:
+
+| Step | Tool | Writes |
 |---|---|---|
-| `source/recomp/recomp_*.c` (the exact set) | `sh4recomp.py` / `tools/regen_tables.sh` | the PC runner and the gates; the apps when there is no fast set; without it `RECOMP_EMPTY` |
-| `source/recomp/arm7_static.inc` | `tools/recomp/arm7gen.py` | optional: the ARM7 runs compiled (the apps and the PC runner) |
-| `source/recomp_fast/*` (the fast set) | `tools/regen_tables.sh --untimed ...` | optional: the apps and the fast PC runner |
-| `build/trace/*` (traces, the manifest, `funcs.txt`, recordings, scene maps) | host runs, `sh4static.py`, `funcprof.sh` | the generators |
-| `build/nolink_fast.txt` | `SA_LINKS_LIST` runs | the fast set with links |
-| `build/linkorder_fast.ld` | `tools/layout/linkorder_regen.sh` | optional: faster builds on the console |
+| `runner` | `tools/run_host.sh --build-only` | `build/host/sarecomp-host.exe`, the interpreter-only runner |
+| `boot` | the runner with `SA_NO_RECOMP=1 SA_TRACE_BLOCKS`: 9,000 fields with `SA_PRESS_START40=1 SA_ARM7_READS=1 SA_ARM7_PCS SA_RAM_DUMP=9000`, and 78,000 fields untouched | `build/trace/start40.satb`, `attract.satb`, `arm7_pcs.txt`, `build/make_set/aram.bin` |
+| `warp` | `tools/recomp/covrun.py matrix --kind trace`, then `satbtool.py manifest` and `covrun.py report` | `build/cov/<chain>_trace/`, `build/trace/warp_<chain>.satb`, the manifest's `dyn` rows |
+| `static` | `tools/recomp/sh4static.py run` | `build/trace/static_*.satb`, the manifest's `static` rows |
+| `generate` | `python tools/recomp/sh4recomp.py <every trace> --min-count 1 --v2 --hot-min 40000 --fpu-spec-min 2000 --budget-kb 45000 --untimed --sync-def source/core/fast/fast_sync.def --slices --links --tskip --clinks --manifest build/trace/manifest.csv [--nolink build/nolink_fast.txt]` | `source/recomp_fast/recomp_*.c`, `build/regen-fast.report/` |
+| `arm7` | `tools/recomp/arm7gen.py` | `source/recomp/arm7_static.inc` |
+| `links` | `RECOMP_DIR=source/recomp_fast tools/run_host.sh --build-only`, then 600 fields with `SA_LINKS_LIST` | `build/host-fast/sarecomp-host.exe`, `build/nolink_fast.txt` |
 
-A new clone or worktree has none of these: copy them from a checkout that has them (plain `cp`, then `touch`), or
-make them.
+The recompiler runs under plain `python`, not `python -I`: it imports its sibling modules. `--budget-kb 45000` keeps
+the code inside the 3DS's memory (the recompiler prints the static groups it drops to stay under it); `--hot-min` is
+a run count from which a block gets the fastest code. `--chains FILE` gives the script your own chains file; its
+format is at the top of `tools/recomp/chains.txt`, the level numbers are in [COVERAGE.md](COVERAGE.md).
 
-## The 3DS builds
+## The exact set
 
-| App | Command | Output (objects in) | CIA (title ID) | HOME Menu title |
-|---|---|---|---|---|
-| the app | `./build.sh -j2` | `sarecomp3ds.3dsx`, `.elf`, `.smdh` (`build/3ds-fast`) | `tools/packaging/build_cia.sh` -> `dist/sarecomp3ds.cia` (`000400000FF35E00`) | Sonic Adventure |
-| the hardware test ([CONSOLE_TESTING.md](CONSOLE_TESTING.md)) | `./build.sh --hwtest -j2` | `sarecomp3ds-hwtest.3dsx`, `.elf`, `.smdh` (`build/3ds-fast-hwtest`) | `tools/packaging/build_cia.sh --hwtest` -> `dist/sarecomp3ds-hwtest.cia` (`000400000FF35F00`) | SA 3DS hardware test |
-| benchmark (for Azahar) | `EXTRA_CFLAGS=-DSA_AUTOSTART ./build.sh -j2` | `sarecomp3ds.3dsx` (uncapped, START taps, no card; it always logs and records, like the hardware test) | only as a `--test-build` CIA | |
+The PC checks run the exact engine on its own set in `source/recomp`. Make it from the same traces with the timed
+options:
 
-Both apps run the fast engine (`-DSA_FAST_BUILD`; the hardware test adds `-DSA_HWTEST`): exact maths, with timing
-relaxed where a player cannot notice it, and movies decoded with pl_mpeg ([ARCHITECTURE.md](ARCHITECTURE.md) "The fast
-engine"). The exact engine, which keeps every emulated cycle's timing, is the reference on the PC: the PC runner and
-the gates ([TESTING.md](TESTING.md)).
+```bash
+python tools/recomp/sh4recomp.py build/trace/start40.satb build/trace/attract.satb build/trace/warp_*.satb \
+  build/trace/static_*.satb --min-count 1 --v2 --pieces 8 --piece-min 5000000 \
+  --hot-min 40000 --fpu-spec-min 2000 --budget-kb 45000 --manifest build/trace/manifest.csv \
+  --report-dir build/regen.report --out source/recomp
+```
 
-`./build.sh` (its `--help` has every option):
+`tools/regen_tables.sh` wraps both commands for the project's own trace folder: it needs six base traces by name
+(`boot_ss`, `start40_5600`, `start40_9000b`, `play1`, `play3`, `attract`), two of them recordings of play that are not
+published. Its `--help` lists the options; it prints the command it runs.
 
-- builds the app with no flag and the hardware test with `--hwtest`; it sets `-DSA_FAST_BUILD` and `-DSA_HWTEST` itself,
-  so `EXTRA_CFLAGS` may not contain them; test switches such as `-DSA_AUTOSTART` go in `EXTRA_CFLAGS`. The Makefile run without
-  `build.sh` stops: `EXTRA_CFLAGS lacks -DSA_FAST_BUILD: build through ./build.sh`;
-- runs make with `-j2` unless you give a job count (`-jN`): one compiler process on a generated file needs up to about
-  3.5 GB of RAM;
-- keeps each build directory's flags (`build/3ds-fast`, `build/3ds-fast-hwtest`, `cflags.txt`) and deletes the objects
-  a flag change affects, so a change of test switches needs no clean (plain `make` does not track `EXTRA_CFLAGS`);
-  `EXTRA_CFLAGS` may not contain `"` or `\`. `EXTRA_CFLAGS` and make's arguments are trusted input (make and the
-  compile commands interpret them): never build with flags copied from an untrusted source;
-- writes `source/platform/3ds/build_id.h` (`git describe`, the time and the flags), so every log and crash report names
-  its build; the two apps share it, so one checkout builds one app at a time (a second build waits);
-- maps the checkout to a free drive letter with `subst` for the build when its path has a space (GNU make cannot cope
-  with spaces), and removes the mapping afterwards;
-- lets at most two 3DS builds compile at once on the PC (folders in the slots folder; dead or 4-hour-old slots are taken
-  over); a third prints "waiting for a 3DS build slot";
-- picks the fast set's flags from `source/recomp_fast/recomp_table.c` when it exists (`SA_FAST_TABLES=exact` links the
-  exact set instead; `SA_NO_LINKS=1` builds a links set with its links off, for an A/B).
+## Recordings of your own play
 
-Every 3DS link checks that the image ends below the code region's end `0x04000000`
-(`source/platform/3ds/image_limit.ld`); Azahar does not enforce this, a real 3DS does. The Makefile also splits the
-generated code into hot and cold parts (`COLDSPLIT=0` turns it off) and orders it by the link-order list; `HANDOPT=1`
-(the default) puts the hottest hand-written functions first
-([design/hand-written-layout.md](design/hand-written-layout.md)).
+A session the app recorded (the Menu's Settings, Log, Bug-report recording) replays on the PC runner with
+`SA_REPLAY=<log.txt>`. Add `SA_NO_RECOMP=1 SA_TRACE_BLOCKS=<file>.satb` to trace it, give it a manifest row with
+`satbtool.py manifest`, and it covers bosses, events and moves the bot never reaches.
 
-**CIAs.** `tools/packaging/build_cia.sh [--hwtest]` packs the app you just built into `dist/` (`sarecomp3ds.cia`, or
-`sarecomp3ds-hwtest.cia` with `--hwtest`), each app with its own title ID, so they install side by side (FBI). It runs
-`tools/packaging/ciainfo.py` (the memory region and modes) and `tools/packaging/ciacheck.py` (the CIA's code is the
-ELF, byte for byte) on every CIA, keeps the ELF as `build/elf/<build id>.elf` for crash reports, and refuses a build
-with test switches unless `--test-build` is given (its CIA name ends in `-test`, its banner says `TEST BUILD` or `TEST
-DEBUG`, and it keeps the app's title ID). The app's RSF is `cia/sarecomp3ds.rsf`; the hardware test's is made from it
-(`dist/sarecomp3ds-hwtest.rsf`, its own process name, product code and title ID). The banners say `SONIC ADVENTURE`
-on crimson and `SONIC ADVENTURE 3DS TEST` on purple (`tools/packaging/mkbanner.py --theme play` / `hwtest`; the app's
-shows your own picture instead when you have one, below), and the committed icons are `cia/icon.png` and
-`cia/icon-hwtest.png` (`tools/packaging/mkicon.py`), so the HOME Menu tells them apart. **CIAs are never compressed**
-(`EnableCompress: false` in `cia/sarecomp3ds.rsf`): compressed code past 16 MiB wraps the format's 24-bit length and
-the console runs garbage. Azahar runs only the `.3dsx`, so a CIA that works there proves nothing about the CIA.
+## Optional tiers
 
-**Banner sound, icon and banner picture** (optional, git-ignored, in `assets/`). These may be game audio or art: they
-are never committed (`.gitignore` covers `assets/`, and `tools/check_public.py` refuses them). A clone without them
-gets the drawn banner, the committed icon and a silent banner.
+- **The function tier** (`tools/recomp/funcprof.sh`, then `--funcs build/trace/funcs.txt`) and **the link order**
+  (`tools/layout/linkorder_regen.sh`, writing `build/linkorder_fast.ld`) both profile the project's own recordings by
+  default and do not run without them. Without them the app works, a little slower; without the link order the link
+  uses file order.
+- **Tier rules** (`--tier-rules FILE`, the fast set only) are described in
+  [design/threaded-tier.md](design/threaded-tier.md).
 
-- **Sound.** The HOME Menu plays a short sound when the app is selected. `build_cia.sh` puts the WAV named by
-  `SA_BANNER_SOUND`, else `assets/banner_sound.wav`, into the banner of both apps (16-bit PCM, 32728 Hz, stereo or
-  mono, at most 3 seconds; `tools/packaging/mkbanner.py --sound` refuses anything else; without one the banner has a
-  quarter second of silence). Example: `ffmpeg -i in.mp3 -t 3 -ar 32728 -ac 2 -c:a pcm_s16le
-  assets/banner_sound.wav`.
-- **Icon.** A 48x48 `assets/icon.png` replaces the app's HOME Menu icon `cia/icon.png` (the Makefile's `ICON`; the
-  hardware test keeps its own).
-- **Banner picture.** The picture on the top screen when the app is selected in the HOME Menu: `SA_BANNER_IMAGE`, else
-  `assets/banner.png` (`tools/packaging/mkbanner.py --image`, which needs Pillow, `tools/requirements.txt`). A PNG or
-  JPEG of any size: it is fitted inside the banner's 512x256 texture keeping its shape and centred, and the rest is
-  see-through. The banner is a 2:1 panel in the middle of the top screen, so a 2:1 picture fills it and a square one
-  fills its height (256 of the texture's 512x256 texels); a picture of 512x256 or larger, cut to the shape you want,
-  looks best. The texture has 16 levels per colour, so the tool dithers the colours. Only the app's banner takes it:
-  the hardware test keeps its purple text banner and a `--test-build` CIA its `TEST BUILD` text. A named picture that
-  is missing stops the app's CIA (`banner picture not found`), as a missing sound stops any CIA.
-  The picture's panel is larger than the text banners' (`mkbanner.py --plate -18,18,-8.5,9.5`: about 351x175 pixels of
-  the top screen instead of 253x127); `SA_BANNER_PLATE` sets the plate (`-13,13,-7.5,5.5` a smaller one). Its texture
-  (`mkbanner.py --texture 512x256`) has about 1.46 texels a screen pixel there, so the picture is never magnified;
-  `SA_BANNER_TEXTURE=256x128` makes a 256x128 banner texture. The HOME Menu takes a banner model of
-  at most 512 KiB once decompressed, so 512x256 is the largest 2:1 texture (and only at 16 bits a texel).
-- **Banner in two layers (3D).** `SA_BANNER_BACK` and `SA_BANNER_FRONT` name two pictures of the same size, each
-  see-through where the other shows (for example the character and the logo, laid out as in the flat picture): the
-  app's banner then draws each on a plate of its own (`mkbanner.py --layers`, both in one texture), the front one
-  `SA_BANNER_DEPTH` model units nearer (default 6), so that it stands out
-  with the 3D slider up and looks like the flat picture with the slider down: `SA_BANNER_CAMERA` (default 46; 0 turns
-  it off) makes the front plate smaller by (camera - depth) / camera, its size for a perspective camera that far away
-  (`mkbanner.py --depth-camera`). The HOME Menu's camera is not published: 46 units is a 30-degree view at the
-  measured 9.75 pixels a unit. They win over `assets/banner.png`; with `SA_BANNER_IMAGE` also set the CIA
-  build stops. The banner's material writes no depth, so the plates are drawn in order (`bnrcheck.py` checks it) and a
-  wrong depth sign can only sink the front plate, never cut it. The layered banner's depth is not yet confirmed on a
-  console: if the front picture stands behind, build with `SA_BANNER_DEPTH=-6 SA_BANNER_CAMERA=0` (the size camera
-  assumes the front plate is nearer, so with a negative depth it would make it larger).
-  `tools/packaging/bnrcheck.py FILE.bnr [--render OUT.png]` reads any banner back, checks its structure (the CIA
-  build runs it on every banner) and draws it on a 400x240 top screen as the HOME Menu shows it with the slider down.
+## Checking a set
 
-## The PC test runner
+A set's name is the first 8 hex digits of `sha256sum recomp_*.c | sha256sum`, run in its folder. The same traces and
+generator give the same hash. After a new set: the gates and the rounding check
+(`EXTRA_CFLAGS=-frounding-math tools/gates.sh`), then 3DS builds of both apps
+([TESTING.md](TESTING.md)).
 
-`tools/run_host.sh [fields]` builds and runs it (`--build-only` builds; `OUT=...` names the executable;
-`RECOMP_DIR=source/recomp_fast` builds the fast set's runner in `build/host-fast/`, which runs in fast mode only). It
-always compiles with `-ffp-contract=off`, so the PC computes what the 3DS computes (but for the sign of a flushed zero,
-[design/sh4-fpu.md](design/sh4-fpu.md)); add the flag by hand to any
-other host build. The runner takes `<content dir> <gdi> [fields] [out.ppm]` and writes `build/host/*` relative to the
-folder it runs in. Its `SA_*` switches are in [TESTING.md](TESTING.md). Test builds take `EXTRA_CFLAGS`:
-`-DNATIVE_TEST_EXITS`, `-DNATIVE_SELFTEST`, `-DIDLE_SKIP_TEST`, `-DSA_INTERP_PROFILE`, `-DAICA_DEBUG`,
-`-DRECOMP_NO_CHAIN`, `-frounding-math`. The census of where the interpreter spends its time has its own runner (`tools/research/census_build.sh`).
+Copy generated files between checkouts with plain `cp` and then `touch` them. A copy that keeps old modification
+times makes make link stale objects (duplicate `B_` symbols).
 
-## Memory and time
+| Generated file | Made by | Needed by |
+|---|---|---|
+| `source/recomp_fast/recomp_*.c` | step 7 (`tools/make_set.sh`) | the apps (without it they link the exact set, or the interpreter only) |
+| `source/recomp/recomp_*.c` | the exact set above | the PC runner and the gates |
+| `source/recomp/arm7_static.inc` | `tools/recomp/arm7gen.py` | optional: the sound CPU compiled |
+| `build/trace/*` | host runs, `sh4static.py`, `funcprof.sh` | the generators |
+| `build/nolink_fast.txt` | `SA_LINKS_LIST` runs | the fast set's links |
+| `build/linkorder_fast.ld` | `tools/layout/linkorder_regen.sh` | optional: a faster console build |
 
-- `-j2` (each compile of a generated file needs several GB of RAM; `-j3` at most on a 6-thread PC); one PC-runner build
-  at a time; two emulator processes at once at most (`tools/gates.sh` runs its gates one after another).
-- `build/` grows to several GB (traces, runners, gate folders): remove copies and run folders you no longer need.
-- How long things take (a 6-thread PC): a 3DS app 8-10 minutes clean (the generated objects dominate) and
-  under a minute after a hand-written change, the PC runner 4-14 minutes, the default gates about 45 minutes, all of
-  them about 3 hours.
+## What `build.sh` does
+
+- It builds the app, or the hardware test with `--hwtest`, and sets their defines itself. Test switches go in
+  `EXTRA_CFLAGS` (for example `EXTRA_CFLAGS=-DSA_AUTOSTART ./build.sh` for the Azahar benchmark build). Plain `make`
+  stops: the defines come from `build.sh`.
+- It keeps each build folder's flags (`build/3ds-fast/cflags.txt`) and deletes only the objects a flag change reaches.
+- It links the fast set when `source/recomp_fast/recomp_table.c` exists (`SA_FAST_TABLES=exact` links the exact set,
+  `SA_NO_LINKS=1` turns the links off).
+- It lets two 3DS builds compile at once on the PC; a third prints "waiting for a 3DS build slot".
+- It writes `source/platform/3ds/build_id.h`, so every log names its build.
+
+Every link checks that the image ends below `0x04000000` (`source/platform/3ds/image_limit.ld`). Azahar does not
+enforce this; a console does.
+
+## CIAs
+
+`build_cia.sh` runs `ciainfo.py` and `ciacheck.py` on every CIA and keeps the ELF as `build/elf/<build id>.elf` for
+crash reports. It refuses a build with test switches unless you pass `--test-build`. **CIAs are never compressed**
+(`EnableCompress: false` in `cia/sarecomp3ds.rsf`): compressed code past 16 MiB overflows the format's length field
+and the console runs garbage. Azahar runs only the `.3dsx`, so a CIA that works there proves nothing about the CIA.
+
+Your own banner sound, icon and banner picture go in `assets/` (git-ignored) and are never committed:
+`assets/banner_sound.wav` (16-bit PCM, 32728 Hz, at most 3 seconds), `assets/icon.png` (48x48), `assets/banner.png`
+(best at 512x256). `SA_BANNER_SOUND` and `SA_BANNER_IMAGE` name other files; `SA_BANNER_BACK` and `SA_BANNER_FRONT`
+make a two-layer banner with the front layer standing out in 3D (`SA_BANNER_DEPTH`, default 6). The headers of
+`tools/packaging/build_cia.sh` and `tools/packaging/mkbanner.py` have the details.
+
+## The PC runner
+
+`tools/run_host.sh [fields]` builds and runs it; `--build-only` only builds. `RECOMP_DIR=source/recomp_fast` builds
+the fast set's runner in `build/host-fast/`. It always compiles with `-ffp-contract=off`, so the PC computes what the
+3DS computes; add the flag to any other PC build. Its `SA_*` switches are in [TESTING.md](TESTING.md).
 
 ## What the tools touch outside the repository
 
-- `build.sh`: a `subst` drive letter while it builds (only when the path has a space); the build-slot folders.
-- `tools/azahar/*`: one Azahar folder (`SA_AZAHAR`), its `qt-config.ini` (four settings edited, then put back as found;
-  until then also kept in that folder's `azcfg-restore.txt`), its emulated SD card (the run's `replay.txt` and both
-  config files, `config.txt` and `test_config.txt`, with `card=0` and `log=1` so that no run opens the memory card,
-  whichever app starts; the play app's settings and log files; all moved aside and put back), a `LOCK.txt` while it
-  runs, and output and verified backups of your states, card and config in `%TEMP%\sa-azahar-runs\<tag>\`
-  ([tools/azahar/README.md](../tools/azahar/README.md), "What these scripts touch"). PowerShell scripts run as
-  `powershell -NoProfile -ExecutionPolicy Bypass -File ...`: the policy is lifted for that one process only.
-- `tools/local.env` names the folders the tools read (the disc, the snapshot). Nothing writes to them, and no tool
-  opens a network connection.
+- `build.sh`: a `subst` drive letter while it builds (only for a path with spaces) and the build-slot folders in
+  `%LOCALAPPDATA%\sarecomp3ds\build-slots`.
+- `tools/azahar/*`: one Azahar folder and its emulated SD card
+  ([tools/azahar/README.md](../tools/azahar/README.md)).
+- Nothing writes to your disc or snapshot folders, and no tool opens a network connection.

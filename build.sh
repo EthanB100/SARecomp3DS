@@ -78,7 +78,7 @@ if [ "${SA_FAST_TABLES:-}" != exact ] && [ -f "$HERE/source/recomp_fast/recomp_t
     elif [ "${SA_FAST_NOSLICE:-}" != 1 ]; then
         # the set without slices (tools/regen_tables.sh --untimed alone, stamp 259) cannot end the fast runtime's
         # budget yields on the interpreter's instruction, and its compiled loops never yield (a wait outside the
-        # sync table would hang): not for a console build (docs/design/fast-generated-set.md 1). SA_FAST_NOSLICE=1: a test build.
+        # sync table would hang): not for a console build (docs/design/fast-generated-set.md "Two variants"). SA_FAST_NOSLICE=1: a test build.
         echo "source/recomp_fast is the untimed set without slices (--untimed): the apps use the set with"
         echo "slices (tools/regen_tables.sh --untimed --slices --install .), or SA_FAST_TABLES=exact (F1)."
         echo "SA_FAST_NOSLICE=1 builds it anyway (a test build only)."

@@ -1339,7 +1339,7 @@ static void frame_complete(TaSlot *s) {
     }
 #ifdef PVR_RJ_VERIFY
     else if (s->vd_set) {
-        /* the verify build (docs/design/fast-apps.md rule 16): the second completion of a frame (the job after the emulation
+        /* the verify build (docs/design/fast-apps.md "Render job", rule 8): the second completion of a frame (the job after the emulation
          * thread's shadow build, or the other way round on the host) decodes the same chunks again, into the same
          * slots, from the buffers as it sees them now, and compares: a stale view of the chunk data, or a change of it
          * after the first decode, shows. Not for g_ta_defer 2 (the shadow array). */

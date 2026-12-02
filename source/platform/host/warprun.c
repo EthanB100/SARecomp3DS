@@ -369,7 +369,7 @@ static void span_probe(u32 frame) {
     }
 }
 
-/* SA_SKIP_TRACE=2 (the scene skip's proofs, docs/design/scene-skip.md 2.3; stdout only, reads only): at every
+/* SA_SKIP_TRACE=2 (the scene skip's proofs, docs/design/scene-skip.md "The player's own save"; stdout only, reads only): at every
  * boundary while a scene or a movie runs, "skipb: F ev E st S park P run R gbr G" (S the scene thread's state, P 1
  * when it is parked in the frame wait, R 1 when it runs at this boundary, G 1 for the skip's GBR); every change of
  * the control byte, "skipc: F ctrl C mode M lv L act A"; and every byte of the saved state's sources that changed

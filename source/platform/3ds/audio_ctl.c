@@ -7,7 +7,7 @@
 #define RATCHET_MS 5.0f /* ref follows a queue that came back by itself, this far below it (noise) */
 
 /* Chosen with tools/research/audio_sim.c on the play3 session (see docs/design/sound.md,
- * "Audio output"): 90 ms leaves 35 ms after the 55 ms checkpoint hash of the
+ * "Audio output (3DS)"): 90 ms leaves 35 ms after the 55 ms checkpoint hash of the
  * exact engine's play build of that time, enough for the slow frames that follow while the queue is
  * rebuilt at slew; 5% keeps sound gapless down to about 96% speed; draining
  * extra depth has no hurry, so at most 0.5% faster. recur_s: the slow

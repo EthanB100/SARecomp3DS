@@ -1,4 +1,4 @@
-/* Host equality check of the render job (SA_RJ_CHECK; docs/design/fast-apps.md "Render job", "Host proof").
+/* Host equality check of the render job (SA_RJ_CHECK; docs/design/fast-apps.md "Render job").
  *
  * What it proves. The render build has two parts (ta.h "the render job"): what has to see the guest's state at the
  * STARTRENDER (the emulation thread's part) and what reads only the snapshot (the job). The job may then run on
@@ -15,7 +15,7 @@
  * window_move, hud_collect, hud_extra, fog_setup): the same code with the Tex pointer a token (a hash of the
  * texture's TCW and size, standing for what get_tex returns) and the GPU state words (batch_gpu_state: pure
  * functions of the batch's fields and the alpha reference) a mix of exactly the inputs they read. The copy is the
- * spec of the render job's copy of those functions in pvr_c3d.c (docs/design/fast-apps.md lists the lines).
+ * spec of the render job's copy of those functions in pvr_c3d.c (docs/design/fast-apps.md, "Render job").
  *
  * The render hook installed before this one (pvr_soft_render, or nothing under SA_NO_RENDER) runs after the
  * inline build, on the inline order, when SA_RJ_SOFT=1: the picture is what it always was; the final picture of a

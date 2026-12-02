@@ -5,8 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please look at docs/ROADMAP.md first: it lists what is missing and what is open. This project cannot provide
-        the game, a disc image or the RAM snapshot; issues that ask for them are closed.
+        docs/ROADMAP.md lists what is missing and open. Requests for the game, a disc image or the snapshot are closed.
   - type: textarea
     id: what
     attributes:
@@ -17,9 +16,9 @@ body:
     id: why
     attributes:
       label: Why
-      description: What it changes for a player or a contributor. For a change of the game's behaviour, say whether the Dreamcast or the DX version behaves that way (docs/DC_DX_DIFFERENCES.md).
+      description: What it changes for a player or a contributor. For a change to the game's behaviour, say whether Sonic Adventure DX behaves that way.
   - type: textarea
     id: how
     attributes:
       label: How it could work
-      description: Optional. Changes that touch emulation must keep the checks exact (docs/TESTING.md).
+      description: Optional.

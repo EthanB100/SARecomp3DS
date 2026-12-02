@@ -1,0 +1,38 @@
+# The warp bot's chains for tracing the game (tools/recomp/covrun.py, tools/make_set.sh; docs/COVERAGE.md).
+#
+# One chain per line: name|character|targets|seed|bot frames
+#   character  Sonic 0, Tails 2, Knuckles 3, Amy 5, Gamma 6, Big 7
+#   targets    level,act pairs separated by ';'; 's' (first target only) is the character's story start;
+#              level,act@N gives that target N bot frames instead of the chain's default
+#   bot frames the default window per target: 3,000 for stages and bosses, 800 for a field act, 1,500 for a
+#              sub-game or Chao area
+#
+# Every target is one the warp menu offers the character in their story (source/core/game/warp_targets.c), plus
+# Sonic's extras and Big's Chaos 6. Level numbers are in docs/COVERAGE.md. Ice Cap's snowboard (8,2) and Perfect
+# Chaos (19,0) end their chains: free play may not come back after them.
+
+sonic_stages_a|0|s@2000;1,0;1,1;1,2;2,0;2,1;2,2;3,0;3,1;3,2;4,0;4,1;4,2;5,0;5,1;6,0;6,1;6,2|1|3000
+sonic_stages_b|0|7,0;7,1;7,2;9,0;9,1;9,2;9,3;10,0;10,1;10,2;12,0;8,0;8,1;8,2|1|3000
+sonic_bosses|0|15,0;16,0;17,0;18,0;20,0;22,0;19,0|1|3000
+sonic_fields|0|26,0;26,1;26,2;26,3;26,4;26,5;29,0;29,1;29,2;29,3;29,4;32,0;32,1;32,2;32,3;32,4;32,5;33,0;33,1;33,2;33,3;34,0;34,1;34,2|1|800
+sonic_subgames|0|35,0;35,1;35,2;35,3;35,4;35,5;36,0;37,0;38,0;38,1;39,0;40,0;41,0;42,0|1|1500
+
+tails_stages|2|s@2000;2,2;9,1;4,0;6,0;20,0;21,0;17,0;8,2|1|3000
+tails_fields|2|26,0;26,1;26,2;26,3;26,4;26,5;29,0;29,1;29,2;29,3;29,4;32,0;32,1;32,2;32,3;32,4;32,5;33,0;33,1;33,2;33,3;34,0;34,1;34,2|1|800
+tails_subgames|2|35,0;36,0;37,0;38,0;39,0;42,0|1|1500
+
+knuckles_stages|3|s@2000;4,2;9,0;5,2;7,1;6,2;16,0;17,0;18,1|1|3000
+knuckles_fields|3|26,0;26,1;26,2;26,3;26,4;26,5;29,0;29,1;29,2;29,3;29,4;32,0;32,1;32,2;32,3;32,4;32,5;33,0;33,1;33,2;33,3;34,0;34,1;34,2|1|800
+knuckles_subgames|3|35,0;39,0;40,0;41,0|1|1500
+
+amy_stages|5|s@2000;3,1;3,2;12,0;12,1;10,0;23,0|1|3000
+amy_fields|5|26,0;26,1;26,2;26,3;26,4;26,5;29,0;29,1;29,2;29,3;29,4;32,0;32,1;32,2;32,3;32,4;32,5;33,0;33,1;33,2;33,3;34,0;34,1;34,2|1|800
+amy_subgames|5|35,0;0,0;39,0|1|1500
+
+gamma_stages|6|s@2000;10,2;24,0;1,0;2,0;5,1;12,2;25,0|1|3000
+gamma_fields|6|26,0;26,1;26,2;26,3;26,4;26,5;29,0;29,1;29,2;29,3;29,4;32,0;32,1;32,2;32,3;32,4;33,0;33,1;33,2;33,3;34,0;34,1;34,2|1|800
+gamma_subgames|6|35,0;40,0|1|1500
+
+big_stages|7|s@2000;3,1;8,3;1,2;12,0;18,0|1|3000
+big_fields|7|26,0;26,1;26,2;26,3;26,4;26,5;29,0;29,1;29,2;29,3;29,4;32,0;32,1;32,2;32,3;32,4;32,5;33,0;33,1;33,2;33,3;34,0;34,1;34,2|1|800
+big_subgames|7|35,0;41,0|1|1500
