@@ -44,7 +44,8 @@ Beyond running the Dreamcast game, the 3DS version has:
 - **The bottom screen.** The HUD (rings, time, lives), boss gauges, race displays and place names are drawn there,
   over a picture per level; you can use pictures of your own. Froggy turns there on Sand Hill and in Big's stages.
 - **The Menu** (hold SELECT): warps to any stage, boss or field as any of the six characters, and the settings.
-- **Skipping**, as in Sonic Adventure DX: START ends a story cutscene, START or A a story movie.
+- **Skipping** with START: story movies, and after a warp almost every cutscene. On your own save, of the cutscenes
+  only the first scene of Sonic's, Tails', Knuckles', Amy's and Big's story.
 - **Game options:** Keep game speed, Tails follows Sonic, and the game's 50 Hz mode.
 - **Saves on the SD card**, in the game's own memory-card format.
 - **No network, and no log** unless you turn one on.
@@ -128,9 +129,9 @@ For anything else, turn the log on and look at [docs/LOGS.md](docs/LOGS.md).
 - Hold SELECT, or press ZL and ZR together, to open the Menu:
   - Warp: any stage, boss or field as any of the six characters, on a temporary save that leaves yours untouched.
   - Settings: picture, HUD and bottom screen, sound, buttons, game options and the log.
-- START skips a story cutscene, START or A a story movie, as in Sonic Adventure DX. After a warp almost every scene
-  can be skipped. On your own save START skips the story movies (all but one) and the opening scene of Sonic, Tails,
-  Knuckles, Amy and Big while that story is at its start; the game copies your save file aside before the first
+- Skipping with START (a story movie also with A). After a warp every movie and almost every cutscene can be
+  skipped. On your own save only the story movies (all but one) and the first scene of Sonic's, Tails', Knuckles',
+  Amy's and Big's story, while that story is at its start; the game copies your save file aside before the first
   skip of a session. Any other scene plays, and the bottom screen says so.
 
 Every setting and `config.txt` key is in [docs/CONFIG.md](docs/CONFIG.md).
