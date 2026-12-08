@@ -11,7 +11,7 @@ be a logged config key, off by default, with every check passing with it off.
 
 | Difference | Dreamcast | DX | In the app |
 |---|---|---|---|
-| Cutscene skipping | Story cutscenes can't be skipped | START skips cutscenes, START or A movies | After a warp, START skips almost every cutscene and START or A every movie. On your own save every movie but the Egg Carrier's, and at most the first scene of Sonic's, Tails', Knuckles', Amy's and Big's story, when the saved story state matches a proven context (`skip_cutscenes`, `skip_movies`; [design/scene-skip.md](design/scene-skip.md)) |
+| Cutscene skipping | Story cutscenes can't be skipped | START skips cutscenes, START or A movies | After a warp, START skips almost every cutscene and START or A every movie. On your own save every movie but the Egg Carrier's, and at most the first scene of Sonic's, Tails', Knuckles', Amy's and Big's story, when the saved story state matches a proven context. Always on, no key ([design/scene-skip.md](design/scene-skip.md)) |
 | Frame rate | Gameplay runs 60 logic steps a second but draws 30 | Gameplay drawn at 60 | The PC runner has a 60 fps mode for its checks ([design/fps60.md](design/fps60.md)); the 3DS apps don't, the console can't hold 30 yet |
 | 50/60 Hz | PAL asks at start; 50 Hz adds make-up steps to keep the pace | PAL GameCube runs at 50 | `video=60` by default, `video=50` in Settings |
 | Ring counter in the fields | Shown for a moment after a pickup | | Always shown on the bottom screen (`bottom_rings`) |

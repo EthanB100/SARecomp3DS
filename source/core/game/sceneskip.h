@@ -108,7 +108,7 @@ extern const struct SkipSig { u32 off, fnv; } g_skip_movie_sig[2]; /* MOVIE.BIN'
  * fence(0): the movie has gone (the native decoder's own mode again). Either may be NULL. live = 0: the module
  * only watches (a replay: the log's records make the writes). */
 void sceneskip_init(void (*log)(const char *line), void (*fence)(int on), int live);
-/* The two Settings rows (applied at once) */
+/* The two switches, cutscenes and movies, applied at once (3DS apps: always 1, 1; PC runner: SA_SKIP_ROWS) */
 void sceneskip_set_rows(int cutscenes, int movies);
 /* Research only (the proving tool's negative control, SA_SKIP_NODEFER=1 in the PC runner): 0 takes a scene skip
  * while the scene's start task still runs instead of deferring it (sceneskip_input). Default 1. */

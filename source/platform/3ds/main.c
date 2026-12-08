@@ -1046,11 +1046,12 @@ static int replay_check(u32 fr, const RepHash *rh, u32 n, u32 hc, u32 hr, u32 ha
 /* replog_boundary's arrival checks and bad pokes */
 static void replay_report(const char *line) { hwlog_printf("%s\n", line); }
 
-/* ---- the scene skip (core/game/sceneskip.h, docs/design/scene-skip.md): START ends a story cutscene, START or A a
- * story movie (on the player's own save only the proven scenes and open movies: sceneskip.h; vmu_sd_closed). Live
- * in the play app's own sessions only: compiled out of the benchmark build (its START taps fall inside Sonic's first
- * scene) and of the hardware test (it plays on the real card); a replay applies the log's skip records instead
- * (replog.h), with the same stop fence. All of the 3DS's part is here, but for three calls in main() and the hint. */
+/* ---- the scene skip (core/game/sceneskip.h, docs/design/scene-skip.md), always on: START ends a story cutscene,
+ * START or A a story movie (on the player's own save only the proven scenes and open movies: sceneskip.h;
+ * vmu_sd_closed). Live in the play app's own sessions only: compiled out of the benchmark build (its START taps fall
+ * inside Sonic's first scene) and of the hardware test (it plays on the real card); a replay applies the log's skip
+ * records instead (replog.h), with the same stop fence. All of the 3DS's part is here, but for three calls in main()
+ * and the hint. */
 #if PLAYWARP && !defined(SA_AUTOSTART)
 #define SKIP_LIVE 1
 #else
@@ -1089,7 +1090,7 @@ static void skip_start(int replaying) {
 static void skip_input(DcInput *in, u32 held) {
 #if SKIP_LIVE
     if (!g_skip_live) return;
-    sceneskip_set_rows(g_cfg.skip_cutscenes, g_cfg.skip_movies); /* the Settings rows apply when you resume */
+    sceneskip_set_rows(g_cfg.skip_cutscenes, g_cfg.skip_movies); /* both always 1 (hw.h): no row turns them off */
     sceneskip_input((u32)dc_stats()->frames, in, (held & KEY_SELECT) != 0, vmu_sd_closed(), 1);
 #else
     (void)in; (void)held;

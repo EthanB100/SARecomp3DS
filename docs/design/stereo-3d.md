@@ -95,7 +95,7 @@ all four when 3D cannot be shown, the other three while 3D is Off. Under Screen 
 cutscenes and menus: the row is marked "not in play" and its help says why. The other keys are
 `config.txt` keys ([CONFIG.md](../CONFIG.md), "3D").
 
-`settings.txt` is shared: the 3D game writes the normal app's 22 keys and its four 3D keys after them. The normal app
+`settings.txt` is shared: the 3D game writes the normal app's 20 keys and its four 3D keys after them. The normal app
 ignores the four and drops them at its next save, so the 3D game then starts with its 3D defaults. When the normal
 app gains a key, the 3D table gains it too (the 3D keys stay last).
 

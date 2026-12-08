@@ -326,7 +326,7 @@ void hw_config_defaults(void) {
     g_cfg.keep_speed = 0;      /* hw.h: off by default */
     g_cfg.keep_speed_rule = 3; /* behind (core/fast/lagstep.h LAG_BEHIND) */
     g_cfg.tails_follows = SETTINGS_ON ? 0 : 1; /* hw.h: the play app Off, test builds the game's */
-    g_cfg.skip_cutscenes = g_cfg.skip_movies = 1; /* hw.h: On (the design's recommendation) */
+    g_cfg.skip_cutscenes = g_cfg.skip_movies = 1; /* hw.h: always 1, no key changes them */
     g_cfg.disc_core = -1;
     g_cfg.audio_ms = 0;
     g_cfg.audio_stretch = -1;
@@ -604,11 +604,6 @@ static void cfg_key(const char *k, const char *v) {
             g_cfg.tails_follows = 0;
         else if (!strcmp(v, "1") || !strcasecmp(v, "on") || !strcasecmp(v, "yes") || !strcasecmp(v, "true"))
             g_cfg.tails_follows = 1;
-        else cfg_unknown(k, v);
-    } else if (!strcasecmp(k, "skip_cutscenes") || !strcasecmp(k, "skip_movies")) { /* 0|1 (also the words) */
-        int *f = !strcasecmp(k, "skip_movies") ? &g_cfg.skip_movies : &g_cfg.skip_cutscenes;
-        if (!strcmp(v, "0") || !strcasecmp(v, "off") || !strcasecmp(v, "no") || !strcasecmp(v, "false")) *f = 0;
-        else if (!strcmp(v, "1") || !strcasecmp(v, "on") || !strcasecmp(v, "yes") || !strcasecmp(v, "true")) *f = 1;
         else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "keep_speed_rule")) { /* a test key (hw.h): behind | selective | always */
         if (!strcasecmp(v, "behind")) g_cfg.keep_speed_rule = 3;

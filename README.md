@@ -136,7 +136,8 @@ For anything else, turn the log on and look at [docs/LOGS.md](docs/LOGS.md).
   Sonic's, Tails', Knuckles', Amy's and Big's story, when your saved story state matches a save it was checked on.
   That is confirmed on a real save for Sonic's and Tails' first scene; the other three were checked only on a test
   save (a fresh card), so they may not skip on yours. The game copies your save file aside before the first skip of
-  a session (if the copy fails, nothing is skipped). Any other scene plays, and the bottom screen says so.
+  a session (if the copy fails, nothing is skipped). Any other scene plays; START there shows a note on the bottom
+  screen.
 
 Every setting and `config.txt` key is in [docs/CONFIG.md](docs/CONFIG.md).
 
@@ -157,7 +158,7 @@ says so.
 | Picture | The picture's shape, supersampling (sharper, slower), smooth text, how sharp distant textures are |
 | HUD and bottom screen | Where the HUD is drawn, the boss gauge, the bottom screen's pictures and their brightness, the progress bar, place names, the ring counter, the fps counter |
 | Sound and buttons | A volume boost; the face buttons' layout |
-| Game | Keep game speed, Tails follows Sonic, Skip cutscenes, Skip movies, Video mode (60 or 50 Hz) |
+| Game | Keep game speed, Tails follows Sonic, Video mode (60 or 50 Hz) |
 | Log | The session log, and a recording for bug reports |
 
 The last row resets every setting but the session log. Your choices are kept in `sdmc:/3ds/sarecomp/settings.txt`.

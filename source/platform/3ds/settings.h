@@ -1,7 +1,8 @@
 /* The play app's settings file, sdmc:/3ds/sarecomp/settings.txt (settings.c): the keys the Menu's Settings pages
  * and the first-start question set, read at boot after config.txt (hwsys.c hw_config_load) so that they win over
- * it. Only the keys of the table below (22; 26 in the 3D game) are taken from the file; any other key is ignored
- * and named in the log. The file is written whole, from the main thread, inside the paused menu: settings.tmp,
+ * it. Only the keys of the table below (20; 24 in the 3D game) are taken from the file; any other key is ignored
+ * and named in the log, and the next save drops it (so do the keys of earlier versions: hud_layout, skip_cutscenes,
+ * skip_movies). The file is written whole, from the main thread, inside the paused menu: settings.tmp,
  * read back, settings.txt deleted, settings.tmp renamed. Its last line is "# end"; a file without it is ignored
  * (and kept as settings.old by the next save). config.txt is never written.
  *
@@ -34,8 +35,7 @@ enum {
     SK_BOTTOM_FPS, /* the 17th (the file names keys, so the order is free) */
     SK_KEEP_SPEED, /* the 18th: "Keep game speed" (hw.h keep_speed) */
     SK_TAILS_FOLLOWS, /* the 19th: "Tails follows Sonic" (hw.h tails_follows) */
-    SK_SKIP_CUTSCENES, SK_SKIP_MOVIES, /* the 20th and 21st: "Skip cutscenes", "Skip movies" (core/game/sceneskip.h) */
-    SK_VIDEO, /* the 22nd: "Video mode" (hw.h video: 0 = 60, 1 = 50 here; the file's words are 60 and 50) */
+    SK_VIDEO, /* the 20th: "Video mode" (hw.h video: 0 = 60, 1 = 50 here; the file's words are 60 and 50) */
 #ifdef SA_3D
     /* the 3D build's four (docs/design/stereo-3d.md): main's table plus these, so that its keys
      * follow main's */

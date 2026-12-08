@@ -47,7 +47,7 @@
  *                 unless SA_SKIP_REAL=1. SA_SKIP_PAD=1 takes presses from the pad word too (tests of the press
  *                 rules), refused together with SA_PRESS_START and SA_PRESS_START40. Off: nothing of it runs
  *                 but the watch a replay needs for the stop fence. SA_SKIP_ROWS=CM (two digits, default 11) the
- *                 two Settings rows (cutscenes, movies). A replay applies the log's skip records (replog.h).
+ *                 switches (cutscenes, movies; the 3DS apps keep both on). A replay applies the log's skip records.
  *                 SA_SKIP_AUTO=N (tests) a script press N fields after each scene or movie begins.
  *                 SA_SKIP_TRACE=1 the watched words' changes; 2 also the proving trace (skip_trace2 below).
  *                 SA_SKIP_NODEFER=1 (research: the proving tool's negative control) a press in a scene's start-up

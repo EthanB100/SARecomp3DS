@@ -52,8 +52,6 @@ static const SKey k_keys[SK_COUNT] = {
     [SK_BOTTOM_FPS] = {"bottom_fps", 0, 1, 1, w_bool},
     [SK_KEEP_SPEED] = {"keep_speed", 0, 1, 1, w_bool},
     [SK_TAILS_FOLLOWS] = {"tails_follows", 0, 1, 1, w_bool},
-    [SK_SKIP_CUTSCENES] = {"skip_cutscenes", 0, 1, 1, w_bool},
-    [SK_SKIP_MOVIES] = {"skip_movies", 0, 1, 1, w_bool},
     [SK_VIDEO] = {"video", 0, 1, 1, w_video},
 #ifdef SA_3D
     /* the 3D build's keys (hw.h): 3D on or off, the depth step, the pop-out in percent (Off, Low, High), the look */
@@ -313,8 +311,6 @@ int settings_cfg_get(const HwConfig *c, int id) {
     case SK_BOTTOM_FPS: return c->bottom_fps;
     case SK_KEEP_SPEED: return c->keep_speed;
     case SK_TAILS_FOLLOWS: return c->tails_follows;
-    case SK_SKIP_CUTSCENES: return c->skip_cutscenes;
-    case SK_SKIP_MOVIES: return c->skip_movies;
     case SK_VIDEO: return c->video == 50;
 #ifdef SA_3D
     case SK_STEREO: return c->stereo;
@@ -432,7 +428,7 @@ void settings_boot_log(void) {
 #ifndef SA_3D
     char line[640];
 #else /* SA_3D */
-    char line[768]; /* 26 keys, each with its config.txt value (the log cuts a line at HWLOG_LINE_MAX) */
+    char line[768]; /* 24 keys, each with its config.txt value (the log cuts a line at HWLOG_LINE_MAX) */
 #endif /* SA_3D */
     int n = 0;
     switch (s_state) {

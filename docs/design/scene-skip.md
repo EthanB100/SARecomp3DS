@@ -1,6 +1,6 @@
 # Skipping cutscenes and movies with START
 
-START ends a story cutscene, START or A a story movie (Settings "Skip cutscenes", "Skip movies"). On a temporary save
+START ends a story cutscene, START or A a story movie (always on: no setting turns it off). On a temporary save
 (once a warp has arrived, or `card=0`) every movie and almost every cutscene can be skipped. On the player's own save:
 every story movie but one (movie 7, on the Egg Carrier), and of the cutscenes at most the proven scenes, the first
 scene of Sonic's, Tails', Knuckles', Amy's and Big's story, each only when the saved bytes its row reads match the

@@ -198,9 +198,9 @@ typedef struct HwConfig {
                             plays (a logged poke: line; not part of the save); 1 the game decides, as on the
                             Dreamcast. Read at each level start. The hardware test and the benchmark builds default
                             to 1 (a test key there); a replay keeps the game's behaviour (its poke: lines decide). */
-    /* "Skip cutscenes" and "Skip movies" (settings keys skip_cutscenes, skip_movies; core/game/sceneskip.h): 1
-     * (default) START ends a story cutscene, START or A a story movie (on the player's own save only the proven
-     * scenes and open movies, sceneskip_table.c); 0: START does what it always did. Read at every field. Play app. */
+    /* The scene skip's rows (core/game/sceneskip.h sceneskip_set_rows): always 1, set by hw_config_defaults only (no
+     * Menu row, no settings.txt or config.txt key: an old skip_cutscenes= or skip_movies= line is ignored). START ends
+     * a story cutscene, START or A a story movie (own save: the proven scenes and open movies only). Play app. */
     int skip_cutscenes;
     int skip_movies;
     int keep_speed_rule; /* the rule with keep_speed=1 (a test key: config.txt / test_config.txt / a run file, never

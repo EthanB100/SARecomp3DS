@@ -144,7 +144,7 @@ failed.
 | `warp` | the warp machine on a fake RAM |
 | `mpeg_avg` | the movie decoder's averages |
 | `mpeg_idct` | the movie decoder's IDCT against a double-precision one, IEEE 1180's ranges |
-| `settings` | `settings.txt`: allowed keys, the `# end` check, round trips, damaged files, reset |
+| `settings` | `settings.txt`: allowed keys, the `# end` check, round trips, damaged files, reset, keys of earlier versions dropped |
 | `padlatch` | every button press and release delivered, nothing invented or late |
 | `lagpolicy` | Keep game speed's policy on a simulated console |
 | `sections` | the Menu's place names and section numbers |

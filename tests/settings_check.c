@@ -4,10 +4,11 @@
  *   (add -DSA_3D for the 3D build's table: tests/run.sh settings3d)
  *   build/tests/settings.exe
  *
- * 1. The whitelist: the 22 menu keys are found (in any case; with -DSA_3D, the 3D build's, also stereo,
- *    stereo_depth, stereo_pop and stereo_look: 26); other config keys (card, gdi, fps60, ...), keys of earlier versions (hud_layout,
- *    lagstep), test keys (keep_speed_rule, the 3D build's stereo_force, stereo_edge, stereo_zc, stereo_flat,
- *    stereo_glow, stereo_split, stereo_focus, stereo_k_stage, stereo_e_frac) and near misses are not.
+ * 1. The whitelist: the 20 menu keys are found (in any case; with -DSA_3D, the 3D build's, also stereo,
+ *    stereo_depth, stereo_pop and stereo_look: 24); other config keys (card, gdi, fps60, ...), keys of earlier
+ *    versions (hud_layout, lagstep, skip_cutscenes, skip_movies), test keys (keep_speed_rule, the 3D build's
+ *    stereo_force, stereo_edge, stereo_zc, stereo_flat, stereo_glow, stereo_split, stereo_focus, stereo_k_stage,
+ *    stereo_e_frac) and near misses are not.
  * 2. The words: every value of every key has a word, and no two values of a key share one; the 3D keys' values
  *    (stereo 0/1, stereo_depth 1..4, stereo_pop 0, 25 and 50 only, stereo_look 0..2) and their lines in a file.
  * 3. A round trip: random models are written (settings_serialise) and read back (settings_parse) to the same
@@ -19,6 +20,8 @@
  *    turned off takes the recording with it, and so does a file read at boot with log=0 and record=1. The
  *    menu's launch marks: a file of an earlier launch shows none, this launch's changes (and Reset) count, a
  *    change undone counts none, and the Session log compares the log its row shows (config.txt's record=1).
+ * 7. An old file with skip_cutscenes=0 and skip_movies=0 (keys of earlier versions): read as boot reads it, the two
+ *    lines are skipped, every other key keeps its value, and the next save writes the file without them.
  * Exit code: 1 if any check failed (a count of failures could wrap to 0 in the shell's 8 bits). */
 #define SETTINGS_NO_3DS
 #include "../source/platform/3ds/settings.c"
@@ -74,21 +77,20 @@ static int has_line(const char *text, const char *line) {
 int main(void) {
     static const char *const keys[SK_COUNT] = {"aspect", "ssaa", "text_filter", "mips", "hud", "hud_gauge",
         "bottom_bg", "bottom_dim", "bottom_progress", "bottom_names", "bottom_rings", "audio_gain_db",
-        "buttons", "log", "record", "audio_clock", "bottom_fps", "keep_speed", "tails_follows", "skip_cutscenes",
-#ifndef SA_3D
-        "skip_movies", "video"};
-#else /* SA_3D */
-        "skip_movies", "video", "stereo", "stereo_depth", "stereo_pop", "stereo_look"};
+        "buttons", "log", "record", "audio_clock", "bottom_fps", "keep_speed", "tails_follows", "video",
+#ifdef SA_3D
+        "stereo", "stereo_depth", "stereo_pop", "stereo_look",
 #endif /* SA_3D */
+    };
     static char buf[SETTINGS_FILE_MAX + 8192], text[SETTINGS_FILE_MAX];
     SettingsPair p[SETTINGS_PAIRS_MAX];
     int nlong;
 
     /* 1. the whitelist */
 #ifndef SA_3D
-    CHECK(SK_COUNT == 22, "%d keys, not 22", SK_COUNT);
+    CHECK(SK_COUNT == 20, "%d keys, not 20", SK_COUNT);
 #else /* SA_3D */
-    CHECK(SK_COUNT == 26, "%d keys, not 26", SK_COUNT);
+    CHECK(SK_COUNT == 24, "%d keys, not 24", SK_COUNT);
 #endif /* SA_3D */
     for (int i = 0; i < SK_COUNT; i++) /* a key without a table entry: a named failure (the rest would crash) */
         if (!settings_key_name(i)) {
@@ -109,7 +111,7 @@ int main(void) {
     static const char *const refused[] = {"card", "gdi", "videos", "vide", "video_mode", "fps60", "render_job",
         "hud_name", "home", "audio_ms", "audio_hold_ms", "tlocal", "tsort", "replay_any", "disc_check", "console",
         "hash_every",
-        "hud_layout", "", "log ", "logx", "hu", "hudd", "audio_clock2", "bottom_fp", "fps", "bottom_redraw",
+        "hud_layout", "skip_cutscenes", "skip_movies", "Skip_Cutscenes", "skip", "", "log ", "logx", "hu", "hudd", "audio_clock2", "bottom_fp", "fps", "bottom_redraw",
 #ifndef SA_3D
         "lagstep", "keep_speed_rule", "keep_speed2", "keep", "tails", "tails_follow", "follower"};
 #else /* SA_3D */
@@ -454,10 +456,55 @@ int main(void) {
     CHECK(!settings_changed_now(SK_LOG) && settings_changed_now(SK_RECORD) && settings_count_changed_now() == 1,
           "launch: recording off marked the log (%d)", settings_count_changed_now());
 
+    /* 7. an old file with the two skip keys of earlier versions, read as hwsys.c cfg_read_settings reads it: a key
+     * outside the table is skipped (named in the log), every other key is held at its value; the next save (the
+     * menu's close after a change) writes the file without the two lines */
+    {
+        settings_model_clear();
+        for (int i = 0; i < SK_COUNT; i++) settings_model_config(i, settings_min(i));
+        settings_model_config(SK_AUDIO_CLOCK, -1);
+        int k = parse_text("# Written by the menu's Settings (hold SELECT). These lines win over config.txt.\n"
+                           "hud=top\nlog=1\nkeep_speed=1\ntails_follows=1\nskip_cutscenes=0\nskip_movies=0\nvideo=50\n"
+                           "# end\n", p, SETTINGS_PAIRS_MAX, &nlong, buf, sizeof buf);
+        int skipped = 0, held = 0;
+        for (int j = 0; j < k; j++) {
+            if (p[j].id < 0) {
+                skipped += !strcmp(p[j].key, "skip_cutscenes") || !strcmp(p[j].key, "skip_movies");
+                continue;
+            }
+            int v = -999; /* the value of the file's word (cfg_key's job on the 3DS; the table's words here) */
+            for (int a = settings_min(p[j].id); a <= settings_max(p[j].id); a++) {
+                char w[16];
+                if (!strcmp(settings_word(p[j].id, a, w, sizeof w), p[j].value)) v = a;
+            }
+            CHECK(v != -999, "old file: %s=%s has no value", p[j].key, p[j].value);
+            settings_model_hold(p[j].id, v);
+            held++;
+        }
+        CHECK(k == 7 && skipped == 2 && held == 5 && nlong == 0, "old file: %d pairs, %d skipped, %d held", k, skipped,
+              held);
+        CHECK(settings_value(SK_HUD) == 1 && settings_value(SK_LOG) == 1 && settings_value(SK_KEEP_SPEED) == 1 &&
+                  settings_value(SK_TAILS_FOLLOWS) == 1 && settings_value(SK_VIDEO) == 1 && settings_count_set() == 5,
+              "old file: the other keys changed (%d set)", settings_count_set());
+        for (int i = 0; i < SK_COUNT; i++)
+            if (i != SK_HUD && i != SK_LOG && i != SK_KEEP_SPEED && i != SK_TAILS_FOLLOWS && i != SK_VIDEO)
+                CHECK(!settings_is_set(i) && settings_value(i) == settings_config_value(i), "old file: %s set",
+                      keys[i]);
+        settings_set(SK_BOTTOM_DIM, 60); /* a change in the menu: its close saves the file */
+        n = settings_serialise(text, sizeof text);
+        CHECK(n > 0 && !strstr(text, "skip_") && has_line(text, "hud=top") && has_line(text, "log=1") &&
+                  has_line(text, "keep_speed=1") && has_line(text, "tails_follows=1") && has_line(text, "video=50") &&
+                  has_line(text, "bottom_dim=60") && has_line(text, "# end"),
+              "old file saved: text\n%s", text);
+        k = parse_text(text, p, SETTINGS_PAIRS_MAX, &nlong, buf, sizeof buf);
+        CHECK(k == 6, "old file saved: %d pairs read back", k);
+    }
+
     settings_model_clear();
     CHECK(!settings_dirty() && settings_count_set() == 0 && settings_count_changed_now() == 0, "clear");
 
-    printf("settings_check: %d checks, %d failed (whitelist of %d keys, words, 2000 round trips, the end line, junk, the model)\n",
+    printf("settings_check: %d checks, %d failed (whitelist of %d keys, words, 2000 round trips, the end line, junk, "
+           "the model, an old file)\n",
            g_checks, g_fail, SK_COUNT);
     return g_fail ? 1 : 0;
 }

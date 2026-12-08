@@ -549,14 +549,6 @@ static const SRow k_rows[] = {
     {G_GAME, SK_TAILS_FOLLOWS, W_LIVE, "Tails follows Sonic", OPT(o_off_on),
      "Off: Tails does not run behind Sonic in most stages, which makes busy stages faster. He stays in the story. On: "
      "as in the original game. Applies at the next stage start."},
-    /* the scene skip (core/game/sceneskip.h): main.c gives both rows to the module every field */
-    {G_GAME, SK_SKIP_CUTSCENES, W_LIVE, "Skip cutscenes", OPT(o_on_off),
-     "START ends a story cutscene. After a warp: almost every one. On your own save: at most the first scene of "
-     "Sonic's, Tails', Knuckles', Amy's and Big's story, if your save matches a checked one. Play time leaves the skip "
-     "out; characters may stand elsewhere. Applies when you resume."},
-    {G_GAME, SK_SKIP_MOVIES, W_LIVE, "Skip movies", OPT(o_on_off),
-     "START or A ends a story movie. After a warp: every one. On your own save: all but one (on the Egg Carrier). "
-     "Apart from that one, the game goes on as after watching it. Applies when you resume."},
     /* hwsys.c reads video= before the boot: the game picks its mode once, at its video init (main.c, "Video mode") */
     {G_GAME, SK_VIDEO, W_NEXT, "Video mode", OPT(o_video),
      "60 Hz: up to 30 pictures a second in play. 50 Hz: the game's European mode, up to 25, motion less even; it "
@@ -767,8 +759,6 @@ static void live_apply(int key, int v) {
     case SK_STEREO_LOOK: g_cfg.stereo_look = v; break; /* the next post clears the look's state (pvr_c3d.c s3d_post) */
 #endif /* SA_3D */
     case SK_KEEP_SPEED: g_cfg.keep_speed = v; break;      /* main.c gives it to the lag step's policy every field */
-    case SK_SKIP_CUTSCENES: g_cfg.skip_cutscenes = v; break; /* main.c gives both to the scene skip every field */
-    case SK_SKIP_MOVIES: g_cfg.skip_movies = v; break;
     case SK_TAILS_FOLLOWS:                                /* the warp machine, from the next level start (logged) */
         g_cfg.tails_follows = v;
         data_cmd_tails(M.frame, v);
@@ -1962,7 +1952,7 @@ int warpmenu_s3d_notice(u32 frame) {
  * scene or movie that can be skipped in this session), and for 3 s after any other button; never with the
  * Menu open (no badge is drawn then), a save note or a red line (they come first), while the warp machine drives
  * the game or holds the player's buttons (a warp as another character through its story's opening: warp_busy() is
- * 0 there but drive_input is 1, and START does nothing), in attract mode, with the row Off, or for a scene or movie
+ * 0 there but drive_input is 1, and START does nothing), in attract mode, or for a scene or movie
  * that cannot be skipped here (own save: not a proven scene, or a movie not open). Wall time (the 50 Hz option
  * counts no fields here). */
 static int skip_hint(void) {
