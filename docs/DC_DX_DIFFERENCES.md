@@ -4,14 +4,14 @@ Sonic Adventure 3DS runs the Dreamcast program, so it plays like the Dreamcast P
 Sonic Adventure DX (GameCube 2003, PC 2004, the 2010 re-releases) changed a lot. This page lists the differences that
 matter for this port: what the app already offers, and which DX behaviours could become options.
 
-Any such option would change the game, so it must be a logged config key, off by default, and every check must pass
-with it off. No DX option is built today.
+The first table below lists what the app already does. Any further DX behaviour would change the game, so it would have to
+be a logged config key, off by default, with every check passing with it off.
 
 ## Already in the app
 
 | Difference | Dreamcast | DX | In the app |
 |---|---|---|---|
-| Cutscene skipping | Story cutscenes can't be skipped | START skips cutscenes, START or A movies | START skips, as in DX: after a warp almost every scene, on your own save only the scenes proven so far (`skip_cutscenes`, `skip_movies`; [design/scene-skip.md](design/scene-skip.md)) |
+| Cutscene skipping | Story cutscenes can't be skipped | START skips cutscenes, START or A movies | After a warp, START skips almost every cutscene and START or A every movie. On your own save every movie but the Egg Carrier's, and at most the first scene of Sonic's, Tails', Knuckles', Amy's and Big's story, when the saved story state matches a proven context (`skip_cutscenes`, `skip_movies`; [design/scene-skip.md](design/scene-skip.md)) |
 | Frame rate | Gameplay runs 60 logic steps a second but draws 30 | Gameplay drawn at 60 | The PC runner has a 60 fps mode for its checks ([design/fps60.md](design/fps60.md)); the 3DS apps don't, the console can't hold 30 yet |
 | 50/60 Hz | PAL asks at start; 50 Hz adds make-up steps to keep the pace | PAL GameCube runs at 50 | `video=60` by default, `video=50` in Settings |
 | Ring counter in the fields | Shown for a moment after a pickup | | Always shown on the bottom screen (`bottom_rings`) |

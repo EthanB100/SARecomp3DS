@@ -144,8 +144,8 @@ only the work behind the picture, not the picture. Leave them at their defaults.
 | `buttons` | 1 | `1`: A and B jump, X and Y act (spin dash), B is back in menus. `0`: by name, the only way to press the Dreamcast's X and Y |
 | `keep_speed` | 0 | `1`: when the console falls behind, the game runs a third logic step per picture, as a lagging Dreamcast does: 20 fps, but the game keeps its pace ([design/lag-step.md](design/lag-step.md)). Not in 50 Hz mode |
 | `tails_follows` | app 0, test 1 | `0`: Tails doesn't follow Sonic in most stages, which makes busy stages faster. `1`: the game decides, as on the Dreamcast. Applies at the next stage start |
-| `skip_cutscenes` | 1 | START ends a story cutscene, as in Sonic Adventure DX. On your own save only for the scenes proven so far ([design/scene-skip.md](design/scene-skip.md)); after a warp almost all |
-| `skip_movies` | 1 | START or A ends a story movie, for now only after a warp or with `card=0` |
+| `skip_cutscenes` | 1 | START ends a story cutscene. Once a warp has arrived, or with `card=0`: almost every one. On your own save: at most the first scene of Sonic's, Tails', Knuckles', Amy's and Big's story, and only when the saved story state matches a proven context (proven on a fresh card; for Tails also on one card early in Sonic's story); otherwise the scene plays and the bottom screen says so ([design/scene-skip.md](design/scene-skip.md)) |
+| `skip_movies` | 1 | START or A ends a story movie. Once a warp has arrived, or with `card=0`: every one. On your own save: all but one (movie 7, on the Egg Carrier) |
 | `home` | 1 | `0` blocks the HOME button |
 | `gdi` | none | Which `.gdi` in the folder to open when there are several |
 | `disc_check` | 1 | `1` refuses a snapshot or disc that isn't PAL v1.003. `2` also checks `1ST_READ.BIN`. `0` only logs, for a mod that changes IP.BIN ([MODS.md](MODS.md)). A modified disc cannot take the first start: start once with the unmodified disc, or copy the image to the card |

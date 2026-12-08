@@ -1,11 +1,14 @@
 # Skipping cutscenes and movies with START
 
-START ends a story cutscene, START or A a story movie, as in Sonic Adventure DX (Settings "Skip cutscenes", "Skip
-movies"). On a temporary save (after a warp, or `card=0`) every movie and almost every cutscene can be skipped; on the
-player's own save the story movies but one and the proven scenes; START in any other scene or movie there shows
-"This scene can't be skipped on your own save" (or "This movie ...") for 4 seconds on the bottom screen's status line,
-once per scene. Elsewhere nothing is taken, logged or written. Code:
-`source/core/game/sceneskip.c` and `sceneskip_table.c`; the replay half is in `replog.c`.
+START ends a story cutscene, START or A a story movie (Settings "Skip cutscenes", "Skip movies"). On a temporary save
+(once a warp has arrived, or `card=0`) every movie and almost every cutscene can be skipped. On the player's own save:
+every story movie but one (movie 7, on the Egg Carrier), and of the cutscenes at most the proven scenes, the first
+scene of Sonic's, Tails', Knuckles', Amy's and Big's story, each only when the saved bytes its row reads match the
+proven context ("The player's own save" below). The contexts were proven on a fresh card (for Tails also on one card
+early in Sonic's story), so a save further on may not match. START in any other scene or movie there shows "This
+scene can't be skipped on your own save" (or "This movie ...") for 4 seconds on the bottom screen's status line, once
+per scene. Elsewhere nothing is taken, logged or written. Code: `source/core/game/sceneskip.c` and
+`sceneskip_table.c`; the replay half is in `replog.c`.
 
 ## What a skip writes
 

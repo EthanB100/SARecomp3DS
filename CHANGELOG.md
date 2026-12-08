@@ -20,9 +20,10 @@ scanning the README's QR code. Playing needs only your disc.
   there on Sand Hill and in Big's stages.
 - The Menu (hold SELECT, or ZL+ZR): Warp to any stage as any character on a temporary save, and Settings. The
   bottom screen says "Loading..." while a warp waits.
-- START skips story movies and, after a warp, almost every cutscene. On your own save it skips the story movies (all
-  but one) and, of the cutscenes, only the first scene of Sonic's, Tails', Knuckles', Amy's and Big's story, each
-  checked on the PC; your save file is copied aside before the first skip of a session.
+- START skips every story movie and almost every cutscene after a warp. On your own save it skips every story movie
+  but one (on the Egg Carrier) and, of the cutscenes, at most the first scene of Sonic's, Tails', Knuckles', Amy's
+  and Big's story, when your saved story state matches a save it was checked on (confirmed on a real save for
+  Sonic's and Tails'); your save file is copied aside before the first skip of a session.
 - Options: Keep game speed, Tails follows Sonic, Video mode (60 or 50 Hz).
 - A wait in which the game only polls the memory card is passed at once; the config key `proven_waits=0` turns that
   off.

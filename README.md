@@ -44,8 +44,10 @@ Beyond running the Dreamcast game, the 3DS version has:
 - **The bottom screen.** The HUD (rings, time, lives), boss gauges, race displays and place names are drawn there,
   over a picture per level; you can use pictures of your own. Froggy turns there on Sand Hill and in Big's stages.
 - **The Menu** (hold SELECT): warps to any stage, boss or field as any of the six characters, and the settings.
-- **Skipping** with START: story movies, and after a warp almost every cutscene. On your own save, of the cutscenes
-  only the first scene of Sonic's, Tails', Knuckles', Amy's and Big's story.
+- **Skipping** with START: after a warp, every story movie and almost every cutscene. On your own save, every story
+  movie but one (on the Egg Carrier) and, of the cutscenes, at most the first scene of a story: Sonic's and Tails'
+  are confirmed on a real save; Knuckles', Amy's and Big's were checked only on a test save and may not skip on
+  yours.
 - **Game options:** Keep game speed, Tails follows Sonic, and the game's 50 Hz mode.
 - **Saves on the SD card**, in the game's own memory-card format.
 - **No network, and no log** unless you turn one on.
@@ -130,9 +132,11 @@ For anything else, turn the log on and look at [docs/LOGS.md](docs/LOGS.md).
   - Warp: any stage, boss or field as any of the six characters, on a temporary save that leaves yours untouched.
   - Settings: picture, HUD and bottom screen, sound, buttons, game options and the log.
 - Skipping with START (a story movie also with A). After a warp every movie and almost every cutscene can be
-  skipped. On your own save only the story movies (all but one) and the first scene of Sonic's, Tails', Knuckles',
-  Amy's and Big's story, while that story is at its start; the game copies your save file aside before the first
-  skip of a session. Any other scene plays, and the bottom screen says so.
+  skipped. On your own save only the story movies (all but one, on the Egg Carrier) and at most the first scene of
+  Sonic's, Tails', Knuckles', Amy's and Big's story, when your saved story state matches a save it was checked on.
+  That is confirmed on a real save for Sonic's and Tails' first scene; the other three were checked only on a test
+  save (a fresh card), so they may not skip on yours. The game copies your save file aside before the first skip of
+  a session (if the copy fails, nothing is skipped). Any other scene plays, and the bottom screen says so.
 
 Every setting and `config.txt` key is in [docs/CONFIG.md](docs/CONFIG.md).
 

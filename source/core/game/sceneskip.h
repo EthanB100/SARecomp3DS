@@ -1,5 +1,5 @@
 #pragma once
-/* Skipping story cutscenes and story movies with START, as in Sonic Adventure DX (docs/design/scene-skip.md).
+/* Skipping story cutscenes and story movies with START (docs/design/scene-skip.md).
  *
  * One module for the 3DS play app and the PC runner. It watches three game words at every boundary of a live
  * session (the game mode, the event id, the scene handle; reads only), takes a press of Dreamcast START (in a

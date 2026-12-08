@@ -310,6 +310,6 @@ Where the app could follow the Dreamcast, Sonic Adventure DX or its own taste, t
 | Buttons | A and B jump, X and Y act |
 | Sound | Pitch may drop by up to 1% to cover slowdowns; sound plays at any speed |
 | Tails | Doesn't follow Sonic in most stages (`tails_follows=0`); the hardware test keeps the game's behaviour |
-| Skipping scenes | START skips cutscenes and movies as in DX, on your own save only for the scenes proven so far ([design/scene-skip.md](design/scene-skip.md)) |
+| Skipping scenes | After a warp, START skips almost every cutscene and START or A every movie; on your own save every movie but the Egg Carrier's and at most the first scene of Sonic's, Tails', Knuckles', Amy's and Big's story, when the saved story state matches a proven context ([design/scene-skip.md](design/scene-skip.md)) |
 | Windy Valley wall-break | A remaining whistle comes from the ARM7's emulated speed; changing it would change every recording, so it stays |
 | Old 3DS | Not supported |

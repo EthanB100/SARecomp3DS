@@ -26,8 +26,9 @@ What is missing, what is open, and where help is welcome.
 - Modded discs ([MODS.md](MODS.md)).
 - The 50 Hz video mode and its sound.
 - Keep game speed's second step and its calmer policy ([design/lag-step.md](design/lag-step.md)).
-- START skipping the first scene of Knuckles', Amy's and Big's story, and a story movie, on your own save (proven on
-  the PC; the first scene of Sonic's and of Tails' story is confirmed).
+- START skipping the first scene of Knuckles', Amy's and Big's story on your own save (proven on the PC on a fresh
+  card only: whether a played save ever matches is not known), and a story movie there. The first scene of Sonic's
+  and of Tails' story is confirmed.
 - The lighting clamp (`njdraw` bit 4, built but off).
 - The timing of the button sampler's ring.
 - Boss names beyond Chaos 0, and the progress bar beyond Sonic's Emerald Coast.
