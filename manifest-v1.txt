@@ -1,0 +1,6 @@
+sarecomp3ds-update 1 release
+seq 2
+game sarecomp3ds 0.2.0 37645760 4c3dbaf95feb753c6357159b6a8367b79136165a3fa0f62d6e40aae91a65cba1 v0.2.0/sarecomp3ds.cia
+game sarecomp3ds-3d 0.2.0 37703104 add19bd28a79c231d48abd6fe965ab258945c00e083b469e3d614dd516d551bd v0.2.0-3d/sarecomp3ds-3d.cia
+end
+sig k1 2b3Ba0nQpQWJywDQe2Y3cs+kXLT94QIHX3jXnqGwtFMPUCIsAR06y376xkCcJPNIIfcgdTVNUQWk8a/fMEcRBw==
