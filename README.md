@@ -37,6 +37,18 @@ Known issues:
 
 [docs/ROADMAP.md](docs/ROADMAP.md) has the rest of what is open.
 
+## What this version adds
+
+Beyond running the Dreamcast game, the 3DS version has:
+
+- **The bottom screen.** The HUD (rings, time, lives), boss gauges, race displays and place names are drawn there,
+  over a picture per level; you can use pictures of your own. Froggy turns there on Sand Hill and in Big's stages.
+- **The Menu** (hold SELECT): warps to any stage, boss or field as any of the six characters, and the settings.
+- **Skipping**, as in Sonic Adventure DX: START ends a story cutscene, START or A a story movie.
+- **Game options:** Keep game speed, Tails follows Sonic, and the game's 50 Hz mode.
+- **Saves on the SD card**, in the game's own memory-card format.
+- **No network, and no log** unless you turn one on.
+
 ## Install
 
 1. Get `sarecomp3ds.cia`: download it from the [Releases page](https://github.com/EthanB100/sarecomp3ds/releases), or
@@ -93,6 +105,29 @@ For anything else, turn the log on and look at [docs/LOGS.md](docs/LOGS.md).
   skip of a session. Any other scene plays, and the bottom screen says so.
 
 Every setting and `config.txt` key is in [docs/CONFIG.md](docs/CONFIG.md).
+
+## The Menu and its settings
+
+Hold SELECT for half a second, or press ZL and ZR together, to open the Menu. Up and Down pick a row, A or Left and
+Right change it, B goes back.
+
+**Warp.** Pick a character and a place, then "Warp now". The first warp of a session asks once: after "Yes, warp" you
+play on a temporary save, and your own save file is not written again until you start the game anew. While a warp is
+on its way the bottom screen says so.
+
+**Settings** has five groups. A value you changed this session shows in gold; a row that applies at the next start
+says so.
+
+| Group | What you can set |
+|---|---|
+| Picture | The picture's shape, supersampling (sharper, slower), smooth text, how sharp distant textures are |
+| HUD and bottom screen | Where the HUD is drawn, the boss gauge, the bottom screen's pictures and their brightness, the progress bar, place names, the ring counter, the fps counter |
+| Sound and buttons | A volume boost; the face buttons' layout |
+| Game | Keep game speed, Tails follows Sonic, Skip cutscenes, Skip movies, Video mode (60 or 50 Hz) |
+| Log | The session log, and a recording for bug reports |
+
+The last row resets every setting but the session log. Your choices are kept in `sdmc:/3ds/sarecomp/settings.txt`.
+[docs/CONFIG.md](docs/CONFIG.md) says what each row does and lists the `config.txt` keys.
 
 ## Privacy
 
