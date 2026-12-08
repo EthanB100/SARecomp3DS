@@ -12,7 +12,8 @@ group (3D, Depth, Pop-out, Screen); a guard turns 3D off if a 3D picture ever fa
 The first public release. Its release page has a ready-to-install `sarecomp3ds.cia`, which FBI can also fetch by
 scanning the README's QR code. Playing needs only your disc.
 
-- Sonic Adventure (PAL v1.003) on the New 3DS, from the boot movies through every story, not yet at full speed.
+- Sonic Adventure (the European release) on the New 3DS, from the boot movies through every story, not yet at full
+  speed.
 - The game's own code through an interpreter, code recompiled from your disc and hand-written native blocks; the
   game's own sound driver on an emulated ARM7 and AICA; the graphics redrawn with citro3d.
 - The first start prepares the game from your disc, once, and keeps the result on the SD card.

@@ -1,7 +1,7 @@
 # Architecture
 
-There is no source code of Sonic Adventure to port. The 3DS runs the Dreamcast's own program, the SH-4 code of the PAL
-v1.003 release, and makes it fast enough with:
+There is no source code of Sonic Adventure to port. The 3DS runs the Dreamcast's own program, the SH-4 code of the
+European release, and makes it fast enough with:
 
 - an SH-4 interpreter, the reference for everything, with high-level emulation of the BIOS and the hardware;
 - a static recompiler that turns the game's code into C ahead of time;
@@ -58,8 +58,8 @@ When the SD card holds no snapshot (or the PC runner's content folder, with `SA_
 from the disc: the game's own start-up code runs on the interpreter up to that screen, and the image is checked against
 its expected hash before it is written ([design/boot-and-hle.md](design/boot-and-hle.md)).
 
-The boot checks that the snapshot and the disc are PAL v1.003 (`source/core/hw/gameid.c`, [MODS.md](MODS.md)); every
-log has a `game:` line that replays compare.
+The boot checks that the snapshot and the disc are the European release's (`source/core/hw/gameid.c`,
+[MODS.md](MODS.md)); every log has a `game:` line that replays compare.
 
 ## Video timing: the field
 
@@ -240,15 +240,15 @@ session the save file is no longer written, and the character gets its upgrades 
 
 ## Mods
 
-A mod is a modded disc image of PAL v1.003. Replaced, moved or resized files and texture mods work; changed overlay
+A mod is a modded image of the European disc. Replaced, moved or resized files and texture mods work; changed overlay
 code runs in the interpreter until the tables are made again from the modded disc. Patches of the main program and
 other versions of the game don't work ([MODS.md](MODS.md)). Every game address the app reads is in
 `source/core/game/sa_vars.h`.
 
 ## Game addresses
 
-PAL v1.003, main RAM, cached mirror. Level numbers follow the SADX numbering (1 Emerald Coast, 15 Chaos 0, 26 Station
-Square).
+The European release, main RAM, cached mirror. Level numbers follow the SADX numbering (1 Emerald Coast, 15 Chaos 0,
+26 Station Square).
 
 | Address | Type | Meaning |
 |---|---|---|

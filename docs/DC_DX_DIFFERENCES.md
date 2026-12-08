@@ -1,6 +1,6 @@
 # Dreamcast and DX differences
 
-Sonic Adventure 3DS runs the Dreamcast program, so it plays like the Dreamcast PAL v1.003 release, glitches included.
+Sonic Adventure 3DS runs the Dreamcast program, so it plays like the European Dreamcast release, glitches included.
 Sonic Adventure DX (GameCube 2003, PC 2004, the 2010 re-releases) changed a lot. This page lists the differences that
 matter for this port: what the app already offers, and which DX behaviours could become options.
 

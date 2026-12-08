@@ -146,7 +146,7 @@ only the work behind the picture, not the picture. Leave them at their defaults.
 | `tails_follows` | app 0, test 1 | `0`: Tails doesn't follow Sonic in most stages, which makes busy stages faster. `1`: the game decides, as on the Dreamcast. Applies at the next stage start |
 | `home` | 1 | `0` blocks the HOME button |
 | `gdi` | none | Which `.gdi` in the folder to open when there are several |
-| `disc_check` | 1 | `1` refuses a snapshot or disc that isn't PAL v1.003. `2` also checks `1ST_READ.BIN`. `0` only logs, for a mod that changes IP.BIN ([MODS.md](MODS.md)). A modified disc cannot take the first start: start once with the unmodified disc, or copy the image to the card |
+| `disc_check` | 1 | `1` refuses a snapshot or disc that isn't the European release. `2` also checks `1ST_READ.BIN`. `0` only logs, for a mod that changes IP.BIN ([MODS.md](MODS.md)). A modified disc cannot take the first start: start once with the unmodified disc, or copy the image to the card |
 
 Skipping is always on in both games, normal and 3D; no key and no Menu row turns it off. START ends a story
 cutscene. Once a warp has arrived, or with `card=0`: almost every one. On your own save: at most the first scene of

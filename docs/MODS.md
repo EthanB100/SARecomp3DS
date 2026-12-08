@@ -1,6 +1,6 @@
 # Mods
 
-A mod here is a modded GDI of Sonic Adventure PAL v1.003. The game's main program comes from the RAM snapshot; every
+A mod here is a modded GDI of the European Sonic Adventure. The game's main program comes from the RAM snapshot; every
 file the game loads after that (stages, overlays, textures, sound, movies) comes from the disc. Modded discs have not
 been tried on a console.
 
@@ -47,7 +47,7 @@ directory (`stock`, or `resynced:N` entries) and `1ST_READ.BIN` (`stock`, `moved
 | Mode | Snapshot and disc | `1ST_READ.BIN` |
 |---|---|---|
 | 0 | logged, never refused | directory record compared |
-| 1 (3DS default) | refused if not PAL v1.003 | directory record compared |
+| 1 (3DS default) | refused if not the European release | directory record compared |
 | 2 (PC default) | as 1 | content compared when the size matches |
 
 Mode 0 is for a mod that rewrites IP.BIN, never for another release: with another program the warp and the HUD read

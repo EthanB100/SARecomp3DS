@@ -52,7 +52,7 @@ first difference, every differing stretch and the field offset, and exits 0 only
 
 - Free memory outside the main heap is hashed; overlay slots hold leftovers such as movie buffers. Compare with
   `--exclude ovl_0,ovl_1,ovl_2,ovl_3,ovl_4,ovl_5` and read heap differences by hand.
-- Addresses are PAL v1.003's; mods that move data invalidate the table.
+- Addresses are the European release's; mods that move data invalidate the table.
 
 ## The interrupt-timing study
 

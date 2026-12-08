@@ -129,8 +129,8 @@ Lines you'll meet:
 - A crash screen: if it offers a dump, press A, power off, and copy the logs with that dump.
 - A freeze: wait a minute. The test writes `hang.txt` after 20 seconds without progress. If the GPU hung, the run
   folder also gets `gpu_cmdlist.bin`.
-- "Boot failed - see the log": the line under it gives the reason, such as a disc that isn't PAL v1.003 or a missing
-  track.
+- "Boot failed - see the log": the line under it gives the reason, such as a disc that isn't the European release or a
+  missing track.
 - Several `.gdi` files: add `gdi=<file name>` to the config file, or rename yours to `sa.gdi`.
 - "Stopped: the memory guard after the emulated RAM changed": a store ran past the emulated RAM. Open an issue with the
   run folder.

@@ -1,6 +1,6 @@
 # Sonic Adventure 3DS
 
-Sonic Adventure 3DS runs the Dreamcast game Sonic Adventure (the European disc, PAL v1.003) on the New Nintendo 3DS.
+Sonic Adventure 3DS runs the Dreamcast game Sonic Adventure (the European disc, PAL) on the New Nintendo 3DS.
 It is not a port of the game's source: the 3DS runs the Dreamcast's own program through an SH-4 interpreter, code
 recompiled ahead of time from the disc, and hand-written replacements for the hottest loops. The game's own sound
 driver runs on an emulated sound chip, and its graphics are redrawn with citro3d.
@@ -14,7 +14,7 @@ need your own disc to play. The repository itself holds source code only.
 ## What you need
 
 - A New 3DS or New 2DS with custom firmware (Luma3DS) and FBI.
-- Your own Sonic Adventure disc, European release PAL v1.003 (MK-5100050), as a `.gdi` with its tracks.
+- Your own Sonic Adventure disc, the European release (PAL, MK-5100050), as a `.gdi` with its tracks.
 
 This project cannot help you get the game or a disc image, and closes requests for them.
 
@@ -111,11 +111,11 @@ says how it works.
 |---|---|
 | `No .gdi found in sdmc:/3ds/sarecomp` | Copy your `.gdi` and its tracks into that folder. |
 | `N .gdi files in ...` | Name yours `sa.gdi`, or add `gdi=<file name>` to `sdmc:/3ds/sarecomp/config.txt`. |
-| `The game could not be prepared from this disc` | The disc is not PAL v1.003, or not whole: copy the `.gdi` and every track file again. A modified disc cannot be prepared ([docs/MODS.md](docs/MODS.md)). |
+| `The game could not be prepared from this disc` | The disc is not the European release, or not whole: copy the `.gdi` and every track file again. A modified disc cannot be prepared ([docs/MODS.md](docs/MODS.md)). |
 | `The game could not be prepared on this console` | The disc's boot files passed their checks, but the image made is not the expected one: another file of your copy is damaged, or the console computed something differently. Copy the tracks again and retry; if it stays, open an issue with `log.txt` ([docs/LOGS.md](docs/LOGS.md)): its `prepare:` lines say where. Meanwhile an image made on a PC (`tools/setup.sh`) copied to `sdmc:/3ds/sarecomp/` works. |
 | `Ready. It could not be saved on the SD card` | Usually the card is full or locked. Free some space (16 MB), or every start prepares the game again. |
 | `Not enough memory to prepare the game` | Start the app again; if it repeats, report it with the log ([docs/LOGS.md](docs/LOGS.md)). |
-| `Boot failed` and `... is not the Sonic Adventure PAL v1.003 snapshot` or `this app runs only the European Sonic Adventure` | `postpal-main-ram.bin` or the disc is of another release. Only PAL v1.003 runs. Delete `postpal-main-ram.bin`: the next start makes it again from your disc. |
+| `Boot failed` and `... is not the Sonic Adventure PAL v1.003 snapshot` or `this app runs only the European Sonic Adventure` | `postpal-main-ram.bin` or the disc is of another release. Only the European release runs. Delete `postpal-main-ram.bin`: the next start makes it again from your disc. |
 | `could not open disc ...` | A track file is missing or misnamed: the names must match the `.gdi`'s lines. |
 | `Not enough memory` ... `Install and launch the CIA` | You started a `.3dsx`. Install the CIA. |
 | `This release needs a New 3DS.` | The Old 3DS is not supported. |

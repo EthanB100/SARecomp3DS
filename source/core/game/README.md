@@ -1,6 +1,6 @@
 # source/core/game: Sonic Adventure knowledge and the features built on it
 
-Everything here is specific to Sonic Adventure (Dreamcast PAL v1.003) and reads the game's own variables.
+Everything here is specific to Sonic Adventure (Dreamcast, the European release) and reads the game's own variables.
 
 | Files | What |
 |---|---|

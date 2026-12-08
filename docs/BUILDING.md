@@ -13,7 +13,7 @@ your machine ([CONTRIBUTING.md](../CONTRIBUTING.md) has the rule).
 ## 1. What you need
 
 - A New 3DS or New 2DS with custom firmware (Luma3DS) and FBI. The Old 3DS is too slow and is not supported.
-- Your own Sonic Adventure disc, the European release PAL v1.003 (product MK-5100050), as a `.gdi` with its track
+- Your own Sonic Adventure disc, the European release (PAL, product MK-5100050), as a `.gdi` with its track
   files. No other release runs. Convert a `.chd` first with `chdman extractcd -i disc.chd -o disc.gdi`; a CDI does not
   work ([MODS.md](MODS.md) "Accepted disc images").
 - A Windows PC with 8 GB of RAM and about 4 GB of free space.
@@ -101,7 +101,7 @@ The app keeps its save card, settings and log in `sdmc:/3ds/sarecomp/` and write
 | `MISSING: ...` from setup | Install what it names with the command it prints, open a new Git Bash, run setup again. |
 | `checkdisc: the disc is ...` | Your disc is another release. No other release can run. |
 | `checkdisc: track N is missing` | The track files must sit next to the `.gdi`, named as its lines say. |
-| `setup.sh: stopped at the snapshot step` | The PC runner's build log is `build/snapshot-runner/build.log`, the preparation's `build/snapshot-runner/coldboot.log`. Usually the disc is not whole or not PAL v1.003. |
+| `setup.sh: stopped at the snapshot step` | The PC runner's build log is `build/snapshot-runner/build.log`, the preparation's `build/snapshot-runner/coldboot.log`. Usually the disc is not whole or not the European release. |
 | `checkdisc: ... is not the ... snapshot` | The folder setup found or `--snapshot` names holds another release's snapshot. Give no `--snapshot` and empty `SA_CONTENT`: setup makes it from your disc. |
 | `no file C:...` from setup | Put the path in quotes. |
 | `setup.sh: stopped at the set step` | The step's log is in `build/make_set/`. Run setup again: it resumes. |
