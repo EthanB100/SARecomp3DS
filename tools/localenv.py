@@ -56,7 +56,8 @@ def load():
 
 
 def content_dir(arg=None):
-    """The snapshot folder (forward slashes): arg, else SA_CONTENT, else the PC installer's newest (printed)."""
+    """The snapshot folder (forward slashes): arg, else SA_CONTENT, else the PC installer's newest, else the checkout's
+    build/snapshot that tools/setup.sh made from the disc (the last two printed)."""
     if arg:
         return arg.replace("\\", "/")
     load()
@@ -65,6 +66,11 @@ def content_dir(arg=None):
     la = os.environ.get("LOCALAPPDATA", os.path.expanduser("~/AppData/Local"))
     base = os.path.join(la, "SARecomp", "experimental-content")
     cs = sorted(d for d in os.listdir(base) if d.startswith("content-")) if os.path.isdir(base) else []
+    made = os.path.join(os.path.dirname(HERE), "build", "snapshot")
+    if not cs and os.path.isfile(os.path.join(made, "postpal-main-ram.bin")):
+        made = made.replace("\\", "/")
+        print("content: %s (made from your disc by tools/setup.sh; set SA_CONTENT to choose)" % made, file=sys.stderr)
+        return made
     if not cs:
         sys.exit("no content folder: set SA_CONTENT (tools/local.env or the environment) to the folder with "
                  "postpal-main-ram.bin, or pass --content DIR")

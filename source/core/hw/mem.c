@@ -36,16 +36,22 @@ u32 *g_aica_acc_hist; /* host SA_AICA_ACCESS: SH-4 accesses per 16 bytes of AICA
 #define AICA_ACC(p, w) ((void)0)
 #endif
 
-int mem_init(void) {
+int mem_init(void) { return mem_init_keep(0); }
+
+/* keep_ram: main RAM is not cleared (dc_boot_ram: it holds the prepared image) */
+int mem_init_keep(int keep_ram) {
     g_ram = g_ram_arr;
-    memset(g_ram_arr, 0, RAM_SIZE);
+    if (!keep_ram) memset(g_ram_arr, 0, RAM_SIZE);
 #ifndef __3DS__
     memset(g_ram_arr + RAM_SIZE, RAM_PAD_FILL, RAM_PAD); /* the 3DS: its guard gap's fill (hwsys.c) */
 #endif
     /* 4 bytes more than each area: an access masks only its start address and
      * then copies up to 4 bytes, so one at the last 1-3 bytes stays inside. */
-    g_vram = (u8 *)calloc(1, VRAM_SIZE + 4);
-    g_aram = (u8 *)calloc(1, ARAM_SIZE + 4);
+    /* A second boot in one process (after the preparation from the disc, coldboot.c) reuses the areas, cleared. */
+    if (g_vram) memset(g_vram, 0, VRAM_SIZE + 4);
+    else g_vram = (u8 *)calloc(1, VRAM_SIZE + 4);
+    if (g_aram) memset(g_aram, 0, ARAM_SIZE + 4);
+    else g_aram = (u8 *)calloc(1, ARAM_SIZE + 4);
     if (!g_ram || !g_vram || !g_aram) {
         dc_log("mem: out of memory: vram %u bytes %s, aram %u bytes %s\n", (unsigned)VRAM_SIZE, g_vram ? "ok" : "FAILED",
                (unsigned)ARAM_SIZE, g_aram ? "ok" : "FAILED");
@@ -140,7 +146,14 @@ static u32 area_read_dev(u32 a, int size);
 /* Host only: sees every guest read outside main RAM after the device answered it, and returns the value
  * the guest gets (the host runner's SA_FAST_SNDPHASE diagnosis). NULL normally. */
 u32 (*g_io_read_hook)(u32 a, int size, u32 v);
+/* Host only: sees every guest write outside main RAM before the device takes it (the cold boot's access
+ * report, platform/host/coldboot.c). NULL normally. */
+void (*g_io_write_hook)(u32 a, int size, u32 v);
 #endif
+/* The operand cache used as RAM (CCR.ORA), 8 KiB at 0x7C000000-0x7FFFFFFF (repeating), which IP.BIN's bootstrap
+ * uses for its work data. Only the preparation from the disc sets it (dc_boot_cold, coldboot.c); NULL otherwise,
+ * and those addresses then go to the area 7 mirror as before. */
+u8 *g_cold_ocram;
 static u32 area_read(u32 a, int size) {
     u32 v = area_read_dev(a, size);
 #ifndef __3DS__
@@ -158,6 +171,11 @@ static u32 area_read_dev(u32 a, int size) {
         return 0; /* cache/TLB arrays */
     }
     u32 p = a & 0x1FFFFFFFu;
+    if (UNLIKELY(g_cold_ocram != NULL) && a >= 0x7C000000u && a < 0x80000000u) {
+        u32 v = 0;
+        memcpy(&v, g_cold_ocram + (a & 0x1FFFu), (size_t)size); /* the array has 4 bytes of slack */
+        return v;
+    }
     if (p >= 0x1C000000u) return p4_read(p | 0xE0000000u, size); /* area 7 mirror */
     if (p < 0x00200000u) return 0;                           /* boot ROM (absent) */
     if (p < 0x00220000u) return flash_read(p - 0x00200000u, size);
@@ -191,6 +209,9 @@ static u32 area_read_dev(u32 a, int size) {
 }
 
 static void area_write(u32 a, u32 v, int size) {
+#ifndef __3DS__
+    if (UNLIKELY(g_io_write_hook != NULL)) g_io_write_hook(a, size, v);
+#endif
     if (a >= 0xE0000000u) {
         if (a < 0xE4000000u) {
             u32 idx = (a >> 2) & 15;
@@ -209,6 +230,10 @@ static void area_write(u32 a, u32 v, int size) {
         return;
     }
     u32 p = a & 0x1FFFFFFFu;
+    if (UNLIKELY(g_cold_ocram != NULL) && a >= 0x7C000000u && a < 0x80000000u) {
+        memcpy(g_cold_ocram + (a & 0x1FFFu), &v, (size_t)size);
+        return;
+    }
     if (p >= 0x1C000000u) { p4_write(p | 0xE0000000u, v, size); return; }
     if (p < 0x00200000u) return;
     if (p < 0x00220000u) { flash_write(p - 0x00200000u, v, size); return; }

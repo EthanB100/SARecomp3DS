@@ -31,24 +31,15 @@ winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait
 The last one is Visual Studio's C++ build tools with clang, for the PC program that traces the game. A Visual Studio
 you already have works too, with "Desktop development with C++" and "C++ Clang tools for Windows".
 
-Three more have no winget package:
+Two more have no winget package:
 
 - **devkitPro**: run the installer from [devkitPro's releases](https://github.com/devkitPro/installer/releases),
   install into `C:\devkitPro` and tick the 3DS development components.
 - **makerom v0.19.0**: download the Windows zip from
   [Project_CTR's releases](https://github.com/3DSGuy/Project_CTR/releases) and compare its SHA-256 with the one the
-  page shows. You put `makerom.exe` into the repository folder in step 4.
-- **Sonic Adventure Recompiled v0.50.0-beta.1**, the installer of the PC project by SoNiCFReaK
-  ([its releases](https://github.com/sonicfreak1337/SARecomp)): see step 3.
+  page shows. You put `makerom.exe` into the repository folder in step 3.
 
-## 3. Make the RAM snapshot
-
-The app starts the game from a picture of the Dreamcast's memory, `postpal-main-ram.bin`. Today it comes from the
-installer of [Sonic Adventure Recompiled](https://github.com/sonicfreak1337/SARecomp), which builds it from your disc.
-Run `SonicAdventureRecompiled-0.50.0-beta.1-Windows.exe` once and give it your disc; later releases are untested. It
-writes the snapshot into `%LOCALAPPDATA%\SARecomp\experimental-content\`, where the next step finds it.
-
-## 4. Run setup
+## 3. Run setup
 
 Open Git Bash (from the Start menu) and run:
 
@@ -64,8 +55,10 @@ Move `makerom.exe` into the new `sarecomp3ds` folder, then run setup with the pa
 tools/setup.sh "C:/games/sa/sa.gdi"
 ```
 
-It checks every program first, then your disc and the snapshot. If something is missing or wrong it says what and
-how to fix it, and stops before anything long starts. Then it says how long the rest takes: one and a half to three
+It checks every program first, then your disc. Then it makes the RAM snapshot, `postpal-main-ram.bin`, the picture
+of the Dreamcast's memory the app starts the game from: the PC runs the game's own start-up code from your disc (about
+a minute, most of it building the PC runner) into `build/snapshot`. If something is missing or wrong it says what and how to fix it, and stops
+before anything long starts. Then it says how long the rest takes: one and a half to three
 hours the first time, almost all of it the PC playing the game unattended to find the code it runs. At the end it
 builds the app (up to 10 minutes) and lays out the SD card's files in `dist/sdcard`.
 
@@ -76,17 +69,19 @@ For a first playable app sooner, add `--quick` (about 45 minutes in all). The bo
 chains, so more of the game runs slower. Run setup again later without `--quick`: it keeps what is done and adds the
 rest.
 
-Other options: `--snapshot DIR` for a snapshot folder elsewhere, `--sd DIR` to write the SD card's files straight
-into a folder or drive instead of `dist/sdcard`, `--check` to run only the checks. `tools/setup.sh --help` lists them.
+Other options: `--snapshot DIR` to use a folder that already holds `postpal-main-ram.bin` (one the PC project
+Sonic Adventure Recompiled's installer wrote is found by itself and also used), `--sd DIR` to write the SD card's files straight
+into a folder or drive instead of `dist/sdcard`, `--check` to run the checks and stop (with no snapshot given or found it still makes one from your disc first). `tools/setup.sh --help` lists them.
 
 A ZIP of the repository from GitHub works as well as `git clone`; the app's log then names its build "nogit".
 
-## 5. Put it on the 3DS
+## 4. Put it on the 3DS
 
 Setup ends with these steps:
 
 1. Copy everything inside `dist/sdcard` to the root of your SD card. It holds `cias/sarecomp3ds.cia` and
-   `3ds/sarecomp/` with your disc as `sa.gdi`, its tracks and the snapshot, about 1.2 GB. On the same drive as your
+   `3ds/sarecomp/` with your disc as `sa.gdi`, its tracks and the snapshot (so the app's first start needs not make
+   it), about 1.2 GB. On the same drive as your
    disc the tracks in `dist/sdcard` are links, not copies, so they take no extra space on the PC.
 2. Sound needs `sdmc:/3ds/dspfirm.cdc`, dumped from your own console. If your card doesn't have it, run
    [DSP1](https://github.com/zoogie/DSP1) once from the Homebrew Launcher.
@@ -106,7 +101,8 @@ The app keeps its save card, settings and log in `sdmc:/3ds/sarecomp/` and write
 | `MISSING: ...` from setup | Install what it names with the command it prints, open a new Git Bash, run setup again. |
 | `checkdisc: the disc is ...` | Your disc is another release. No other release can run. |
 | `checkdisc: track N is missing` | The track files must sit next to the `.gdi`, named as its lines say. |
-| `MISSING: the RAM snapshot` or `checkdisc: ... is not the ... snapshot` | Run the Sonic Adventure Recompiled installer with your disc (step 3), or give `--snapshot DIR`. |
+| `setup.sh: stopped at the snapshot step` | The PC runner's build log is `build/snapshot-runner/build.log`, the preparation's `build/snapshot-runner/coldboot.log`. Usually the disc is not whole or not PAL v1.003. |
+| `checkdisc: ... is not the ... snapshot` | The folder setup found or `--snapshot` names holds another release's snapshot. Give no `--snapshot` and empty `SA_CONTENT`: setup makes it from your disc. |
 | `no file C:...` from setup | Put the path in quotes. |
 | `setup.sh: stopped at the set step` | The step's log is in `build/make_set/`. Run setup again: it resumes. |
 | `Mixed build` on the 3DS | Delete `build/3ds-fast` and `dist/sarecomp3ds.cia`, then run setup again. |
@@ -126,10 +122,11 @@ else, turn the log on and look at [LOGS.md](LOGS.md).
 `tools/setup.sh` runs these; each works on its own too.
 
 1. Settings: `cp tools/local.env.example tools/local.env` and fill in `SA_GDI` (your `.gdi`) and `SA_CONTENT` (the
-   snapshot folder; empty takes the newest one the installer wrote). `DEVKITPRO_WIN`, `MAKEROM` and `CLANG` only
+   snapshot folder; empty takes the newest one the PC project's installer wrote, else the one setup made from your
+   disc in `build/snapshot`, which the tools then find by themselves). `DEVKITPRO_WIN`, `MAKEROM` and `CLANG` only
    when they are not where the tools look. A variable set in your shell wins over the file. Setup writes this file
    when there is none and never changes an existing one.
-2. `tests/run.sh`: 22 checks that need no game data (5 to 10 minutes). Setup skips them.
+2. `tests/run.sh`: 25 checks that need no game data (5 to 10 minutes). Setup skips them.
 3. `tools/make_set.sh [--quick]`: the generated set (below).
 4. `./build.sh -j2`, then `tools/packaging/build_cia.sh`, which ends with `ciacheck: OK: the CIA's code is the ELF`.
    A line `CIA CHECK FAILED` means the CIA must not go to a console. Without your own pictures in `assets/` ("CIAs"
@@ -138,7 +135,7 @@ else, turn the log on and look at [LOGS.md](LOGS.md).
 
    ```
    sdmc:/3ds/dspfirm.cdc                         DSP firmware
-   sdmc:/3ds/sarecomp/postpal-main-ram.bin       the snapshot
+   sdmc:/3ds/sarecomp/postpal-main-ram.bin       the snapshot (else the app makes it at its first start)
    sdmc:/3ds/sarecomp/sa.gdi                     your disc
    sdmc:/3ds/sarecomp/track01.bin ...            and its tracks, as the .gdi names them
    sdmc:/cias/sarecomp3ds.cia                    anywhere FBI can browse to

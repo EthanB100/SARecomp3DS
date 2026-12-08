@@ -1,4 +1,4 @@
-/* Froggy turning on Sand Hill's bottom screen: the loader, the decoder and the turn (froggy.h). */
+/* Froggy turning on the bottom screen (Sand Hill, Big's stages): the loader, the decoder and the turn (froggy.h). */
 #include "core/game/froggy.h"
 #include "core/hw/hle.h" /* gd_read_file, gd_read_file_part, gd_quiet */
 #include "core/hw/prs.h"
@@ -401,7 +401,33 @@ Froggy *froggy_load(char *why, u32 nwhy) {
 
 f32 froggy_angle(u64 ms) { return (f32)(ms % FROG_TURN_MS) * (2.0f * FROG_PI / (f32)FROG_TURN_MS); }
 
+u32 froggy_step(u64 ms, u32 steps) { return steps ? (u32)((ms % FROG_TURN_MS) * steps / FROG_TURN_MS) : 0u; }
+
+f32 froggy_step_angle(u64 ms, u32 steps) {
+    return steps ? (f32)froggy_step(ms, steps) * (2.0f * FROG_PI / (f32)steps) : froggy_angle(ms);
+}
+
+int froggy_scene(s32 level, s32 act, s32 character) {
+    if (level == FROG_LEVEL) return FROG_SAND_HILL;
+    if (character != 7) return FROG_NONE;
+    /* Big's action stages (warp_targets.c's rows with Big in the story) */
+    if ((level == 1 && act == 2) || (level == 3 && act == 1) || (level == 8 && act == 3) || (level == 12 && act == 0))
+        return FROG_BIG_STAGE;
+    return FROG_NONE;
+}
+
+void froggy_place(int scene, f32 *cx, f32 *cy, f32 *size_px) {
+    int big = scene == FROG_BIG_STAGE;
+    *cx = big ? FROG_BIG_CX : FROG_CX;
+    *cy = big ? FROG_BIG_CY : FROG_CY;
+    *size_px = big ? FROG_BIG_SIZE_PX : FROG_SIZE_PX;
+}
+
 u32 froggy_transform(const Froggy *f, f32 angle, FrogVert *out) {
+    return froggy_transform_at(f, angle, FROG_CX, FROG_CY, FROG_SIZE_PX, out);
+}
+
+u32 froggy_transform_at(const Froggy *f, f32 angle, f32 cx, f32 cy, f32 size_px, FrogVert *out) {
     /* view = tilt (about x) after the turn (about y) */
     const f32 t = FROG_TILT_DEG * (FROG_PI / 180.0f), ct = cosf(t), st = sinf(t), ca = cosf(angle), sa = sinf(angle);
     const f32 V[9] = {ca, 0.0f, sa, st * sa, ct, -st * ca, -ct * sa, st, ct * ca};
@@ -409,7 +435,7 @@ u32 froggy_transform(const Froggy *f, f32 angle, FrogVert *out) {
     lx /= ll;
     ly /= ll;
     lz /= ll;
-    const f32 s = FROG_SIZE_PX / f->size, D = FROG_CAM_DIST * f->size, rD = 1.0f / D;
+    const f32 s = size_px / f->size, D = FROG_CAM_DIST * f->size, rD = 1.0f / D;
     const f32 dz = 0.45f / (f->radius > 1e-6f ? f->radius : 1.0f);
     /* per point: clip position, screen position (for the facing), the light on both sides */
     static f32 cp[FROG_MAX_VERTS][4], sp[FROG_MAX_VERTS][2], sh[FROG_MAX_VERTS][2];
@@ -417,13 +443,13 @@ u32 froggy_transform(const Froggy *f, f32 angle, FrogVert *out) {
         f32 x = f->vpos[i][0] - f->pivot[0], y = f->vpos[i][1] - f->pivot[1], z = f->vpos[i][2] - f->pivot[2];
         f32 px = V[0] * x + V[1] * y + V[2] * z, py = V[3] * x + V[4] * y + V[5] * z, pz = V[6] * x + V[7] * y + V[8] * z;
         f32 w = (D - pz) * rD; /* the camera on +z, at D from the axis; w = 1 there */
-        cp[i][0] = w * (1.0f - FROG_CY / 120.0f) + py * (s / 120.0f);
-        cp[i][1] = w * (1.0f - FROG_CX / 160.0f) - px * (s / 160.0f);
+        cp[i][0] = w * (1.0f - cy / 120.0f) + py * (s / 120.0f);
+        cp[i][1] = w * (1.0f - cx / 160.0f) - px * (s / 160.0f);
         cp[i][2] = -(0.5f + pz * dz) * w;
         cp[i][3] = w;
         f32 rw = 1.0f / w;
-        sp[i][0] = FROG_CX + px * s * rw;
-        sp[i][1] = FROG_CY - py * s * rw;
+        sp[i][0] = cx + px * s * rw;
+        sp[i][1] = cy - py * s * rw;
         const f32 *n = f->vnrm[i];
         f32 nl = (V[0] * n[0] + V[1] * n[1] + V[2] * n[2]) * lx + (V[3] * n[0] + V[4] * n[1] + V[5] * n[2]) * ly +
                  (V[6] * n[0] + V[7] * n[1] + V[8] * n[2]) * lz;

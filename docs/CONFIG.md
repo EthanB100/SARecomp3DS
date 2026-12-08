@@ -85,7 +85,7 @@ A play session recorded for a bug report, with supersampling on:
 | `bottom_rings` | 1 | A ring counter in the adventure fields |
 | `bottom_fps` | 1 | The fps counter at the bottom right. A save warning (`NO SAVE`, `SAVE ERR`) shows either way |
 | `bottom_redraw` | 3 | When the bottom screen is redrawn (0 to 60). `0` every picture; `1` only when it changes; `N` also limits timer-only changes to every Nth picture |
-| `froggy` | 1 | `1`: on Sand Hill, the game's Froggy model, read from your disc, turns on the bottom screen. `0` the level's picture. Not saved in `settings.txt` |
+| `froggy` | 1 | `1`: the game's Froggy model, read from your disc, turns on the bottom screen: on Sand Hill on a plain tone, and in Big's stages, while you play Big, smaller over the level's picture. `0` the level's picture only. Not saved in `settings.txt` |
 
 ## Sound
 
@@ -125,6 +125,7 @@ only the work behind the picture, not the picture. Leave them at their defaults.
 | `walkcf` | 7 | Collision list walks in closed form, a bit per walk. `0` off, `on` every walk that is built |
 | `njdraw` | 3 | The model draw natives' second pass, a bit per change (`4` is built but off). `0` off |
 | `drawglue` | 1 | The draw natives call each other directly ([design/fast-apps.md](design/fast-apps.md)) |
+| `proven_waits` | 1 | A wait in which the game only waits (for the memory card, say) lets the field pass at once instead of running out its budget ([design/fast-runtime.md](design/fast-runtime.md), "Waits the table does not list"). `0` off. A replay takes the recording's state, not this key. The log says `sys: proven waits` and `fast: proven waits on` or `off` |
 | `calllink` | 1 | Call links of the fast generated set ([design/fast-generated-set.md](design/fast-generated-set.md)) |
 | `retlink` | 1 | Return links of the fast generated set |
 | `aica_bulk` | 1 | The DMA into sound RAM as one operation |
@@ -147,7 +148,7 @@ only the work behind the picture, not the picture. Leave them at their defaults.
 | `skip_movies` | 1 | START or A ends a story movie, for now only after a warp or with `card=0` |
 | `home` | 1 | `0` blocks the HOME button |
 | `gdi` | none | Which `.gdi` in the folder to open when there are several |
-| `disc_check` | 1 | `1` refuses a snapshot or disc that isn't PAL v1.003. `2` also checks `1ST_READ.BIN`. `0` only logs, for a mod that changes IP.BIN ([MODS.md](MODS.md)) |
+| `disc_check` | 1 | `1` refuses a snapshot or disc that isn't PAL v1.003. `2` also checks `1ST_READ.BIN`. `0` only logs, for a mod that changes IP.BIN ([MODS.md](MODS.md)). A modified disc cannot take the first start: start once with the unmodified disc, or copy the image to the card |
 
 ## Test keys
 

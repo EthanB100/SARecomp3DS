@@ -180,6 +180,7 @@ volatile u32 g_hw_phase, g_hw_frame, g_hw_paused, g_hw_menu;
 volatile u32 g_crash_warp[6], g_crash_warp_set;
 volatile u32 g_crash_skip[2];
 u64 g_hw_t0, g_hw_excl, g_log_ticks;
+u64 g_nopic_ticks;
 u32 g_main_tid;
 int g_in_emu;                      /* main.c: inside dc_run_frame */
 volatile u32 g_crash_guest_pc;

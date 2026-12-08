@@ -79,13 +79,24 @@ static void game(u32 mode, u32 ls, u32 lv, u32 act) {
 }
 
 static u32 F;
+/* the SH-4 at each boundary (warp_set_cpu): between two game frames (the main loop's frame wait) unless a check
+ * puts it inside a frame (a mode handler's blocking load) */
+static int g_inside;
+static void cpu(void) {
+    if (g_inside) warp_set_cpu(0x8C09DA00u, 0x8C054004u, 0x8CFFFF00u);
+    else warp_set_cpu(SA_PC_FRAME_WAIT_LO, SA_PC_FRAME_WAIT_RET, 0x8CFFFF00u);
+}
 static void run(int n) { /* n boundaries */
-    for (int i = 0; i < n; i++) warp_boundary(++F);
+    for (int i = 0; i < n; i++) {
+        cpu();
+        warp_boundary(++F);
+    }
 }
 static void reset(int dry) {
     memset(g_ram_arr, 0, sizeof g_ram_arr);
     g_nlog = 0;
     F = 0;
+    g_inside = 0;
     warp_init(NULL, log_cb, dry);
 }
 /* to the story start with character ch, then in a field */
@@ -179,8 +190,10 @@ static void t_failed(void) {
     check(st.state == WARP_REQUESTED && !has("level change began"), "a pause is not a level change");
     run(4800);
     check(has("failed (not reached in 4800 frames) now level 26 act 3 mode 5 lstate 10: withdrawn"), "failed, untouched: withdrawn");
+    warp_status(&st);
+    check(st.outcome == WARP_OUT_FAILED && st.failed_taken == -1, "failed: no story start taken (failed_taken -1)");
     check(sa_rd16(SA_V_EXIT_REQ) == 0, "failed: exit request withdrawn");
-    /* failed after the change began, the game somewhere else: no writes */
+    /* failed after the change began, the game somewhere else (change_ended): at its first free play there, no writes */
     reset(0);
     story(0);
     warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
@@ -190,8 +203,13 @@ static void t_failed(void) {
     run(10);
     game(5, 0xF, 33, 0); /* the game went to Mystic Ruins */
     int pokes0 = count("poke:");
+    run(1);
+    warp_status(&st);
+    check(has("failed (the game took the player elsewhere) now level 33 act 0 mode 5 lstate F") && !has(": withdrawn") &&
+              st.state == WARP_IDLE && st.outcome == WARP_OUT_FAILED,
+          "failed elsewhere: at once, at the first free play there");
     run(4800);
-    check(has("failed (not reached") && !has(": withdrawn") && count("poke:") == pokes0, "failed elsewhere: no writes");
+    check(!has("failed (not reached") && count("poke:") == pokes0, "failed elsewhere: no writes");
 }
 
 static void t_arrive_route(void) {
@@ -281,9 +299,9 @@ static void t_arrive_route(void) {
     run(30);
     check(!has("route via") && sa_rd16(SA_V_NEXT_LEVEL) == 26 && sa_rd16(SA_V_NEXT_ACT) == 1,
           "Station Square 1 to 2: direct");
-    /* same level, act changes without level state 9 or 0x11: began by the act */
+    /* the take (the word cleared with the fade), then the old area again: no arrival there */
     w16(SA_V_EXIT_REQ, 0);
-    w16(SA_V_LSTATE, 4);
+    w16(SA_V_LSTATE, 9);
     run(2);
     game(5, 0xF, 26, 0); /* back at area 1: not the target area */
     run(10);
@@ -292,6 +310,21 @@ static void t_arrive_route(void) {
     w16(SA_V_ACT, 1);
     run(1);
     check(has("arrived level 26 act 1"), "same-level target: arrival at the act");
+    /* began by the act alone: the word cleared and the act changed at one boundary, no level state 9 or 0x11 */
+    reset(0);
+    story(0);
+    game(5, 0xF, 26, 0);
+    run(5);
+    warp_arm(F, 26, 1, WARP_VIA_MENU);
+    run(30);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 4);
+    w16(SA_V_ACT, 1);
+    run(1);
+    check(has("level change began (level state 4)") && !has("took another exit"), "same-level target: began by the act");
+    w16(SA_V_LSTATE, 0xF);
+    run(1);
+    check(has("arrived level 26 act 1"), "same-level target: then arrival at the act");
 }
 
 static void t_redirect_guards(void) {
@@ -476,6 +509,8 @@ static void t_upgrades_warped(void) {
     reset(0);
     warp_set_upgrades(WARP_UPG_WARPED);
     check(has("warp: frame 0 upgrades after the first warp"), "warped: the mode's line");
+    warp_set_file_open(1); /* the play app with its card: the file is written until the first warp has closed it */
+    check(has("warp: frame 0 save file open"), "warped: the file's line");
     story_game(3);
     for (int i = 0; i < 3; i++) { /* level starts without a player, before any warp */
         w16(SA_V_LSTATE, 4);
@@ -511,6 +546,10 @@ static void t_upgrades_warped(void) {
     w16(SA_V_EXIT_REQ, 0);
     run(3);
     game(4, 4, 5, 2); /* the level start, no player yet */
+    run(1);
+    check(sa_rd8(UPG_ADDR) == 0 && !has("upgrade:"), "warped: no upgrade while the save file is still open");
+    warp_set_file_open(0); /* the platform has closed it (a save of the player's under way has ended) */
+    check(has("save file closed"), "warped: the close's line");
     run(1);
     check(sa_rd8(UPG_ADDR) == 1 && sa_rd8(UPG_ADDR + 1) == 1 && sa_rd8(UPG_ADDR + 2) == 0 &&
               has("w8 8C7A0000 01 old 00 req 0 upgrade:test_claws") && has("w8 8C7A0001 01 old 00 req 0 upgrade:test_gloves") &&
@@ -765,6 +804,9 @@ static void t_follower(void) {
     /* the lines and the script */
     u32 fr;
     WarpScript s;
+    check(warp_command_line("warp: frame 41 save file open\n", &fr) && fr == 41 &&
+              warp_command_line("warp: frame 900 save file closed\n", &fr) && fr == 900,
+          "the save file's lines are command lines");
     check(warp_command_line("warp: frame 0 follower on\n", &fr) && fr == 0 &&
               warp_command_line("warp: frame 7 follower off\n", &fr) && fr == 7 &&
               !warp_command_line("poke: frame 11 w8 8C7998A8 01 old 00 req 0 follower:story_flag_48\n", &fr),
@@ -995,9 +1037,27 @@ static void t_demo(void) {
 }
 
 /* a warp as another character (warp_arm_as, the play app's Character row) when the player quits by themselves before
- * the drive pauses the game (armed in an event, so no free play comes): the title already running (game mode 0xB)
- * and its demos do not cancel it, the character is written at the player's own story start (before the game's
- * ChangeCharacter), the session is latched as warped, and the warp is requested at that story's first level start */
+ * the drive pauses the game (armed in an event, so no free play comes) and the title is already running (game mode
+ * 0xB): the warp is committed, the buttons are the player's at the title (WARP_DRIVE_TITLE), the title and its demos
+ * do not cancel it, nothing is written over the title's own choice; the player's own story start as the warp's
+ * character goes on to the target (requested at its first level start), as another character cancels it; a cancel
+ * at the title is honoured */
+static void as_quit_to_title(void) {
+    reset(0);
+    warp_set_upgrades(WARP_UPG_WARPED);
+    story_game(0);
+    w32(SA_V_EVENT, 5); /* an event: no free play */
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    run(10);
+    game(0xB, 0x15, 0, 0); /* the title, already running (its 0xA was never seen between two frames) */
+    run(10);
+    w32(SA_V_DEMO, 1); /* a title demo */
+    game(4, 0xF, 4, 0);
+    run(20);
+    w32(SA_V_DEMO, 0);
+    game(0xB, 0x15, 0, 0);
+    run(5);
+}
 static void t_as(void) {
     WarpStatus st;
     reset(0);
@@ -1017,8 +1077,15 @@ static void t_as(void) {
     run(40);
     check(!has("request level") && !has("press ") && sa_rd16(SA_V_CHAR) == 0,
           "as: no request, press or write in an event");
-    game(0xB, 0x15, 0, 0); /* the title, already running */
+    game(0xB, 0x15, 0, 0); /* the player quit: the title, already running */
     run(10);
+    warp_status(&st);
+    check(st.state == WARP_ARMED && st.drive == WARP_DRIVE_TITLE && !st.drive_input && !st.drive_free &&
+              has("committed (the game left the story for the title)") &&
+              has("at the title (the title runs: no boundary between two frames of its load): the player's buttons "
+                  "until a story start as 5") &&
+              !warp_busy(),
+          "as: a running title: committed, the player's buttons (TITLE)");
     w32(SA_V_DEMO, 1); /* a title demo */
     game(4, 0xF, 4, 0);
     run(20);
@@ -1026,15 +1093,29 @@ static void t_as(void) {
     game(0xB, 0x15, 0, 0);
     run(5);
     warp_status(&st);
-    check(st.state == WARP_ARMED && !has("cancelled") && !has("press ") && sa_rd32(SA_V_GAMEMODE) == 0xB,
-          "as: not cancelled by the title or its demos, and a running title is left to the player");
-    game(0x10, 0x15, 0, 0); /* Adventure: the story start */
+    check(st.state == WARP_ARMED && st.drive == WARP_DRIVE_TITLE && !has("cancelled") && !has("press ") &&
+              sa_rd32(SA_V_GAMEMODE) == 0xB && !has("char_as"),
+          "as: not cancelled by the title or its demos, nothing written, the title left to the player");
+    w16(SA_V_CHAR, 5); /* Adventure as Amy: the title's own choice (the character and its story index) */
+    w8(SA_V_STORY_IDX, 3);
+    game(0x10, 0x15, 0, 0);
     run(1);
-    check(sa_rd16(SA_V_CHAR) == 5 && has("req 3 char 5 applied at story start (was 0)") &&
-              has("w16 8C749308 0005 old 0000 req 3 char_as"),
-          "as: the character written at the story start");
+    warp_status(&st);
+    check(has("req 3 story begun (the player's own story start, game mode 10)") && !has("char_as") &&
+              st.drive == WARP_DRIVE_START && st.drive_input,
+          "as: the player's own story start as Amy: on to the target, nothing written");
+    game(0x11, 0x15, 0, 0); /* the recap of the story so far: START, as a player leaves it */
     run(1);
-    check(count("char_as") == 1, "as: written once");
+    warp_status(&st);
+    check(has("req 3 press START (story start: game mode 10)") && st.pad == 8 && st.drive_input,
+          "as: START on the story start's screens (game mode 0x10, then its recap 0x11)");
+    run(57);
+    warp_status(&st);
+    check(st.pad == 0 && count("press START (story start") == 1, "as: ... released");
+    run(2);
+    warp_status(&st);
+    check(st.pad == 8 && has("req 3 press START (story start: game mode 11)"), "as: ... again 60 boundaries later");
+    w16(SA_V_CHAR, 5);
     game(5, 0x15, 26, 0);
     run(4);
     w16(SA_V_LSTATE, 4);
@@ -1042,6 +1123,26 @@ static void t_as(void) {
     check(sa_rd8(UPG_ADDR + 2) == 1 && !sa_rd8(UPG_ADDR), "as: the upgrades of the character played");
     check(has("req 3 request level 3 act 2 how start") && sa_rd16(SA_V_NEXT_LEVEL) == 3 && sa_rd16(SA_V_EXIT_REQ) == 3,
           "as: the warp at the story's first level start, as Amy");
+    /* the player's own story start as another character: the warp is cancelled, nothing written */
+    as_quit_to_title();
+    w16(SA_V_CHAR, 0); /* Adventure as Sonic */
+    game(0x10, 0x15, 0, 0);
+    run(1);
+    warp_status(&st);
+    check(has("req 1 cancelled (the story started as 0)") && st.state == WARP_IDLE && st.outcome == WARP_OUT_CANCELLED &&
+              sa_rd16(SA_V_CHAR) == 0 && !has("char_as"),
+          "as: the player's own story start as Sonic cancels it");
+    /* (the fast engine: no boundary sees game mode 0x10; the first one after the title is the story's level) */
+    as_quit_to_title();
+    w16(SA_V_CHAR, 0);
+    game(5, 0x15, 26, 0);
+    run(1);
+    check(has("req 1 cancelled (the story started as 0)"), "as: ... also when the first boundary is the story's level");
+    /* a cancel at the title */
+    as_quit_to_title();
+    warp_cancel(F);
+    warp_status(&st);
+    check(has("req 1 cancelled by command") && st.state == WARP_IDLE, "as: a cancel at the title is honoured");
 }
 
 /* The drive (warp.c): a scripted game for a warp as Amy armed in field free play, the same in live and dry mode
@@ -1050,6 +1151,7 @@ static void t_as(void) {
 static int g_dk; /* dry: the next log line to apply */
 static void drive_run(int dry, int n) {
     for (int i = 0; i < n; i++) {
+        cpu();
         warp_boundary(++F);
         if (!dry) continue;
         for (; g_dk < g_nlog; g_dk++) {
@@ -1147,8 +1249,9 @@ static void t_drive(void) {
     game(0xA, 0x15, 0, 0);
     run(1);
     warp_status(&st);
-    check(sa_rd16(SA_V_CHAR) == 5 && sa_rd32(SA_V_GAMEMODE) == 0x10 &&
-              has("story start as 5 from the title (character 0)") &&
+    check(sa_rd16(SA_V_CHAR) == 5 && sa_rd32(SA_V_GAMEMODE) == 0x10 && sa_rd8(SA_V_STORY_IDX) == 3 &&
+              has("story start as 5 from the title (character 0)") && has("w8 8C78B39D 03 old 00 req 1 story_index") &&
+              !has("last_story") && has("committed (the game took the Quit)") &&
               has("w32 8C7608B0 00000010 old 0000000A req 1 story_start") && st.drive == WARP_DRIVE_START,
           "drive: the title's first boundary: the character and game mode 0x10");
     game(5, 0x15, 26, 0); /* (no boundary at game mode 0x10) */
@@ -1159,8 +1262,9 @@ static void t_drive(void) {
     w32(SA_V_VSYNC_CB, SA_MOVIE_LO + 0x100); /* its opening movie (Knuckles'): it plays, no press */
     run(30);
     warp_status(&st);
-    check(!has("press START (skip") && st.pad == 0 && !has("request level") && has("waiting movie"),
-          "drive: a story's opening movie plays out");
+    check(!has("press START (skip") && !has("press START (story") && st.pad == 0 && !has("request level") &&
+              st.drive_input,
+          "drive: a story's opening movie plays out (a level mode: no press)");
     w32(SA_V_VSYNC_CB, 0x8C64162Cu);
     w16(SA_V_LSTATE, 4);
     run(1);
@@ -1172,7 +1276,304 @@ static void t_drive(void) {
     game(5, 0xF, 3, 2);
     run(2);
     check(has("req 1 arrived level 3 act 2 char 5"), "drive: arrived as Amy");
-    /* a title that comes back instead of a story start */
+    /* the title's write set: the story index and the last-story word where they differ */
+    reset(0);
+    story_game(0);
+    w8(SA_V_STORY_IDX, 6);
+    w32(SA_V_LAST_STORY, 1);
+    warp_arm_as(F, 3, 2, 7, WARP_VIA_SCRIPT);
+    game(0xA, 0x15, 0, 0); /* the player quit by themselves */
+    run(1);
+    check(has("w8 8C78B39D 04 old 06 req 1 story_index") && has("w32 8C1BFF5C 00000000 old 00000001 req 1 last_story") &&
+              sa_rd16(SA_V_CHAR) == 7 && sa_rd32(SA_V_GAMEMODE) == 0x10,
+          "drive: the title's write set for Big (index 4, not the last story)");
+    /* the title's load inside a frame (a blocking load across the boundary: a write there would be lost): no write
+     * until a boundary between two game frames */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    g_inside = 1;
+    game(0xA, 0x15, 0, 0);
+    run(3);
+    check(!has("story_start") && !has("char_as") && count("waiting (the title loads: the game is inside a frame)") == 1 &&
+              sa_rd32(SA_V_GAMEMODE) == 0xA,
+          "drive: no write while the title loads inside a frame");
+    g_inside = 0;
+    run(1);
+    check(has("story start as 5 from the title") && sa_rd32(SA_V_GAMEMODE) == 0x10, "drive: then between two frames");
+    /* ... and when the title runs before such a boundary (0xB): TITLE; a later 0xA (a title demo's end) is the
+     * player's: nothing written there; the player's choice of Trial (game mode 9) cancels the waiting warp */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    g_inside = 1;
+    game(0xA, 0x15, 0, 0);
+    run(3);
+    g_inside = 0;
+    game(0xB, 0x15, 0, 0);
+    run(3);
+    warp_status(&st);
+    check(st.drive == WARP_DRIVE_TITLE && !st.drive_input && !has("story_start"), "drive: the title ran first: TITLE");
+    w32(SA_V_DEMO, 1);
+    game(5, 0xF, 1, 0);
+    run(30);
+    w32(SA_V_DEMO, 0);
+    game(0xA, 0x15, 0, 0);
+    run(3);
+    warp_status(&st);
+    check(!has("story_start") && !has("char_as") && sa_rd32(SA_V_GAMEMODE) == 0xA && st.drive == WARP_DRIVE_TITLE &&
+              !st.drive_input && st.state == WARP_ARMED && !has("cancelled"),
+          "drive: at the title after a title demo: nothing written, the player's buttons, still waiting");
+    game(9, 0xF, 1, 0); /* Trial (game mode 9) */
+    run(1);
+    warp_status(&st);
+    check(has("req 1 cancelled (the player chose Trial at the title)") && st.state == WARP_IDLE &&
+              st.outcome == WARP_OUT_CANCELLED && !has("story_start"),
+          "drive: the player's Trial at the title cancels the waiting warp");
+    w16(SA_V_CHAR, 5); /* ... so a story start as Amy after the Trial is the player's own, not the warp's */
+    w8(SA_V_STORY_IDX, 3);
+    game(0x10, 0x15, 0, 0);
+    run(1);
+    check(!has("story begun") && !has("press "), "drive: ... and a story start after it is not taken");
+    /* the title's SetLevelAndAct(0, 0): the level and act into the previous ones, then 0,0 (a quit that left the
+     * level's numbers, from the Past: the first level load compares the previous level with 34) */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    game(0xA, 0x15, 34, 2);
+    w16(SA_V_PREV_LEVEL, 33);
+    w16(SA_V_PREV_ACT, 0);
+    run(1);
+    check(has("w16 8C7492F6 0022 old 0021 req 1 prev_level") && has("w16 8C7492F8 0002 old 0000 req 1 prev_act") &&
+              has("w16 8C7492FA 0000 old 0022 req 1 level") && has("w16 8C7492FC 0000 old 0002 req 1 act") &&
+              sa_rd16(SA_V_LEVEL) == 0 && sa_rd16(SA_V_ACT) == 0 && sa_rd32(SA_V_GAMEMODE) == 0x10,
+          "drive: the title's SetLevelAndAct(0, 0) with the story start");
+    reset(0); /* the usual case: the quit's teardown left 0,0 (its own SetLevelAndAct): the previous level only */
+    story_game(0);
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    game(0xA, 0x15, 0, 0);
+    w16(SA_V_PREV_LEVEL, 26);
+    w16(SA_V_PREV_ACT, 3);
+    run(1);
+    check(has("w16 8C7492F6 0000 old 001A req 1 prev_level") && has("w16 8C7492F8 0000 old 0003 req 1 prev_act") &&
+              !has("req 1 level") && !has("req 1 act") && sa_rd16(SA_V_PREV_LEVEL) == 0,
+          "drive: ... after the quit's own 0,0: the previous level and act become 0,0 as the title leaves them");
+    /* the render wait counts as between two frames only when the main loop called the frame wait (its second caller
+     * runs after the main loop has ended) */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    game(0xA, 0x15, 0, 0);
+    w32(0x8CFFFF00u + 8u, SA_PC_RENDER_WAIT_RET);
+    w32(0x8CFFFF00u + SA_RENDER_WAIT_FW_PR, 0x8C053AE8u); /* the frame wait's second caller */
+    warp_set_cpu(SA_PC_RENDER_WAIT_LO, 0x8C641FA0u, 0x8CFFFF00u);
+    warp_boundary(++F);
+    check(!has("story_start") && has("waiting (the title loads: the game is inside a frame)"),
+          "drive: the render wait under the frame wait's second caller: no write");
+    w32(0x8CFFFF00u + SA_RENDER_WAIT_FW_PR, SA_PC_FRAME_WAIT_RET); /* under the main loop */
+    warp_set_cpu(SA_PC_RENDER_WAIT_LO, 0x8C641FA0u, 0x8CFFFF00u);
+    warp_boundary(++F);
+    check(has("story start as 5 from the title"), "drive: the render wait under the main loop: the write");
+    /* the frame wait's spin under its second caller (after the main loop has ended: a soft reset in 0xA) is not
+     * between two frames either */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    game(0xA, 0x15, 0, 0);
+    warp_set_cpu(SA_PC_FRAME_WAIT_LO, 0x8C053AE8u, 0x8CFFFF00u);
+    warp_boundary(++F);
+    check(!has("story_start") && !has("char_as") && has("waiting (the title loads: the game is inside a frame)"),
+          "drive: the frame wait's spin under its second caller: no write");
+    run(1);
+    check(has("story start as 5 from the title"), "drive: ... under the main loop: the write");
+    /* a soft reset (A+B+X+Y+START) while the warp waits: the game goes to the title by itself, its latch set until the
+     * title runs; a story start written there would be thrown back by the same reset. No write: the title with the
+     * player's buttons, and his own story start as the warp's character goes on */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 1, 7, WARP_VIA_MENU);
+    w32(SA_V_EVENT, 1); /* an event: the drive waits */
+    run(5);
+    w8(SA_V_RESET_LATCH, 1);
+    game(0xA, 0x15, 0, 0);
+    run(1);
+    warp_status(&st);
+    check(!has("story_start") && !has("char_as") && sa_rd32(SA_V_GAMEMODE) == 0xA && st.state == WARP_ARMED &&
+              st.drive == WARP_DRIVE_TITLE && !st.drive_input &&
+              has("at the title (a soft reset is under way: the game goes to the title by itself)"),
+          "reset: no story start written while the soft reset is under way: TITLE");
+    run(3);
+    w8(SA_V_RESET_LATCH, 0); /* the title runs */
+    game(0xB, 0x15, 0, 0);
+    run(5);
+    check(!has("story_start") && !has("cancelled"), "reset: ... nothing written at the title either");
+    w16(SA_V_CHAR, 7);
+    w8(SA_V_STORY_IDX, 4);
+    game(0x10, 0x15, 0, 0);
+    run(1);
+    check(has("story begun (the player's own story start, game mode 10)"), "reset: then the player's own Adventure as Big");
+    /* which story runs is the title's write set, not the character alone: the last story (Sonic, story index 6, the
+     * last-story word 1) is not Sonic's story; a warp as Sonic waiting at the title is cancelled by it */
+    reset(0);
+    story_game(7);
+    warp_arm_as(F, 3, 1, 0, WARP_VIA_MENU);
+    game(0xB, 0x15, 0, 0); /* the title, already running */
+    run(5);
+    warp_status(&st);
+    check(st.drive == WARP_DRIVE_TITLE, "last story: a warp as Sonic waits at the title");
+    w16(SA_V_CHAR, 0);
+    w8(SA_V_STORY_IDX, 6);
+    w32(SA_V_LAST_STORY, 1);
+    game(0x10, 0x15, 0, 0);
+    run(1);
+    warp_status(&st);
+    check(has("req 1 cancelled (the story started as 0 but is not that character's story: story index 6, last story 1)") &&
+              st.state == WARP_IDLE && st.outcome == WARP_OUT_CANCELLED && !has("story begun") && !has("press "),
+          "last story: the last story chosen cancels a warp as Sonic");
+    game(5, 0x15, 0, 0);
+    run(30);
+    w16(SA_V_LSTATE, 4);
+    run(1);
+    check(!has("request level"), "last story: ... and no request at its level start");
+    reset(0); /* ... the same when the first boundary is already the last story's level (fast engine) */
+    story_game(7);
+    warp_arm_as(F, 3, 1, 0, WARP_VIA_MENU);
+    game(0xB, 0x15, 0, 0);
+    run(5);
+    w16(SA_V_CHAR, 0);
+    w8(SA_V_STORY_IDX, 6);
+    w32(SA_V_LAST_STORY, 1);
+    game(5, 0x15, 0, 0);
+    run(1);
+    check(has("req 1 cancelled (the story started as 0 but is not that character's story"),
+          "last story: ... also at its level as the first boundary");
+    reset(0); /* Sonic's own story (index 0, not the last story) goes on */
+    story_game(7);
+    w8(SA_V_STORY_IDX, 4);
+    warp_arm_as(F, 3, 1, 0, WARP_VIA_MENU);
+    game(0xB, 0x15, 0, 0);
+    run(5);
+    w16(SA_V_CHAR, 0);
+    w8(SA_V_STORY_IDX, 0);
+    game(0x10, 0x15, 0, 0);
+    run(1);
+    check(has("req 1 story begun (the player's own story start, game mode 10)") && !has("cancelled"),
+          "last story: Sonic's own story as Sonic goes on");
+    /* a request that never arrives after the story start: the status says the character changed (the Menu then
+     * says "you are now X, in X's story") */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 1, 7, WARP_VIA_MENU);
+    game(0xA, 0x15, 0, 0);
+    run(1);
+    w16(SA_V_CHAR, 7);
+    game(5, 0x15, 33, 2);
+    run(2);
+    w16(SA_V_LSTATE, 4);
+    run(1);
+    check(has("req 1 request level 3 act 1 how start"), "failed after the story start: requested");
+    w16(SA_V_LSTATE, 0xF); /* the request taken (the fade), but the game goes on elsewhere: never arrives */
+    run(1);
+    w16(SA_V_LSTATE, 9);
+    w16(SA_V_EXIT_REQ, 0);
+    run(2);
+    game(5, 0xF, 26, 0);
+    run(4850);
+    warp_status(&st);
+    check(has("req 1 failed (the game took the player elsewhere)") && st.state == WARP_IDLE && st.outcome == WARP_OUT_FAILED &&
+              st.failed_taken == 7 && st.drive_failed == 0,
+          "failed after the story start: the status names the character the player now is");
+    /* The owner's case (2026-12-03): the story start written at the title, and the next boundary is already the recap
+     * (game mode 0x11: on the console the story start's 0x10 lasted less than one field) */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 1, 7, WARP_VIA_MENU);
+    run(30);
+    w16(SA_V_LSTATE, 0x10);
+    w16(SA_V_PAUSE_SEL, 0);
+    run(31);
+    w16(SA_V_PAUSE_SEL, 1);
+    run(21);
+    w16(SA_V_LSTATE, 0x14);
+    run(5);
+    game(0xA, 0x15, 0, 0);
+    run(1);
+    check(has("story start as 7 from the title") && has("w8 8C78B39D 04 old 00 req 1 story_index"),
+          "recap first: the story start as Big written at the title");
+    game(0x11, 0x15, 0, 0); /* the recap, no boundary at 0x10 */
+    run(1);
+    warp_status(&st);
+    check(has("req 1 story begun (the story start taken, game mode 11)") && st.drive == WARP_DRIVE_START &&
+              st.drive_input && st.pad == 8 && has("req 1 press START (story start: game mode 11)"),
+          "recap first: the story begun at game mode 0x11, START at once");
+    run(57);
+    warp_status(&st);
+    check(st.pad == 0 && count("press START (story start") == 1, "recap first: ... released");
+    run(3);
+    warp_status(&st);
+    check(st.pad == 8 && count("press START (story start") == 2, "recap first: ... again 60 boundaries later");
+    run(300);
+    check(!has("buttons back") && !has("failed (") && !has("cancelled"), "recap first: no give-up while it presses");
+    w16(SA_V_CHAR, 7);
+    game(5, 0x15, 33, 2); /* the recap ended: Big's story where the card holds it */
+    run(4);
+    w16(SA_V_LSTATE, 4);
+    run(1);
+    check(has("req 1 request level 3 act 1 how start") && sa_rd16(SA_V_NEXT_LEVEL) == 3,
+          "recap first: then the request at the story's first level start, as Big");
+    game(5, 0x15, 3, 1);
+    run(5);
+    game(5, 0xF, 3, 1);
+    run(2);
+    check(has("req 1 arrived level 3 act 1 char 7"), "recap first: arrived as Big");
+    /* ... the same when the title ran first and the player started Big's story himself: the recap first */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 1, 7, WARP_VIA_MENU);
+    game(0xB, 0x15, 0, 0); /* the title, already running */
+    run(5);
+    warp_status(&st);
+    check(st.drive == WARP_DRIVE_TITLE, "recap first (title): at the title with the player's buttons");
+    w16(SA_V_CHAR, 7); /* the player's Adventure as Big */
+    w8(SA_V_STORY_IDX, 4);
+    game(0x11, 0x15, 0, 0);
+    run(1);
+    warp_status(&st);
+    check(has("req 1 story begun (the player's own story start, game mode 11)") && st.pad == 8 && st.drive_input &&
+              has("req 1 press START (story start: game mode 11)") && !has("char_as"),
+          "recap first (title): the player's own story start at 0x11: START, nothing written");
+    game(5, 0x15, 33, 2);
+    run(4);
+    w16(SA_V_LSTATE, 4);
+    run(1);
+    check(has("req 1 request level 3 act 1 how start"), "recap first (title): then the request");
+    /* ... and a recap that never ends: by OPEN_MAX the buttons go back, the warp waits; then the story's level start */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 1, 7, WARP_VIA_MENU);
+    game(0xA, 0x15, 0, 0);
+    run(1);
+    game(0x11, 0x15, 0, 0);
+    run(2350);
+    warp_status(&st);
+    check(st.drive_input && !has("buttons back") && count("press START (story start: game mode 11)") > 30,
+          "recap first: a recap that does not end: still pressing at 2,350 boundaries");
+    run(60);
+    warp_status(&st);
+    check(st.state == WARP_ARMED && st.drive_free && !st.drive_input && st.pad == 0 && !has("failed (") &&
+              has("buttons back to the player (2400 boundaries before the story's first level, game mode 11)"),
+          "recap first: by 2,400 the buttons go back (game mode 11), the warp waits");
+    int presses = count("press START (story start");
+    run(200);
+    check(count("press START (story start") == presses, "recap first: no press after the buttons went back");
+    w16(SA_V_CHAR, 7);
+    game(5, 0x15, 33, 2);
+    run(2);
+    w16(SA_V_LSTATE, 4);
+    run(1);
+    check(has("req 1 request level 3 act 1 how start"), "recap first: then the story's level start: the request");
+    /* a title that comes back instead of a story start (the game sends the story start back): TITLE, no second
+     * write (the game would send it back again), the player's own story start goes on */
     reset(0);
     story_game(0);
     warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
@@ -1183,11 +1584,18 @@ static void t_drive(void) {
     game(0xA, 0x15, 0, 0);
     run(1);
     warp_status(&st);
-    check(has("story start as 5 from the title") && has("failed (the story did not start: the title came back)") &&
-              st.state == WARP_IDLE && count("story_start") == 1,
-          "drive: one story start asked for, then failed");
-    /* the quit reaches a title already running (game mode 0xB, no boundary at 0xA): the time-out still counts there,
-     * so the drive's input (no button of the player's) ends */
+    check(has("story start as 5 from the title") &&
+              has("at the title (the game sent the story start back to the title)") && st.state == WARP_ARMED &&
+              st.drive == WARP_DRIVE_TITLE && !st.drive_input && count("story_start") == 1 && !has("failed"),
+          "drive: one story start asked for, the title came back: the player's buttons, no second write");
+    w16(SA_V_CHAR, 5);
+    game(5, 0x15, 26, 0);
+    run(2);
+    w16(SA_V_LSTATE, 4);
+    run(1);
+    check(has("story begun (the player's own story start, game mode 5)") && has("req 1 request level 3 act 2 how start"),
+          "drive: then the player's own story start as Amy: the request");
+    /* the quit reaches a title already running (game mode 0xB, no boundary at 0xA): the player's buttons at once */
     reset(0);
     story_game(0);
     warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
@@ -1199,14 +1607,96 @@ static void t_drive(void) {
     run(25);
     warp_status(&st);
     check(st.drive == WARP_DRIVE_QUIT && has("press START (Quit)"), "drive: quitting");
+    w16(SA_V_LSTATE, 0x14);
+    run(5);
     game(0xB, 0x15, 0, 0);
     run(1100);
     warp_status(&st);
-    check(st.drive == WARP_DRIVE_QUIT && st.drive_input && !has("failed"), "drive: at the title (0xB), still quitting");
-    run(100);
+    check(st.drive == WARP_DRIVE_TITLE && !st.drive_input && !has("failed") && st.state == WARP_ARMED,
+          "drive: at the title (0xB): the player's buttons, the warp waits for his story start");
+    /* a pause menu that stays up after START on Quit: the menu again, at most DRIVE_TRIES times, then given up with
+     * the player where he was */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    run(30);
+    w16(SA_V_LSTATE, 0x10);
+    w16(SA_V_PAUSE_SEL, 0);
+    run(31);
+    w16(SA_V_PAUSE_SEL, 1);
+    run(700);
     warp_status(&st);
-    check(has("failed (the quit did not reach the title)") && st.state == WARP_IDLE && !st.drive_input,
-          "drive: at a running title the quit's time-out ends the drive's input");
+    check(count("press START (Quit)") == 5 && has("failed (the game did not take the Quit)") && st.state == WARP_IDLE &&
+              st.drive_failed == WARP_DRIVE_QUIT && !st.drive_input && !has("committed"),
+          "drive: a Quit the game does not take: four more tries, then given up before the commit");
+    /* the Quit led back into play (never taken): back to the wait, as who he was */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    run(30);
+    w16(SA_V_LSTATE, 0x10);
+    w16(SA_V_PAUSE_SEL, 0);
+    run(31);
+    w16(SA_V_PAUSE_SEL, 1);
+    run(21);
+    w16(SA_V_LSTATE, 0xF);
+    run(30);
+    warp_status(&st);
+    check(st.drive == WARP_DRIVE_WAIT && !has("committed") && !st.drive_input,
+          "drive: play resumed after the Quit: back to the wait, the player's input");
+    run(30);
+    warp_status(&st);
+    check(st.drive == WARP_DRIVE_PAUSE && count("press START (pause)") == 2, "drive: ... and the pause again");
+    /* after START on Quit, a level state that is not the Quit (a death, a restart chosen instead, a load): no commit;
+     * the drive's bound then gives up with the player where he was */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    run(30);
+    w16(SA_V_LSTATE, 0x10);
+    w16(SA_V_PAUSE_SEL, 0);
+    run(31);
+    w16(SA_V_PAUSE_SEL, 1);
+    run(21);
+    w16(SA_V_LSTATE, 6); /* a death */
+    run(10);
+    w16(SA_V_LSTATE, 7); /* a restart */
+    run(10);
+    w16(SA_V_LSTATE, 0x15); /* a load */
+    run(10);
+    check(!has("committed") && sa_rd16(SA_V_CHAR) == 0, "drive: a death, a restart or a load after the Quit: no commit");
+    run(1200);
+    warp_status(&st);
+    check(has("failed (the game did not take the Quit)") && !has("committed") && st.state == WARP_IDLE &&
+              st.drive_failed == WARP_DRIVE_QUIT,
+          "drive: ... and by QUIT_MAX given up before the commit, the player where he was");
+    /* a missed level state 0x14 (shorter than a field): the game out of the level modes commits */
+    reset(0);
+    story_game(0);
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    run(30);
+    w16(SA_V_LSTATE, 0x10);
+    w16(SA_V_PAUSE_SEL, 0);
+    run(31);
+    w16(SA_V_PAUSE_SEL, 1);
+    run(21);
+    w16(SA_V_LSTATE, 0x15); /* the level's teardown, 0x14 never seen */
+    run(3);
+    check(!has("committed"), "drive: no 0x14 seen: no commit in the level");
+    game(0xA, 0x15, 0, 0);
+    run(1);
+    check(has("committed (the game left the story for the title)") && has("story start as 5 from the title"),
+          "drive: ... the title commits and starts the story");
+    /* the drive's route leg to a Chao garden keeps its phase in the status (WAIT with routing) */
+    reset(0);
+    story_game(0);
+    game(4, 0xF, 1, 0); /* an action stage */
+    run(1);
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    run(31);
+    warp_status(&st);
+    check(st.state == WARP_REQUESTED && st.routing && st.drive == WARP_DRIVE_WAIT && !st.drive_input && st.as == 5,
+          "drive: the route leg to a garden: the status says WAIT with routing");
     /* paused, then out of a level mode before the quit (not seen in the game): the menu's bound gives the input back
      * (MENU_MAX, 600 boundaries in the phase) */
     reset(0);
@@ -1336,27 +1826,44 @@ static void t_drive_bounds(void) {
                   has("story start as 5 from the title") && st.drive == WARP_DRIVE_START,
               "bound QUIT: a 383-boundary save, then the story start");
     }
-    /* QUIT: the title runs its attract demos (game mode 5, the demo flag) and the quit never reaches game mode 0xA:
-     * QUIT_MAX counts through the demos */
+    /* after the commit no bound ends the warp: a bound gives the buttons back only (a screen the machine does not know
+     * waits for them), and the warp goes on when the game gets there. QUIT: NOW SAVING never ends (a memory-card
+     * message during the save) */
     bound_to_quit();
-    run(10);
-    game(0xB, 0x15, 0, 0);
-    run(100);
-    game(5, 0xF, 1, 0);
-    w32(SA_V_DEMO, 1);
-    run(1000);
-    check(bound_holding(WARP_DRIVE_QUIT), "bound QUIT: still quitting at 1,110 boundaries (title, then its demo)");
-    run(100);
-    check(bound_failed(WARP_DRIVE_QUIT, "the quit did not reach the title"),
-          "bound QUIT: given up by 1,200 during a title demo, buttons back");
-    /* START: game mode 0x10 written, but the game stays in another mode (never 0x10, never a level): START_MAX */
+    run(1150);
+    check(bound_holding(WARP_DRIVE_QUIT) && has("committed (the game took the Quit)"),
+          "bound QUIT: committed, still holding at 1,150 boundaries");
+    run(60);
+    {
+        WarpStatus st;
+        warp_status(&st);
+        check(st.state == WARP_ARMED && st.drive == WARP_DRIVE_QUIT && !st.drive_input && st.drive_free &&
+                  st.pad == 0 && !has("failed (") && !warp_busy() &&
+                  has("buttons back to the player (1200 boundaries on the way to the title, game mode 5): the warp "
+                      "goes on"),
+              "bound QUIT: after the commit, by 1,200 only the buttons go back; the warp waits");
+    }
+    run(3000);
+    game(0xA, 0x15, 0, 0); /* the player answered the message: the title */
+    run(1);
+    {
+        WarpStatus st;
+        warp_status(&st);
+        check(has("story start as 5 from the title") && st.drive == WARP_DRIVE_START && st.drive_input &&
+                  !st.drive_free,
+              "bound QUIT: then the title: the story start, the hold again");
+    }
+    /* START: the story start written, the game sends it back to the title: TITLE (no bound, the player's buttons) */
     bound_to_start();
     game(0xB, 0x15, 0, 0);
-    run(560);
-    check(bound_holding(WARP_DRIVE_START), "bound START: still starting at 560 boundaries");
-    run(50);
-    check(bound_failed(WARP_DRIVE_START, "the story did not start"), "bound START: given up by 600, buttons back");
-    /* the story's opening (W.open): a long opening movie (Knuckles' 973 boundaries) is within the bound */
+    run(2000);
+    {
+        WarpStatus st;
+        warp_status(&st);
+        check(st.state == WARP_ARMED && st.drive == WARP_DRIVE_TITLE && !st.drive_input && !has("failed ("),
+              "bound START: the title came back: the player's buttons, the warp waits for his story start");
+    }
+    /* the story's opening (OPEN): a long opening movie (Knuckles' 973 boundaries) is within the bound */
     bound_to_start();
     game(0x10, 0x15, 0, 0);
     run(1);
@@ -1366,10 +1873,10 @@ static void t_drive_bounds(void) {
     w32(SA_V_VSYNC_CB, 0x8C64162Cu);
     w16(SA_V_LSTATE, 4);
     run(1);
-    check(!has("failed (") && has("request level 3 act 2 how start"),
+    check(!has("failed (") && !has("buttons back") && has("request level 3 act 2 how start"),
           "bound opening: a 1,000-boundary movie, then the request");
     /* the story's opening: the game never reaches its first level start nor free play (level state 9, no hang
-     * state): OPEN_MAX */
+     * state): OPEN_MAX gives the buttons back, the warp waits; then its level start: the request */
     bound_to_start();
     game(0x10, 0x15, 0, 0);
     run(1);
@@ -1377,10 +1884,18 @@ static void t_drive_bounds(void) {
     run(2350);
     check(bound_holding(WARP_DRIVE_START), "bound opening: still holding at 2,350 boundaries");
     run(60);
-    check(bound_failed(WARP_DRIVE_OPEN, "the story did not reach its first level"),
-          "bound opening: given up by 2,400, buttons back, the opening named");
+    {
+        WarpStatus st;
+        warp_status(&st);
+        check(st.state == WARP_ARMED && st.drive_free && !st.drive_input && !has("failed (") &&
+                  has("buttons back to the player (2400 boundaries before the story's first level, game mode 5)"),
+              "bound opening: by 2,400 the buttons go back, the warp waits");
+    }
+    w16(SA_V_LSTATE, 4);
+    run(1);
+    check(has("request level 3 act 2 how start"), "bound opening: then its first level start: the request");
     /* the story's opening: a story resumed from a played card begins with a long scene (an event set, 3,000
-     * boundaries, which the player cannot skip while the drive holds the input): not counted, then the request */
+     * boundaries): not counted, then the request */
     bound_to_start();
     game(0x10, 0x15, 0, 0);
     run(1);
@@ -1394,7 +1909,7 @@ static void t_drive_bounds(void) {
     run(1);
     check(!has("failed (") && has("request level 3 act 2 how start"),
           "bound opening: after a 3,000-boundary scene, the request");
-    /* the story's opening: a scene that never ends: OPEN_ALL_MAX in all */
+    /* the story's opening: a scene that never ends: OPEN_ALL_MAX in all gives the buttons back */
     bound_to_start();
     game(0x10, 0x15, 0, 0);
     run(1);
@@ -1403,8 +1918,17 @@ static void t_drive_bounds(void) {
     run(17950);
     check(bound_holding(WARP_DRIVE_START), "bound opening: still holding at 17,950 boundaries in a scene");
     run(60);
-    check(bound_failed(WARP_DRIVE_OPEN, "the story did not reach its first level"),
-          "bound opening: a scene that never ends, given up by 18,000, buttons back");
+    {
+        WarpStatus st;
+        warp_status(&st);
+        check(st.state == WARP_ARMED && st.drive_free && !has("failed ("),
+              "bound opening: a scene that never ends: by 18,000 the buttons go back, the warp waits");
+    }
+    /* a failure before the commit: then a warp can be armed again */
+    bound_to_pause();
+    w32(SA_V_DEMO, 1);
+    run(610);
+    w32(SA_V_DEMO, 0);
     {
         WarpStatus st;
         warp_status(&st);
@@ -1794,6 +2318,469 @@ static void t_results_latch(void) {
     check(st.waited == 0 && st.wait == WARP_WAIT_NONE, "no wait once cancelled");
 }
 
+/* The request's life (warp.c request_lost): a request is live only while the game still holds what the machine wrote,
+ * until the change began. Each case fails without the rule. In Chaos 0 (15,0), next level 15 before the request. */
+static void lost_setup(void) {
+    reset(0);
+    story_game(0);
+    game(4, 0xF, 15, 0);
+    w16(SA_V_NEXT_LEVEL, 15);
+    run(5);
+}
+static void respawn(void) { /* a death's restart: level states 2, 3, 4, then free play again */
+    w16(SA_V_LSTATE, 2);
+    run(2);
+    w16(SA_V_LSTATE, 3);
+    run(10);
+    w16(SA_V_LSTATE, 4);
+    run(100);
+    w16(SA_V_LSTATE, 0xF);
+}
+static void t_lost(void) {
+    WarpStatus st;
+    /* a death takes the exit word in the frame after the request: the life is lost as watching, the warp waits again */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    run(30);
+    check(sa_rd16(SA_V_EXIT_REQ) == 3 && sa_rd16(SA_V_NEXT_LEVEL) == 1, "lost: requested");
+    w16(SA_V_EXIT_REQ, 0); /* the handler took the death's 2: the word cleared, level state 6 */
+    w16(SA_V_LSTATE, 6);
+    run(1);
+    warp_status(&st);
+    check(has("req 1 the game took another exit first (the level state left free play: level state 6") &&
+              st.state == WARP_ARMED && !warp_busy(),
+          "lost: a death after the request: the warp is armed again, not in flight");
+    check(sa_rd16(SA_V_NEXT_LEVEL) == 15 && sa_rd16(SA_V_EXIT_REQ) == 0 && has("withdraw:next_level"),
+          "lost: the next level withdrawn, the word left as the game made it");
+    run(5);
+    warp_status(&st);
+    check(st.wait == WARP_WAIT_DEATH && !has("level change began"), "lost: it waits for the restart");
+    respawn();
+    run(30);
+    check(count("request level 1 act 0 how free") == 2, "lost: requested again at the next free play");
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    run(2);
+    game(4, 0xF, 1, 0);
+    run(1);
+    check(has("req 1 arrived level 1 act 0") && !has(" req 0 lives"),
+          "lost: then it arrives; no lives written (the death's life stays lost)");
+    /* cancellable once lost; the game's own exit afterwards goes where the game asked (the stale request is gone) */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    run(30);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 6);
+    run(1);
+    warp_cancel(F);
+    check(has("req 1 cancelled by command"), "lost: Cancel is honoured (no longer in flight)");
+    check(warp_arm(F, 1, 0, WARP_VIA_SCRIPT) > 0, "lost: a new warp is not refused as busy");
+    warp_cancel(F);
+    respawn();
+    run(5);
+    int pk = count("poke:");
+    w16(SA_V_NEXT_LEVEL, 26); /* a stand-in exit of the game's own */
+    w16(SA_V_EXIT_REQ, 3);
+    run(5);
+    check(!has("redirect") && sa_rd16(SA_V_NEXT_LEVEL) == 26 && count("poke:") == pk,
+          "lost: the game's next exit of its own is not sent to the old destination");
+    /* the death's 2 seen before its take (the word not 3, the level state still F), then the take */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    run(30);
+    w16(SA_V_EXIT_REQ, 2);
+    run(1);
+    check(!has("took another exit") && !has("redirect"), "lost: one boundary without our 3 is spared");
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 6);
+    run(1);
+    check(has("took another exit first (the level state left free play: level state 6"), "lost: ... then the take");
+    /* the word cleared with no level state change: lost after LOST_FRAMES boundaries */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    run(30);
+    w16(SA_V_EXIT_REQ, 0);
+    run(2);
+    check(has("took another exit first (the exit request was taken or cleared: level state F, exit request 0"),
+          "lost: the word cleared for two boundaries");
+    /* the last life: the death, GAME OVER, the title: cancelled, nothing of ours left */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    run(30);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 8);
+    run(1);
+    w16(SA_V_LSTATE, 0x12);
+    run(50);
+    game(0xA, 0x15, 0, 0);
+    run(1);
+    warp_status(&st);
+    check(has("took another exit first") && has("req 1 cancelled (left the story: mode A)") && st.state == WARP_IDLE &&
+              sa_rd16(SA_V_NEXT_LEVEL) == 15 && sa_rd16(SA_V_EXIT_REQ) == 0,
+          "lost: the last life: GAME OVER as watching, then cancelled at the title, nothing left");
+    /* a pause holds the request; a Quit from it does not: withdrawn whole when untouched */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    run(30);
+    w16(SA_V_LSTATE, 0x10);
+    run(20);
+    warp_status(&st);
+    check(st.state == WARP_REQUESTED && !has("took another exit"), "lost: a pause holds the request");
+    w16(SA_V_LSTATE, 0x14);
+    run(1);
+    check(has("took another exit first (the level state left free play: level state 14") &&
+              sa_rd16(SA_V_EXIT_REQ) == 0 && sa_rd16(SA_V_NEXT_LEVEL) == 15,
+          "lost: a Quit from the pause: the request withdrawn whole");
+    /* a Quit (or a door) that wrote a request of its own over ours: its 3 stays, our next level is not put back */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    run(30);
+    w16(SA_V_LSTATE, 0x10);
+    run(2);
+    w16(SA_V_NEXT_LEVEL, 26);
+    w16(SA_V_LSTATE, 0x14);
+    run(1);
+    check(has("took another exit first") && sa_rd16(SA_V_EXIT_REQ) == 3 && sa_rd16(SA_V_NEXT_LEVEL) == 26,
+          "lost: the game's own request over ours is left whole");
+    /* the game leaves the story with our request untaken (no level state change: a soft reset): withdrawn */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    run(30);
+    game(0xA, 0xF, 0, 0);
+    run(1);
+    check(has("req 1 cancelled (left the story: mode A)") && sa_rd16(SA_V_EXIT_REQ) == 0 &&
+              sa_rd16(SA_V_NEXT_LEVEL) == 15,
+          "every end withdraws a request not taken (cancelled)");
+    /* the fade's guard: taken with a destination of the game's in the next level: ours again before the load */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    run(30);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    w16(SA_V_NEXT_LEVEL, 26);
+    run(1);
+    check(has("req 1 redirect (the game asked for 26,0 in the fade)") && sa_rd16(SA_V_NEXT_LEVEL) == 1,
+          "the fade: the next level ours again");
+    run(3);
+    check(count("in the fade") == 1, "the fade: written once");
+    game(4, 0xF, 1, 0);
+    run(1);
+    check(has("req 1 arrived level 1 act 0"), "the fade: then the arrival");
+    /* LOST_MAX: a game that drops every request: failed, withdrawn, not asked again */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    for (int i = 0; i < 3; i++) {
+        run(31);
+        w16(SA_V_EXIT_REQ, 0);
+        w16(SA_V_LSTATE, 6);
+        run(1);
+        respawn();
+    }
+    warp_status(&st);
+    check(has("req 1 failed (the game took another exit first 3 times") && st.state == WARP_IDLE &&
+              st.outcome == WARP_OUT_FAILED && sa_rd16(SA_V_NEXT_LEVEL) == 15 && count("how free") == 3,
+          "lost: the third loss fails the warp, withdrawn");
+    /* a warp as another character: its route leg to a Chao garden eaten by a death on the last life. The leg is not
+     * left in flight through GAME OVER into the title's demos: armed again, and the drive's rule at the title (the
+     * game left the story for the title: the story start as the character) */
+    lost_setup();
+    warp_arm_as(F, 3, 1, 7, WARP_VIA_SCRIPT);
+    run(31);
+    check(has("route via level 39 act 0 (a Chao garden") && sa_rd16(SA_V_NEXT_LEVEL) == 39, "lost as: the route leg");
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 8);
+    run(1);
+    warp_status(&st);
+    check(has("took another exit first") && st.state == WARP_ARMED && st.drive == WARP_DRIVE_WAIT && !st.routing &&
+              sa_rd16(SA_V_NEXT_LEVEL) == 15,
+          "lost as: the leg withdrawn, the drive waits again");
+    w16(SA_V_LSTATE, 0x12);
+    run(50);
+    game(0xA, 0x15, 0, 0);
+    run(1);
+    check(has("req 1 committed (the game left the story for the title)") && has("req 1 story start as 7 from the title") &&
+              !has("level change began"),
+          "lost as: GAME OVER, then the title: the story start as Big, no stale leg");
+}
+
+/* the lost request and the fade's guard in dry mode (the shadow check): the same lines as live */
+static void lost_session(int dry) {
+    reset(dry);
+    story_game(0);
+    game(4, 0xF, 15, 0);
+    w16(SA_V_NEXT_LEVEL, 15);
+    run(5);
+    char line[200];
+    snprintf(line, sizeof line,
+             "warp: frame %u req 1 armed level 1 act 0 char 0 at 15,0 mode 4 lstate F event -1 via script\n", (unsigned)F);
+    if (!dry) warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    else warp_feed_command(line);
+    g_dk = g_nlog;
+    drive_run(dry, 30);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 6);
+    drive_run(dry, 3);
+    w16(SA_V_LSTATE, 4);
+    drive_run(dry, 20);
+    w16(SA_V_LSTATE, 0xF);
+    drive_run(dry, 31);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    w16(SA_V_NEXT_LEVEL, 26);
+    drive_run(dry, 2);
+    game(4, 0xF, 1, 0);
+    drive_run(dry, 2);
+}
+static void t_lost_dry(void) {
+    static char live[4096][200];
+    lost_session(0);
+    int nl = g_nlog;
+    memcpy(live, g_log, sizeof live);
+    lost_session(1);
+    int same = g_nlog == nl;
+    for (int i = 0; same && i < nl; i++) same = !strcmp(live[i], g_log[i]);
+    check(same && has("took another exit first") && has("in the fade") && has("req 1 arrived level 1 act 0"),
+          "lost and the fade's guard: dry mode makes the live run's lines");
+}
+
+/* The request's life, more: guards against false losses and withdrawals (G1-G9), and the change's end after began and
+ * the lost routed leg (A1-A3: each fails without change_ended or without request_lost's W.routed = 0) */
+static void t_lost_more(void) {
+    WarpStatus st;
+    /* G1: a request at a level start (how start, level state 4) is held through the level start: never a loss */
+    as_quit_to_title();
+    w16(SA_V_CHAR, 5);
+    w8(SA_V_STORY_IDX, 3);
+    game(0x10, 0x15, 0, 0);
+    run(1);
+    game(5, 0x15, 26, 0);
+    run(4);
+    w16(SA_V_LSTATE, 4);
+    run(1);
+    check(has("request level 3 act 2 how start"), "G1: how start requested at level state 4");
+    run(300);
+    warp_status(&st);
+    check(st.state == WARP_REQUESTED && !has("took another exit") && sa_rd16(SA_V_EXIT_REQ) == 3,
+          "G1: 300 boundaries of level start with our 3 untaken: no loss");
+    w16(SA_V_LSTATE, 0xF);
+    run(1);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    run(1);
+    check(has("level change began (level state 9)") && !has("took another exit"), "G1: then taken at the first free play");
+    /* G2: a redirect request (the game's own exit, our destination) lost to a death: the game's next level back */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    w16(SA_V_NEXT_LEVEL, 26);
+    w16(SA_V_NEXT_ACT, 3);
+    w16(SA_V_EXIT_REQ, 3);
+    run(1);
+    check(has("request level 1 act 0 how redirect") && sa_rd16(SA_V_NEXT_LEVEL) == 1, "G2: redirect request");
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 6);
+    run(1);
+    check(has("took another exit first") && sa_rd16(SA_V_NEXT_LEVEL) == 26 && sa_rd16(SA_V_NEXT_ACT) == 3 &&
+              sa_rd16(SA_V_EXIT_REQ) == 0,
+          "G2: lost: the game's own next level and act are back, the word as the game left it");
+    /* G3: paused with the request untaken for REQ_TIMEOUT: failed, withdrawn whole */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    run(30);
+    w16(SA_V_LSTATE, 0x10);
+    run(4800);
+    warp_status(&st);
+    check(st.state == WARP_IDLE && st.outcome == WARP_OUT_FAILED && sa_rd16(SA_V_EXIT_REQ) == 0 &&
+              sa_rd16(SA_V_NEXT_LEVEL) == 15,
+          "G3: 4,800 boundaries in the pause: failed, the request withdrawn whole");
+    w16(SA_V_LSTATE, 0xF);
+    run(40);
+    check(!has("level change began") && sa_rd16(SA_V_EXIT_REQ) == 0, "G3: Continue afterwards: nothing fires");
+    /* G4: the fade's guard: only in the level the request left; never once the level variables moved */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    run(30);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    run(3);
+    w16(SA_V_LSTATE, 0x11);
+    run(1);
+    game(4, 0x15, 1, 0); /* the load: the level is ours, the game's own next level differs (say its load wrote it) */
+    w16(SA_V_NEXT_LEVEL, 26);
+    w16(SA_V_LSTATE, 9);
+    run(2);
+    check(!has("in the fade") && sa_rd16(SA_V_NEXT_LEVEL) == 26, "G4: no guard write outside the level the request left");
+    /* G5: a routed plain warp (another section of a stage) whose field leg is lost: routed again, arrives */
+    reset(0);
+    story_game(0);
+    game(4, 0xF, 3, 0);
+    w16(SA_V_NEXT_LEVEL, 3);
+    run(5);
+    warp_arm(F, 3, 1, WARP_VIA_MENU);
+    run(31);
+    check(has("route via level 26 act 0 (another section of a stage") && sa_rd16(SA_V_NEXT_LEVEL) == 26, "G5: the field leg");
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 6);
+    run(1);
+    warp_status(&st);
+    check(has("took another exit first") && st.state == WARP_ARMED && !st.routing && sa_rd16(SA_V_NEXT_LEVEL) == 3,
+          "G5: the leg lost: withdrawn, armed, not routing");
+    respawn();
+    run(31);
+    check(count("route via level 26 act 0") == 2 && sa_rd16(SA_V_NEXT_LEVEL) == 26 && sa_rd16(SA_V_EXIT_REQ) == 3,
+          "G5: the leg asked again after the restart");
+    /* G6: a leg of a warp as another character, the game leaves the level modes with it untaken (a soft reset) */
+    lost_setup();
+    warp_arm_as(F, 3, 1, 7, WARP_VIA_SCRIPT);
+    run(31);
+    game(0xA, 0xF, 15, 0);
+    run(1);
+    warp_status(&st);
+    check(has("took another exit first (the game left the level") && sa_rd16(SA_V_NEXT_LEVEL) == 15 &&
+              sa_rd16(SA_V_EXIT_REQ) == 0 && st.state == WARP_ARMED,
+          "G6: as-warp leg, the game left the level: withdrawn whole, armed");
+    /* G7: the same-level direct warp (a field's area): began by the fade, the guard writes the act only */
+    reset(0);
+    story_game(0);
+    game(5, 0xF, 26, 0);
+    w16(SA_V_NEXT_LEVEL, 26);
+    run(5);
+    warp_arm(F, 26, 1, WARP_VIA_SCRIPT | WARP_VIA_DIRECT);
+    run(31);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    w16(SA_V_NEXT_ACT, 4); /* a door's act written with ours */
+    run(1);
+    check(has("redirect (the game asked for 26,4 in the fade)") && sa_rd16(SA_V_NEXT_ACT) == 1 && count("poke:") > 0,
+          "G7: same level: the act ours again in the fade");
+
+    /* G8: a field target: the entrance written with the request is back after a loss */
+    lost_setup();
+    w16(SA_V_ENTRANCE, 2);
+    warp_arm(F, 26, 1, WARP_VIA_MENU);
+    run(31);
+    check(sa_rd16(SA_V_ENTRANCE) == 0 && sa_rd16(SA_V_NEXT_LEVEL) == 26 && has(" entrance"), "G8: entrance 0 with the request");
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 6);
+    run(1);
+    check(sa_rd16(SA_V_ENTRANCE) == 2 && sa_rd16(SA_V_NEXT_LEVEL) == 15 && sa_rd16(SA_V_NEXT_ACT) == 0,
+          "G8: lost: the entrance, the next level and act as before the request");
+    /* G9: the third loss: failed, not busy, no neutral input left, nothing asked again at the next free play */
+    lost_setup();
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    for (int i = 0; i < 3; i++) {
+        run(31);
+        w16(SA_V_EXIT_REQ, 0);
+        w16(SA_V_LSTATE, 6);
+        run(1);
+        respawn();
+    }
+    run(100);
+    warp_status(&st);
+    check(st.state == WARP_IDLE && !warp_busy() && st.neutral == 0 && count("how free") == 3 && sa_rd16(SA_V_EXIT_REQ) == 0,
+          "G9: after the third loss nothing is asked again, no neutral input, not busy");
+
+    /* A1 (RUN on the PC: Egg Carrier inside area 6, level 32 act 5, sends the player on to the Chao garden 40 by an
+     * exit of its own at the arrival): the change began, the game took the player on before free play was seen in the
+     * target, and the request stays in flight for REQ_TIMEOUT: Cancel ignored, busy, the game's next exit redirected */
+    reset(0);
+    story_game(0);
+    game(5, 0xF, 32, 4);
+    w16(SA_V_NEXT_LEVEL, 32);
+    w16(SA_V_NEXT_ACT, 4);
+    run(5);
+    warp_arm(F, 32, 5, WARP_VIA_SCRIPT | WARP_VIA_DIRECT);
+    run(31);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    run(100);
+    game(5, 4, 32, 5); /* the act change: level start in the target */
+    run(60);
+    w16(SA_V_NEXT_LEVEL, 40); /* the area's own exit (its transporter): the game's request, held through the start */
+    w16(SA_V_NEXT_ACT, 0);
+    w16(SA_V_EXIT_REQ, 3);
+    run(90);
+    w16(SA_V_EXIT_REQ, 0); /* taken in the first free-play frame: no boundary sees free play there */
+    w16(SA_V_LSTATE, 9);
+    run(100);
+    w16(SA_V_LSTATE, 0x11);
+    run(1);
+    game(5, 0x15, 40, 0);
+    run(100);
+    game(5, 0xF, 40, 0);
+    run(60);
+    warp_status(&st);
+    check(st.state == WARP_IDLE, "A1: after the game took the player on from the target, the warp is over (not in flight)");
+    warp_cancel(F);
+    check(!has("cancel ignored (in flight)"), "A1: Cancel is not ignored there");
+    check(!warp_busy(), "A1: warp_busy() is 0 there (the cutscene skip's START works)");
+    w16(SA_V_NEXT_LEVEL, 29); /* the player leaves the garden by its own exit */
+    w16(SA_V_NEXT_ACT, 0);
+    w16(SA_V_EXIT_REQ, 3);
+    run(2);
+    check(!has("redirect (the game asked for 29,0)") && sa_rd16(SA_V_NEXT_LEVEL) == 29,
+          "A1: the player's own exit from the garden is not sent back to the old target");
+    /* A2 (READ: the handlers' no-fade path, flag u32 0x8C7492F0: free play to level state 0x11 in one step, the game's
+     * own destination): counted as "began", no guard in 0x11 */
+    reset(0);
+    story_game(0);
+    game(5, 0xF, 26, 0);
+    w16(SA_V_NEXT_LEVEL, 26);
+    run(5);
+    warp_arm(F, 1, 0, WARP_VIA_SCRIPT);
+    run(31);
+    w16(SA_V_EXIT_REQ, 0); /* the game's exit 1 written over our 3 and taken at once: its own next level */
+    w16(SA_V_NEXT_LEVEL, 33);
+    w16(SA_V_LSTATE, 0x11);
+    run(1);
+    game(5, 0x15, 33, 0);
+    run(100);
+    game(5, 0xF, 33, 0);
+    run(60);
+    warp_status(&st);
+    check(st.state != WARP_REQUESTED, "A2: after a change that went to the game's own level, the request is not in flight");
+    w16(SA_V_NEXT_LEVEL, 26);
+    w16(SA_V_NEXT_ACT, 3);
+    w16(SA_V_EXIT_REQ, 3);
+    run(2);
+    check(!has("redirect (the game asked for 26,3)"), "A2: the game's next exit is not sent to the old destination");
+
+    /* A3 (READ + this test): request_lost keeps W.routed. A routed warp (another section of a stage) whose second
+     * leg is lost in the field asks again "direct" from wherever the player then is. If the exit the game took put
+     * him in the target's own level, the machine makes the same-level act change with no level load: the case the
+     * route through a field exists for (Twinkle Park 2 from Twinkle Park 1 had no ground) */
+    reset(0);
+    story_game(0);
+    game(4, 0xF, 3, 0);
+    w16(SA_V_NEXT_LEVEL, 3);
+    run(5);
+    warp_arm(F, 3, 1, WARP_VIA_MENU);
+    run(31);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    run(2);
+    game(5, 0x15, 26, 0);
+    run(20);
+    game(5, 0xF, 26, 0);
+    run(1);
+    check(has("route-arrived level 26 act 0"), "A3: the field leg arrived");
+    run(31);
+    check(count("request level 3 act 1 how free") == 1 && sa_rd16(SA_V_NEXT_LEVEL) == 3, "A3: the second leg asked");
+    w16(SA_V_EXIT_REQ, 0); /* the game took another exit first (a level-clear or story exit: level state 5) ... */
+    w16(SA_V_LSTATE, 5);
+    run(1);
+    check(has("took another exit first"), "A3: the second leg lost");
+    game(4, 0x15, 3, 0); /* ... and its own level change put the player in the target's stage, section 1 */
+    w16(SA_V_NEXT_LEVEL, 3);
+    w16(SA_V_NEXT_ACT, 0);
+    run(20);
+    w16(SA_V_LSTATE, 4);
+    run(50);
+    w16(SA_V_LSTATE, 0xF);
+    run(31);
+    check(count("route via level 26 act 0") == 2 && sa_rd16(SA_V_NEXT_LEVEL) == 26,
+          "A3: asked again from the target's own level: through a field again, never the bare act change");
+}
+
 int main(void) {
     t_story();
     t_refusals();
@@ -1803,6 +2790,8 @@ int main(void) {
     t_redirect_guards();
     t_results_latch();
     t_forced_hung_left();
+    t_lost();
+    t_lost_more();
     t_unplayed();
     t_upgrades();
     t_upgrades_warped();
@@ -1816,6 +2805,7 @@ int main(void) {
     t_drive();
     t_drive_bounds();
     t_dry();
+    t_lost_dry();
     t_doors();
     t_entrance();
     t_door_table();

@@ -3,7 +3,11 @@
 
 usage: python -I tools/disc/checkdisc.py --gdi FILE              the .gdi, its tracks and the release
        python -I tools/disc/checkdisc.py --snapshot DIR          postpal-main-ram.bin and boot.bin in DIR
+       python -I tools/disc/checkdisc.py --snapshot DIR --prepared   and the whole image is the one prepared
+                                                                     from the disc (GAMEID_COLD_FNV)
        python -I tools/disc/checkdisc.py --gdi FILE --tracks     the .gdi's track files, one path a line
+       python -I tools/disc/checkdisc.py --kind DIR              prints prepared, installer, other or none: which
+                                                                 image DIR/postpal-main-ram.bin is (whole-file FNV)
 
 The expected release comes from source/core/hw/gameid_tab.h, the table the app itself checks against
 (source/core/hw/gameid.c): the disc's IP.BIN must name product MK-5100050 version V1.003, and the snapshot's
@@ -77,7 +81,7 @@ def check_gdi(path, t):
     return tracks
 
 
-def check_snapshot(d, t):
+def check_snapshot(d, t, prepared=False):
     d = d.replace("\\", "/")
     ram_p, boot_p = d + "/postpal-main-ram.bin", d + "/boot.bin"
     if not os.path.isfile(ram_p):
@@ -96,6 +100,10 @@ def check_snapshot(d, t):
     with open(boot_p, "rb") as f:
         if f.read(len(text)) != text:
             fail("%s does not start with the snapshot's program: the two files come from different installs" % boot_p)
+    if prepared:
+        h = fnv_words(ram)
+        if h != t["GAMEID_COLD_FNV"]:
+            fail("%s is not the image prepared from the disc (fnv %08X, want %08X)" % (ram_p, h, t["GAMEID_COLD_FNV"]))
     print("snapshot: %s is the PAL v1.003 snapshot, boot.bin matches" % d)
 
 
@@ -104,7 +112,19 @@ def main():
     ap.add_argument("--gdi")
     ap.add_argument("--snapshot")
     ap.add_argument("--tracks", action="store_true")
+    ap.add_argument("--prepared", action="store_true")
+    ap.add_argument("--kind")
     a = ap.parse_args()
+    if a.kind:  # which image a folder's postpal-main-ram.bin is, for tools/gates.sh's expected lines
+        t = table()
+        p = a.kind.replace("\\", "/") + "/postpal-main-ram.bin"
+        if not os.path.isfile(p) or os.path.getsize(p) != RAM_SIZE:
+            print("none")
+            return
+        with open(p, "rb") as f:
+            h = fnv_words(f.read())
+        print("prepared" if h == t["GAMEID_COLD_FNV"] else "installer" if h == t["GAMEID_SNAP_FNV"] else "other")
+        return
     if not a.gdi and not a.snapshot:
         ap.error("give --gdi, --snapshot or both")
     if a.tracks and not a.gdi:
@@ -120,7 +140,7 @@ def main():
     if a.gdi:
         check_gdi(a.gdi, t)
     if a.snapshot:
-        check_snapshot(a.snapshot, t)
+        check_snapshot(a.snapshot, t, a.prepared)
 
 
 if __name__ == "__main__":

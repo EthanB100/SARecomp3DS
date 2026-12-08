@@ -70,21 +70,32 @@ int warp_arm(u32 frame, int lv, int act, int via);
  * change skips them, and Big hangs), and the machine takes the game there by itself (WarpStatus.drive, warp.c
  * "the drive"): from an action stage, a boss or a sub-game it first warps to a Chao garden; in a field (or the
  * garden) at free play it presses START, Up and START (pause, Quit; the game saves and goes to the title); at the
- * title's first boundary it writes ch (u16 0x8C749308, poke "char_as") and game mode 0x10 (u32 0x8C7608B0, poke
- * "story_start"), as the title's Adventure does; ch's story starts from the card the game holds, and at its first
- * level start, before its opening scenes, the warp is requested ("how start"). The presses replace the player's
- * input from the pause on (WarpStatus.drive_input, pad) and are lines ("press START (pause)", ...). It can be
- * cancelled until the pause. A player who quits and starts Adventure by themselves gets the same story start (the
- * character is then written at game mode 0x10, line "char C applied at story start"). Leaving the story and the
- * title's demos do not cancel it.
+ * title's first boundary, when the SH-4 waits between two game frames (warp_set_cpu), it writes what the title's
+ * Adventure writes: ch (u16 0x8C749308, poke "char_as"), the story index (u8 SA_V_STORY_IDX, "story_index"), the
+ * last-story word (SA_V_LAST_STORY, "last_story"), level and act 0,0 as its SetLevelAndAct leaves them ("prev_level",
+ * "prev_act", "level", "act", where they differ) and game mode 0x10 (u32 0x8C7608B0, poke "story_start"); ch's
+ * story starts from the card the game holds; whatever the game shows before that story's first level start (its
+ * recap of the story so far) gets START every 60 boundaries, and at that first level start, before its opening
+ * scenes, the warp is requested ("how start"). The presses replace the player's input from the pause on
+ * (WarpStatus.drive_input, pad) and are lines ("press START (pause)", ...). It can be cancelled until the pause, and
+ * again at the title with the player's buttons.
+ * Once the game has taken the Quit (the commit) no time limit drops the warp: a limit only gives the buttons back
+ * (WarpStatus.drive_free). When the title runs without such a boundary, or the game sends the story start back to
+ * the title, the buttons are the player's (WARP_DRIVE_TITLE; the machine writes nothing there): the player's own
+ * story start as ch goes on to the target, one as another character (or the last story, which is not Sonic's story:
+ * the story index and the last-story word decide, not the character alone) cancels the warp, and so does the player's
+ * choice of Trial (game mode 9); a card that has not unlocked ch cannot start his story, so the player cancels it.
+ * A soft reset under way when the game reaches the title (SA_V_RESET_LATCH) gets no write: the title with the
+ * player's buttons. Leaving the story and the title's demos do not cancel it.
  * The latch WarpStatus.warped is set at the boundary after the arming (the play app closes its save file there,
  * before the quit and the story start, which the game saves), and the upgrades assist follows the character
  * played. */
 int warp_arm_as(u32 frame, int lv, int act, int ch, int via);
 /* WarpStatus.drive: WAIT for free play in a field (or warping to one), PAUSE pressing START, MENU choosing Quit,
- * QUIT on the way to the title, START the story start (until the request at its first level start). WARP_DRIVE_OPEN
- * only in WarpStatus.drive_failed: the story had started, the drive gave up in its opening (WarpStatus.drive says
- * WARP_DRIVE_START while the opening runs) */
+ * QUIT on the way to the title, START the story start (until the request at its first level start; the machine's
+ * own phase after the story start, WARP_DRIVE_OPEN, is reported as WARP_DRIVE_START), TITLE at the title with the
+ * player's buttons, waiting for the player's own story start (cancellable). WarpStatus.drive_failed holds PAUSE, MENU
+ * or QUIT only: the game was not paused or did not take the Quit, and the player is where he was. */
 enum {
     WARP_DRIVE_NONE,
     WARP_DRIVE_WAIT,
@@ -92,8 +103,15 @@ enum {
     WARP_DRIVE_MENU,
     WARP_DRIVE_QUIT,
     WARP_DRIVE_START,
-    WARP_DRIVE_OPEN
+    WARP_DRIVE_OPEN,
+    WARP_DRIVE_TITLE
 };
+/* The SH-4 at the coming boundary (the platform, just before warp_boundary): pc, pr and r15. The machine writes the
+ * game mode only while the SH-4 waits between two game frames (the main loop's frame wait or the render wait it
+ * calls, fps60.h): the game's mode handlers load their module blocking, across field boundaries, and then write
+ * mode + 1, so a write at a boundary inside one is lost (a black screen that never ends). Without this call before a
+ * boundary the machine never writes the game mode there. */
+void warp_set_cpu(u32 pc, u32 pr, u32 r15);
 /* Cancel an armed warp (one already requested in the game is in flight and
  * cannot be cancelled; logged as ignored). */
 void warp_cancel(u32 frame);
@@ -112,15 +130,22 @@ void warp_set_lives(int on);
  *                    (fallback: the first free play); never after a story
  *                    restart. The host's scripted sessions;
  *   WARP_UPG_WARPED  from the boundary after the session's first request
- *                    (WarpStatus.warped) on, at every level start without a
- *                    player object, the flags of the character played that
- *                    are not set yet; nothing before that request. The play
- *                    app (playwarp.c), whose save file is closed for the
- *                    session at that request.
+ *                    (WarpStatus.warped) on, while the save file is reported
+ *                    closed (warp_set_file_open), at every level start
+ *                    without a player object, the flags of the character
+ *                    played that are not set yet; nothing before that. The
+ *                    play app (playwarp.c), whose save file is closed for the
+ *                    session after that request.
  * Logged as "upgrades off", "upgrades on", "upgrades after the first warp";
  * any other value counts as WARP_UPG_ONCE. */
 enum { WARP_UPG_OFF, WARP_UPG_ONCE, WARP_UPG_WARPED };
 void warp_set_upgrades(int mode);
+/* The platform's save file: open = 1 while it can still be written (the play app before its first warp has closed it,
+ * vmu_sd_closed), 0 once it is not (warp_init's default: the host and every 3DS session whose card is not written;
+ * a 3DS session with a card it writes, a hardware test's included, reports it open at its first boundary).
+ * WARP_UPG_WARPED writes no flag while it is open. Logged as "warp: frame N save file open|closed" (a command line: the shadow check feeds
+ * it back); the play app calls it only when the state changes, before the boundary's warp_boundary. */
+void warp_set_file_open(int open);
 /* The extras setting: warp_targets also offers the extra entries (warp_targets.h). */
 void warp_set_extras(int on);
 /* The end of a run (a host script's `end`; logged; nothing is written afterwards). */
@@ -172,11 +197,17 @@ typedef struct WarpStatus {
     int as;              /* its character (warp_arm_as), -1: the game's own */
     int drive;           /* a warp as another character on its way to that story start: WARP_DRIVE_* */
     int drive_input;     /* 1: the next field's input is `pad` alone (no button or stick of the player's) */
+    int drive_free;      /* 1: on its way after the commit (drive QUIT or START), but a time limit has given the
+                            buttons back to the player (a screen the machine does not know waits for them); the warp
+                            goes on when the game gets there */
     u32 pad;             /* the buttons the drive presses in the next field (DC_BTN_*), as logged ("press ...") */
     int routing;         /* 1: on the way to the field a same-level warp goes through (or the drive's Chao garden) */
     int drive_failed;    /* the last warp (idle, outcome WARP_OUT_FAILED) was a warp as another character whose drive
-                            gave up: the WARP_DRIVE_* phase it was in (WARP_DRIVE_OPEN: the story's opening);
-                            the buttons are the player's again. 0 otherwise */
+                            gave up before the game took the Quit: the WARP_DRIVE_* phase it was in (PAUSE, MENU,
+                            QUIT); the player is where he was, as who he was, with his buttons. 0 otherwise */
+    int failed_taken;    /* the last warp (idle, outcome WARP_OUT_FAILED) was a warp as another character that failed
+                            after the game took its story start: that character (the player is now him, in his
+                            story); -1 otherwise */
     int wait;            /* WARP_ARMED: WARP_WAIT_* (WARP_WAIT_FREE: free play, counting the calm frames) */
     u32 waited;          /* WARP_ARMED: boundaries since the arming (or since a routed warp's field), 0 otherwise */
     int outcome;         /* the last request's end: WARP_OUT_* */

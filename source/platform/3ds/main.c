@@ -58,6 +58,8 @@
 #include "core/idle_skip.h"
 #include "core/game/replog.h"
 #include "core/hw/gameid.h"
+#include "core/hw/gameid_tab.h"
+#include "core/hw/coldboot.h"
 #include "core/game/fps60.h"
 #include "core/fast/lagstep.h"
 #include "core/natives/movie_native.h"
@@ -338,6 +340,41 @@ static void wait_exit(void) {
         gfxSwapBuffers();
         gspWaitForVBlank();
     }
+}
+
+/* The first start's progress (cold_make_file calls it after every emulated field): the share done, by the
+ * instruction count the preparation stops at. The HOME Menu keeps working; 0 ends the preparation when the app
+ * is being closed. */
+static int prepare_progress(u32 fields, void *ctx) {
+    (void)ctx;
+    if (!aptMainLoop()) return 0;
+    if (fields % 4 == 0 && con_live()) {
+        u64 pct = g_cpu.cycles * 100u / GAMEID_COLD_CYCLES;
+        consoleSelect(&g_console);
+        printf("\r  %u%% done", (unsigned)(pct > 99u ? 99u : pct));
+        gfxFlushBuffers();
+        gfxSwapBuffers();
+    }
+    return 1;
+}
+/* The first start's saving (core coldboot.h g_cold_saving): a line while the image is written and read back, and the
+ * HOME Menu serviced between its pieces (0 ends the saving when the app is being closed). */
+static int prepare_saving(int step) {
+    if (step == 0) {
+        if (con_live()) {
+            consoleSelect(&g_console);
+            printf("\r  Saving it on the SD card...");
+            gfxFlushBuffers();
+            gfxSwapBuffers();
+        }
+        return 1;
+    }
+    if (!aptMainLoop()) return 0;
+    if (con_live()) { /* shown again after a visit to the HOME Menu (one present a MiB) */
+        gfxFlushBuffers();
+        gfxSwapBuffers();
+    }
+    return 1;
 }
 
 #if MOVIE_NATIVE_ON && HWTEST
@@ -1034,6 +1071,9 @@ static void skip_start(int replaying) {
     g_skip_live = SKIP_LIVE && !replaying && g_con_mode == CON_HUD;
     sceneskip_init(skip_log, skip_fence, g_skip_live);
     sceneskip_set_rows(g_cfg.skip_cutscenes, g_cfg.skip_movies);
+#if SKIP_LIVE
+    sceneskip_set_guard(vmu_sd_skip_copy); /* the card file copied aside before the first skip on the own save */
+#endif
     hwlog_printf("sys: scene skip %s cutscenes %d movies %d\n", g_skip_live ? "live" : replaying ? "replay" : "off",
                  g_cfg.skip_cutscenes, g_cfg.skip_movies);
 }
@@ -1580,7 +1620,7 @@ int main(int argc, char **argv) {
     if (gdi_found <= 0) { /* -1: refused, find_gdi said why */
         if (!gdi_found) {
             shout(31, "No .gdi found in %s\n", DATA_DIR);
-            shout(0, "Copy the PAL v1.003 GDI + tracks and\npostpal-main-ram.bin there.\n");
+            shout(0, "Copy your Sonic Adventure disc there:\nthe .gdi file and its track files.\n");
             hwlog_printf("error: no .gdi in %s\n", DATA_DIR);
         }
         aptUnhook(&g_apt_cookie); /* every return after aptHook unhooks (apt_cb) */
@@ -1589,13 +1629,73 @@ int main(int argc, char **argv) {
         gfxExit();
         return 0;
     }
+    /* The first start: no start-up image (postpal-main-ram.bin) on the card. It is prepared from the disc by the
+     * game's own start-up code (core coldboot.h), checked against its expected hash, written to the card, and the
+     * start goes on from it as from a file that was there; when the card cannot take it, from memory (and the next
+     * start prepares it again). Only when the file certainly is not there: one that is there but cannot be read
+     * goes to dc_boot, which says so. With the file there nothing of this runs. */
+    int from_memory = 0;
+    if (cold_image_absent(DATA_DIR)) {
+        u64 t0 = svcGetSystemTick();
+        shout(33, "Preparing the game from your disc.\nOnce it is saved on the SD card, later\nstarts skip this.\n");
+        hwlog_printf("prepare: no %s/postpal-main-ram.bin: preparing the game from the disc%s\n", DATA_DIR,
+                     g_cfg.disc_check ? "" : " (disc_check=0: a modified disc cannot be prepared, docs/MODS.md)");
+        u32 fnv = 0;
+        g_dc_last[0] = 0;
+        g_cold_saving = prepare_saving;
+        int st = cold_make_file(DATA_DIR, gdi, prepare_progress, NULL, &fnv);
+        g_cold_saving = NULL;
+        if (st == COLD_ENDED) { /* closed from the HOME Menu: no message, the next start prepares again */
+            hwlog_printf("prepare: ended early: the app was closed\n");
+            aptUnhook(&g_apt_cookie);
+            hwlog_close();
+            gfxExit();
+            return 0;
+        }
+        printf("\n");
+        hwlog_printf("prepare: %s in %.0f ms, fnv %08X, expected %08X\n",
+                     st == COLD_WRITTEN ? "written" : st == COLD_IN_MEMORY ? "not written (kept in memory)" : "FAILED",
+                     (svcGetSystemTick() - t0) / TICKS_PER_MS, (unsigned)fnv, (unsigned)GAMEID_COLD_FNV);
+        if (st == COLD_FAILED || st == COLD_MISMATCH || st == COLD_NO_MEMORY) {
+            if (st == COLD_FAILED) {
+                shout(31, "The game could not be prepared from\nthis disc - %s\n", see_log());
+                /* the disc layer's or the boot file's own reason (a missing track, a bad .gdi line), as dc_boot's
+                 * failure shows it */
+                if (g_dc_last[0]) shout(0, "%s%s", g_dc_last, g_dc_last[strlen(g_dc_last) - 1] == '\n' ? "" : "\n");
+                shout(0, "It needs Sonic Adventure PAL v1.003,\ncopied whole (the .gdi and its tracks).\n");
+                hwlog_printf("error: the game could not be prepared from the disc\n");
+            } else if (st == COLD_NO_MEMORY) {
+                shout(31, "Not enough memory to prepare the game\n- %s\n", see_log());
+                hwlog_printf("error: not enough memory to prepare the game\n");
+            } else { /* the disc's boot files passed: not blamed; the prepare: lines say which MiB differs */
+                shout(31, "The game could not be prepared on\nthis console - %s\n", see_log());
+                shout(0, "The disc's boot files passed their\nchecks.\n");
+                hwlog_printf("error: the disc's boot files passed their checks, but the image prepared here is not the "
+                             "expected one\n");
+            }
+            if (!g_cfg.disc_check && st != COLD_NO_MEMORY) {
+                shout(0, "A modified disc cannot be prepared:\nstart once with the unmodified disc, or\ncopy the image file to the card.\n");
+                hwlog_printf("prepare: disc_check=0: a modified disc cannot be prepared; start once with the "
+                             "unmodified disc, or copy postpal-main-ram.bin to the card (docs/MODS.md)\n");
+            }
+            aptUnhook(&g_apt_cookie);
+            hwlog_close();
+            wait_exit();
+            gfxExit();
+            return 0;
+        }
+        if (st == COLD_IN_MEMORY) {
+            from_memory = 1;
+            shout(0, "Ready. It could not be saved on the SD\ncard, so the next start prepares it\nagain.\n");
+        } else shout(0, "Ready. The next start skips this.\n");
+    }
     say(0, "Disc: %s\nLoading the RAM snapshot and disc...\n", gdi);
     {
         u64 t0 = svcGetSystemTick();
         g_dc_last[0] = 0;
         gameid_set_check(g_cfg.disc_check); /* config disc_check=0|1|2 (docs/MODS.md) */
         gameid_set_hint("disc_check"); /* the refusals' hint names disc_check=0 */
-        int ok = dc_boot(DATA_DIR, gdi);
+        int ok = from_memory ? dc_boot_ram(gdi) : dc_boot(DATA_DIR, gdi);
         hwlog_printf("boot: dc_boot %s in %.0f ms\n", ok ? "ok" : "FAILED", (svcGetSystemTick() - t0) / TICKS_PER_MS);
         if (!ok) {
             shout(31, "Boot failed - %s\n", see_log());
@@ -1711,6 +1811,11 @@ int main(int argc, char **argv) {
          * only logs a field that runs longer than 500 ms (it never changes guest state). */
         g_fast_clock_ms = fast_wall_ms;
         g_fast_watchdog_ms = 500;
+        /* the proven waits (config proven_waits, core fast.h): a replay runs in its session's state (its "fast: proven
+         * waits on|off" line; a log from before the rule: off), as for the video mode. fast_init logs the state in force */
+        g_fast_proven = replaying ? (g_rl.have_proven ? g_rl.proven : 0) : g_cfg.proven_waits;
+        hwlog_printf("sys: proven waits %d config %d replay %s\n", g_fast_proven, g_cfg.proven_waits,
+                     !replaying ? "-" : g_rl.have_proven ? "recorded" : "none-recorded(0)");
         if (fast_init()) {
             fast_start();
             hwlog_printf("sys: fast runtime on (engine abi %d)\n", FAST_ENGINE_ABI);
@@ -1889,10 +1994,8 @@ int main(int argc, char **argv) {
         if (replaying) hwlog_printf("sys: warp menu closed for this replay (a warp or Lives would make it diverge)\n");
         else hwlog_printf("sys: warp menu on (hold SELECT or press ZL+ZR)\n");
         /* The first-start question, before the first field (warpmenu.h). Its time is before the frame timing starts;
-         * a HOME visit inside it is left out of the first field too. */
-        u64 apt0 = g_apt_excl;
+         * a HOME visit inside it is left out of the first field too (g_apt_excl is cleared where the timing starts). */
         q_exit = warpmenu_question((u32)dc_stats()->frames) == WM_APT_EXIT;
-        g_apt_excl = apt0;
     } else hwlog_printf("sys: warp menu off (no bottom-screen UI)\n");
 #else
     /* The hardware test's test key tails_follows=0 (the console's A/B of "Tails follows Sonic"): the warp machine runs
@@ -1980,6 +2083,11 @@ int main(int argc, char **argv) {
     hwlog_printf("sys: bench_frames %s\n", bf_on ? "sdmc:" LOG_DIR "/bench_frames.csv" : g_cfg.csv ? "FAILED" : "off (csv=0)");
 #endif
     g_hw_excl = 0;
+    /* The frame timing starts here: no HOME visit before the first field is the first field's, wherever it happened
+     * (the first start's preparation and its saving, the card prompt, the first-start question). Left in g_apt_excl it
+     * would be charged to the first field (its perf: line's excl, the end: line's excl and work). Log only: the first
+     * field resets the pad anyway (pad_reset starts at 1). */
+    g_apt_excl = 0;
 
     for (;;) {
 #if PLAYWARP
@@ -2327,6 +2435,9 @@ int main(int argc, char **argv) {
         if (g_apt_events != l_apt) { flags |= F_APT; l_apt = g_apt_events; }
         u32 renders = dc_stats()->renders;
         renders_since += renders;
+        /* the warp's loading notice (playwarp.c data_badge): run time since the game's last finished picture; a menu
+         * or HOME visit (in excl) does not count */
+        g_nopic_ticks = renders ? 0 : g_nopic_ticks + (wall > excl ? wall - excl : 0);
         if (renders) flags |= F_RENDER;
         flags |= (renders & 0xFFu) << 16;
         u64 work = wall > excl + slept ? wall - excl - slept : 0;
@@ -2900,6 +3011,9 @@ int main(int argc, char **argv) {
                      (unsigned long)(g_rl.poke_ok + g_rl.poke_bad), (unsigned long)g_rl.poke_bad,
                      (unsigned long)(g_rl.arr_ok + g_rl.arr_bad), (unsigned long)g_rl.arr_bad, (unsigned long)fps60_bad,
                      (unsigned long)vmu_clock_reads(), end_reason);
+        if (g_replog_image_differs && g_hash_bad) /* replog.c game_compare: the reason, in plain words */
+            hwlog_printf("replay: the checkpoints differ because the start-up image on the card is not the one this "
+                         "recording was made on\n");
         hwlog_printf("c3d: end mips %d: %lu mip-mapped decodes with %llu lower-level texels, %lu decodes in all\n", g_cfg.mips,
                      (unsigned long)g_tex_mip_decodes, (unsigned long long)g_tex_mip_texels, (unsigned long)g_tex_decodes);
         if (BENCH_FRAMES) bench_frames_line(g_hw_frame);

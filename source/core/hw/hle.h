@@ -93,6 +93,11 @@ void hle_tick(void);
 /* a GD DMA end is waiting for the next line start (the fast runtime's device clock, fast.h) */
 int hle_tick_pending(void);
 void boot_apply_postpal_state(Sh4 *c);
+/* The preparation from the disc (dc_boot_cold, coldboot.c); dc_boot never calls them. */
+u32 boot_cold_ram(char *boot_name, size_t nmax);
+void boot_apply_cold_state(Sh4 *c, u32 pc);
+void hle_cold_gd_time(u32 lines);
+void hle_cold_reset(void);
 
 void holly_clear_ext(u32 bits);
 u8 *flash_data(void);

@@ -67,12 +67,18 @@ generated code on every field.
 
 ### Reference lines on your machine
 
-The expected lines below hold for the reference RAM snapshot. Another snapshot gives other lines, and the interpreter is
-still the reference, so make your own:
+The expected lines below hold for the reference RAM snapshot, the one the PC installer wrote, on which the
+maintainer's references and recordings were made. The snapshot made from your disc (`tools/setup.sh`, or the app's
+first start) gives the same lines in every column but RAM: the image differs in 138 bytes the game never reads
+(scratch, timer and stack values of the installer's run); four of them last into play and change the RAM column. `gates.sh` knows which of the two is in the content folder (by its hash) and
+then expects that one's last lines in the gates that need no recording (`g5600`, `g5600-fps60`, `g5600-50`,
+`g5600-fast`, `g5600-fast-50`, `warp-script-50`, `lag-replay`, `scene-skip`), so an unchanged tree prints OK with either
+image and a FAIL still means a moved line. The replays of the maintainer's recordings need the installer's snapshot.
+With any other snapshot set the `*_LAST` lines yourself. In every case the interpreter is the reference:
 
 1. Before your change, run `tools/gates.sh g5600`. Without `si.txt` it compares the engines and the last line only, and
    counts as skipped.
-2. If the interpreter's last line equals the one below, or you accept your snapshot's, copy
+2. If the interpreter's last line is the expected one, or you accept your snapshot's, copy
    `build/gates/g5600/interp/state.txt` to `build/host/si.txt`.
 3. `g5600-fast` writes `build/host/si_fast.txt` itself the first time.
 
@@ -100,7 +106,9 @@ Default list: `g5600 replay replay-pf bot warp-script g5600-fps60 fps60-replay`.
 | `g5600-50` | `g5600` in the 50 Hz mode (`SA_VIDEO=50`, exact mode) | lines equal, `video: mode 50`; last `state 5599 EC6374AC B16B7FC8 BED1E604 pc 8C051794 ta A6D4E58A ex E811BB8B` |
 | `g5600-fast-50` | the same in fast mode; run it with the fast runner | lines equal, no watchdog line; last `state 5599 E6477DC9 71E1514D 896D3029 pc 8C051794 ta CAB2DCD1 ex 77934DB1` |
 | `warp-script-50` | `warp-script` in fast mode at 50 Hz, recorded and replayed | replay OK, 21 of 21 checkpoints, 18 pokes, 4 arrivals; last `state 27999 C9AEDA45 F6029502 413736FE pc 8C051794 ta 1FA2E13A ex FA9E4C5E` |
-| `scene-skip` | the START skip ([design/scene-skip.md](design/scene-skip.md)): skipped scenes recorded and replayed; a skip moved off its scene must fail; skips on a card counted as the player's | the recording `skip: N presses, 2 scenes, 1 movies skipped, 0 refused`; replays OK; the moved one `replay: FAILED`; the cards equal to the watched sessions' but play time, checksums and time stamp |
+| `warp-as` | warps as Big, back as Sonic and as Knuckles from a blank card in fast mode, recorded and replayed with the shadow check on both engines; then no card on the exact engine; then a death in the game frame after a request (Chaos 0, fast mode: the death at field 8440 takes the request of 8438), recorded and replayed on both engines | 3 arrivals, 3 `story_index` pokes, no failure; replays OK, shadow OK, state lines equal; no card: `waiting (the title loads: the game is inside a frame)`, `at the title`, no `story_start` poke; the death: `frame 8440 req 2 the game took another exit first (the level state left free play: level state 6`, then `req 2 arrived level 1 act 0`, no failure or cancel, its replays OK and equal |
+| `proven-waits` | the fast runtime's proven waits ([design/fast-runtime.md](design/fast-runtime.md), "Waits the table does not list"): the second Chao garden entry of a session (blank card, Sonic's story, a warp as Tails through the Station Square garden and back as Sonic), 6,500 fields in fast mode with the rule off (`SA_FAST_PROVEN=0`) and on, and the negative control `SA_FAST_PROVEN=unsafe` (1,200 fields); compared by `tools/reports/proven_ab.py` with `SA_STATELOG_REGS` | `OK   proven-waits: 50 parks from field 3651; ram differs on 50 fields (3652-3701), regs on 51 (3651-3701), cpu on 2849 (the instruction count), all inside the wait; sound RAM, ta, warp and poke lines equal on 6500 fields; unsafe differs from field 446`. Sound RAM, the TA stream and the warp and poke lines must be equal on every field; main RAM, the registers without the instruction count, pc and ex outside the parked wait; the control must differ |
+| `scene-skip` | the START skip ([design/scene-skip.md](design/scene-skip.md)): skipped scenes recorded and replayed; a skip moved off its scene must fail; skips on a card counted as the player's: the proven scenes and the open movies taken, a press in a scene's start-up kept until its level runs, movie 7 not | the recording `skip: N presses, 2 scenes, 1 movies skipped, 0 refused`; replays OK; the moved one `replay: FAILED`; Amy on the player's card `skip: 2 presses, 1 scenes, 1 movies skipped, 0 refused` (EV0061 has no row) and her card equal to the watched session's but play time, checksums and time stamp; Knuckles with a press in the first field of each scene and movie `3 presses, 1 scenes, 2 movies` (EV0080 cut at least 60 fields after its press, once its level runs) and its replay OK with `1 scene records (1 written, 0 refused), 2 movie stops`; movie 7 `0 presses` on the player's card, its state lines equal to the same session's without the press, `1 movies` on a closed one |
 | `sound-driver` | the warp bot through Sand Hill in eight histories, fast mode, real-time sound clock ([design/sound.md](design/sound.md)); run it on the fast runner | `OK   sound-driver: Sand Hill on the real-time clock, 8 histories: no hung driver, key-ons to the end, 0 muted ...` |
 | `walk-fuzz` | forged lists through the collision list-walk natives against the interpreter (`SA_WALK_FUZZ=200000`) | exit 0; `walk fuzz: 0 mismatches (0 needless declines, 0 RAM changes), 0 cells under 1000 in a mode` |
 | `movie-pace` | the boot movies, exact and fast, through `tools/reports/movie_pace.py` | its lines fail on every tree (the targets predate the movie decoder); a change must leave its output identical to the tree before |
@@ -147,13 +155,17 @@ failed.
 | `hudfit` | every moved HUD element inside the 320x240 bottom screen |
 | `froggy` | Froggy's model decoder and loader; with `SA_GDI` set also against your disc, else `SKIP` for that part |
 | `arm7_decode` | the sound CPU's 24-bit address decode |
+| `vmu_copy` | the card file's copy before the first skip on the player's own save: once a session, the file as last seen or written, two generations (not turned over when the copy already holds the file), a failed copy refuses the skip, a power cut after every file operation |
+| `vmu_close` | the save file's close at the first warp: a save under way is written only if it ends with its FAT block, one already ended gets one attempt; never a mixture, nothing after; a sweep against the old freeze |
+| `proven_wait` | the fast runtime's proof of a wait on small loops: waits proven, other loops refused by reason (a counter, a running timer, a device store, a store into code), every probe rolled back to the byte |
 
 ## Other checks
 
 - 3DS builds: both apps link under `source/platform/3ds/image_limit.ld`, and every CIA passes
   `tools/packaging/ciainfo.py` and `ciacheck.py` ([BUILDING.md](BUILDING.md)).
 - On a console: a hardware-test replay must end `hashes N/N bad 0` on its `end:` line; the yardstick ends `hashes 30/31
-  bad 1` for the reason above ([CONSOLE_TESTING.md](CONSOLE_TESTING.md)). `python -I tools/reports/hwlog.py <run>
+  bad 1` for the reason above ([CONSOLE_TESTING.md](CONSOLE_TESTING.md)). Both hold only on the start-up image the
+  recording was made on: the installer's snapshot for the yardstick, not the image the app prepares from the disc. `python -I tools/reports/hwlog.py <run>
   <run> ...` compares console, Azahar and PC runs field by field.
 - The draw order: `tools/research/ta_sort_check.c` and `tsort_acc.c` check the sort against `qsort` and each mode
   against the per-pixel reference. They need saved frames, which are game data.
@@ -167,7 +179,7 @@ failed.
 |---|---|
 | Emulation: core, recompiler, natives, AICA, timing | the default gates; `native-exits` and `native-selftest` for natives or the dispatcher; `walk-fuzz` for the list walks; `sound-driver` for the sound side, the ARM7 or the sound clock; both 3DS apps build |
 | A new generated set | the default gates, the rounding check, the 3DS link |
-| The fast runtime, the fast set, links, the render job, the draw glue | the default gates (exact mode must not move), `g5600-fast`, `fast-replay`, `fast-probe`, `lag-replay`, `sound-driver`, the yardstick; the 50 Hz gates for the runtime, natives or video timing; both 3DS apps build |
+| The fast runtime, the fast set, links, the render job, the draw glue | the default gates (exact mode must not move), `g5600-fast`, `fast-replay`, `fast-probe`, `lag-replay`, `sound-driver`, `proven-waits`, the yardstick; the 50 Hz gates for the runtime, natives or video timing; both 3DS apps build |
 | Display only: bottom screen, HUD, renderer output, audio output | `g5600`, a 3DS build and a screenshot. A draw-order change also runs `ta_sort_check` and `tsort_acc` |
 | Comments only | equal preprocessed source before and after |
 
@@ -191,6 +203,11 @@ line). The exact-mode gates use exact-engine recordings kept in `build/trace/`:
 
 An intended emulation change can make old recordings stop matching. Say so and record again.
 
+A recording names the state of the fast runtime's proven waits (`fast: proven waits on` or `off`;
+[design/fast-runtime.md](design/fast-runtime.md)), and a replay runs in that state, on the PC and in the hardware test:
+the rule changes the instruction count inside a wait, which every checkpoint hashes. A recording made before the rule
+has no such line and replays with the rule off. `SA_FAST_PROVEN=0` or `1` on the PC overrides it.
+
 ## Finding a desync
 
 1. Run both engines with `SA_STATELOG=1` and the same inputs, clock start and card, and find the first differing line.
@@ -212,8 +229,10 @@ comparison; `gates.sh` does.
 
 | Family | Main switches |
 |---|---|
-| Engines | `SA_NO_RECOMP`, `SA_NO_NATIVE`, `SA_NO_IDLE_SKIP`, `SA_NO_FUNCS`, `SA_FAST`, `SA_AICA_THREAD`, `SA_GD_THREAD` |
-| Runs and replays | `SA_STATELOG`, `SA_FRAMELOG`, `SA_REPLAY`, `SA_RTC_BASE`, `SA_PRESS_START40`, `SA_HOLD`, `SA_VMU`, `SA_VIDEO` |
+| Engines | `SA_NO_RECOMP`, `SA_NO_NATIVE`, `SA_NO_IDLE_SKIP`, `SA_NO_FUNCS`, `SA_FAST`, `SA_FAST_PROVEN`, `SA_AICA_THREAD`, `SA_GD_THREAD` |
+| Runs and replays | `SA_STATELOG` (`SA_STATELOG_REGS=1`: a `regs` line per field, the CPU registers without the instruction count), `SA_FRAMELOG`, `SA_REPLAY`, `SA_RTC_BASE`, `SA_PRESS_START40`, `SA_HOLD`, `SA_VMU`, `SA_VIDEO` |
+| The snapshot from the disc | `SA_PREPARE` (the app's first start when the content folder has no image), `SA_COLDBOOT=<folder>` (the PC tool: the image and its files into a folder; an image that is not the expected one
+is kept as `coldboot-ram-different.bin` and the tool exits 3), `SA_COLD_FPCHECK`, `SA_COLD_FPSIM` ([design/boot-and-hle.md](design/boot-and-hle.md)) |
 | Traces and profiles | `SA_TRACE_BLOCKS`, `SA_INTERP_DUMP`, `SA_IPROF_DIR`, `SA_BLKPROF`, `SA_SCENELOG` |
 | Rendering | `SA_NO_RENDER`, `SA_DUMP_EVERY`, `SA_PVR_PICK`, `SA_PVR_DEBUG`, `SA_PVR_PIXSORT`, `SA_TSORT`, `SA_TLOCAL`, `SA_TEXSTATS` |
 | Bottom screen model | `SA_HUD_SPLIT`, `SA_BOTTOM_BG`, `SA_BOTTOM_*` |

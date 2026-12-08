@@ -19,6 +19,9 @@ been tried on a console.
   applied; the disc's other files are still used, so a mod that changes both can misbehave.
 - Files the game loaded before the snapshot are not reloaded.
 - Other releases (NTSC-U, NTSC-J, International) are different programs and are refused.
+- The first start (the snapshot prepared from the disc) needs the unmodified disc: a modded one gives another image,
+  which the app refuses whatever `disc_check` says. Start once with the unmodified disc, then swap in the mod (the
+  snapshot stays on the card), or copy a `postpal-main-ram.bin` made from the unmodified disc to `sdmc:/3ds/sarecomp/`.
 
 ## Accepted disc images
 

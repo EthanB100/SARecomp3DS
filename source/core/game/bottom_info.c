@@ -144,6 +144,8 @@ int bottom_scene(s32 *level, s32 *act) {
     return 1;
 }
 
+s32 bottom_character(void) { return (s16)rd16(SA_V_CHAR); }
+
 /* ---- place name caption ------------------------------------------------------------- */
 
 const char *bottom_place_name(s32 lv, s32 act) {

@@ -82,3 +82,22 @@ enum {
 };
 _Static_assert(IS_REJ_N <= 16, "IdleSkipStats.rej has 16 slots");
 const char *idle_skip_reason(int r);
+
+/* The fast runtime's proof that the CPU is in a wait (fast.c, "proven waits"; docs/design/fast-runtime.md
+ * "Waits the table does not list"). From the current state, at P = c->pc, the observing interpreter above runs the
+ * CPU until it comes back to P in exactly the state it left, every byte it stored back at its old value: the same
+ * certificate as the exact skip's (nothing read outside main RAM but stopped timers, no interrupt, no HLE call, no
+ * trap, no store-queue use, no code change), and no stop point of the fast runtime on the way (fast_probe_head:
+ * those keep their own rules). An arrival at P in another state does not end it (an inner loop): it goes on up to
+ * IS_MAX_PASS instructions. Then everything is put back as it was: a probe changes nothing, run or not, proven or
+ * not (no instruction counted, no store kept, no device touched). With no time passing in fast mode, a proven
+ * pass would repeat unchanged until time passes or an interrupt is taken. Returns 1 = proven, else -(reason + 1):
+ * IS_REJ_* or IS_PROBE_HEAD. Fast mode only, outside sh4_run. */
+enum { IS_PROBE_HEAD = IS_REJ_N };
+int idle_probe_pass(Sh4 *c);
+/* the probe's handler table (made once; 0 = no memory for it: no probes) */
+int idle_probe_ready(void);
+#ifndef __3DS__
+/* host negative control (SA_FAST_PROVEN=unsafe): the probe proves any return to P, whatever the state */
+extern int g_is_probe_unsafe;
+#endif

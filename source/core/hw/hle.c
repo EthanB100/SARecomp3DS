@@ -1007,7 +1007,7 @@ int gd_read_file(const char *path, u8 **data, u32 *size) {
     if (sz > GD_FILE_MAX) { dc_log("gd: %s is %u bytes: too large\n", path, (unsigned)sz); return 0; }
     u32 sectors = (sz + 2047) / 2048;
     u8 *buf = (u8 *)malloc((size_t)sectors * 2048);
-    if (!buf) { dc_log("gd: out of memory reading %s (%u bytes)\n", path, sectors * 2048); return 0; }
+    if (!buf) { dc_log("gd: out of memory reading %s (%u bytes)\n", path, sectors * 2048); g_cold_oom = 1; return 0; }
     if (!gd_read_sectors(lba + 150, sectors, buf)) { free(buf); return 0; }
     *data = buf;
     *size = sz;
@@ -1061,8 +1061,15 @@ static void write_toc(u32 area, u32 buf) {
     }
 }
 
+/* The preparation from the disc (hle_cold_gd_time, coldboot.c): a command completes that many scanlines after it was sent. 0: at once,
+ * as always for the snapshot start. */
+static u32 g_cold_gd_lines, g_cold_line, g_cold_gd_sent;
+static int g_cold_hle; /* set by boot_cold_ram: the cold boot's answers below */
+void hle_cold_gd_time(u32 lines) { g_cold_gd_lines = lines; }
+
 static u32 gd_send_command(u32 cmd, u32 params) {
     memset(&g_req, 0, sizeof(g_req));
+    g_cold_gd_sent = g_cold_line;
     g_req.id = g_next_req_id++;
     g_req.active = 1;
     g_req.cmd = cmd;
@@ -1113,6 +1120,9 @@ static u32 gd_send_command(u32 cmd, u32 params) {
         break;
     }
     case GDCC_GET_VERSION: {
+        if (g_cold_hle) { g_req.active = 0; break; } /* the cold boot: the command fails (CHECK_COMMAND answers 0), as
+                                                       * in the installer's snapshot: no string at 0x8C88E878, and the
+                                                       * version word the library parses from it stays 0 (0x8C69464C) */
         const char *v = "GDC Version 1.10 1999-03-31";
         for (int i = 0; v[i]; i++) mem_write8(p0 + (u32)i, (u8)v[i]);
         mem_write8(p0 + (u32)strlen(v), 0x02);
@@ -1122,6 +1132,17 @@ static u32 gd_send_command(u32 cmd, u32 params) {
     case GDCC_INIT: case GDCC_SEEK: case GDCC_STOP: case GDCC_NOP: case GDCC_REQ_STAT:
     case GDCC_DMA_ABORT: case GDCC_SET_MODE: case GDCC_REQ_MODE:
         GD_LOG("gd: cmd %u (%08X %08X)\n", cmd, p0, p1);
+        /* the cold boot: IP.BIN's bootstrap reads the drive's mode and sets it back with its own speed word; it
+         * checks the second word (at most 0xFFFF). REQ_MODE fills the four words the installer's snapshot holds
+         * in that buffer (0, the word IP.BIN replaces, 0x19, 8); SET_MODE reports its 10 bytes. */
+        if (g_cold_hle && cmd == GDCC_REQ_MODE && p0) {
+            mem_write32(p0, 0);
+            mem_write32(p0 + 4, 0x00B4u);
+            mem_write32(p0 + 8, 0x19u);
+            mem_write32(p0 + 12, 8u);
+            g_req.transferred = 32;
+        }
+        if (g_cold_hle && cmd == GDCC_SET_MODE) g_req.transferred = 10;
         break;
     default:
         GD_LOG("gd: unhandled command %u\n", cmd);
@@ -1145,6 +1166,8 @@ static void hle_gdrom(Sh4 *c) {
     case 1: { /* CHECK_COMMAND */
         u32 id = c->r[4], st = c->r[5];
         if (!g_req.active || id != g_req.id) { c->r[0] = 0; break; }
+        /* the cold boot's disc time (hle_cold_gd_time): busy until that many lines after the command */
+        if (g_cold_gd_lines && g_cold_line - g_cold_gd_sent < g_cold_gd_lines) { c->r[0] = 1; break; }
         if (st) {
             mem_write32(st + 0, 0);
             mem_write32(st + 4, 0);
@@ -1273,6 +1296,7 @@ static void hle_flashrom(Sh4 *c) {
 static void hle_sysinfo(Sh4 *c) {
     switch (c->r[7]) {
     case 0: /* INIT: place the console ID at 0x8C000068 */
+        if (g_cold_hle) { c->r[0] = 0; break; } /* the cold boot: 0x8C000068 stays 0xFF, as in the installer's snapshot */
         for (int i = 0; i < 8; i++) mem_write8(0x8C000068u + (u32)i, (u8)(0x10 + i));
         c->r[0] = 0;
         break;
@@ -1304,6 +1328,16 @@ int hle_dispatch(Sh4 *c, u32 pc) {
         c->r[0] = 0; c->pc = c->pr; return 1;
     case STUB_SYSTEM:
         SYS_LOG("system syscall r4=%08X r7=%08X (exit to BIOS?)\n", c->r[4], c->r[7]);
+        /* The cold boot (SA_COLD_IPJUMP=0 turns it off): IP.BIN's first stage ends with this call (r4 0, r7 0);
+         * the boot goes on in its second stage, uncached, with the stack at the top of RAM: the target of the
+         * stage's own jump at 0x8C00B808 (the word at 0x8C00B81C), in P2. The installer's snapshot shows that
+         * path: the return addresses its second stage left at 0x8CFFFFD8 and 0x8CFFFFF8 are P2 ones. */
+        if (g_cold_hle == 2 && c->r[4] == 0 && c->r[7] == 0) {
+            g_cold_hle = 1;
+            c->r[15] = 0x8D000000u;
+            c->pc = (mem_read32(0x8C00B81Cu) & 0x1FFFFFFFu) | 0xA0000000u;
+            return 1;
+        }
         c->r[0] = 0; c->pc = c->pr; return 1;
     default: return 0;
     }
@@ -1316,9 +1350,32 @@ void hle_init(void) {
     memset(&g_req, 0, sizeof(g_req));
 }
 
+/* After the preparation from the disc (coldboot.c): the disc closed and every value the start path does not set
+ * itself back to a fresh start's, so that dc_boot then runs as in a new process. */
+void hle_cold_reset(void) {
+    for (int i = 0; i < g_ntracks; i++)
+        if (g_tracks[i].f) { fclose(g_tracks[i].f); g_tracks[i].f = NULL; }
+    g_ntracks = 0;
+    g_cold_gd_lines = g_cold_line = g_cold_gd_sent = 0;
+    g_cold_hle = 0;
+    g_next_req_id = 1;
+    memset(&g_req, 0, sizeof(g_req));
+    g_dma_pending = 0;
+    g_sectors_read = 0;
+    memset(&g_gd, 0, sizeof(g_gd));
+    g_gd_ct = NULL;
+    g_gd_crel = g_gd_cn = 0;
+    g_gd_next_fad = 0;
+    g_gd_last_t = NULL;
+    g_gd_last_end = -1;
+    g_gd_logs = 0;
+    g_sys_logs = 0;
+}
+
 int hle_tick_pending(void) { return g_dma_pending; }
 
 void hle_tick(void) {
+    g_cold_line++;
     if (g_dma_pending) {
         g_dma_pending = 0;
         holly_raise(HOLLY_GDROM_DMA_END);
@@ -1370,5 +1427,99 @@ void boot_apply_postpal_state(Sh4 *c) {
     /* SR was written directly (IMASK 0, BL 0): let the next sh4_run check
      * interrupts (the irq_dirty invariant, sh4.h). It already starts at 1,
      * but a later reset or state restore through here would not. */
+    c->irq_dirty = 1;
+}
+
+/* ---- the preparation from the disc (coldboot.c: the PC tool and the first start) ---
+ * Makes main RAM as the BIOS leaves it when it hands over to the disc's
+ * program, from the disc alone, so that the game's own start-up code can run
+ * to the 50/60 Hz screen and past it (core coldboot.c). Never called
+ * by dc_boot: the snapshot start does not reach anything here.
+ *   0x8C000000-0x8C00FFFF  0xFF, then the syscall vectors at 0x8C0000B0
+ *                          (sysinfo), B4 (ROM font), B8 (flash), BC (GD-ROM),
+ *                          C0 (GD-ROM 2) and E0 (system) pointing at the stubs
+ *                          hle_dispatch serves (`rts; nop` at 0x8C001100 +
+ *                          0x20*n, and one at 0x8C0010F0), and the flash's
+ *                          region string at 0x8C000070
+ *   0x8C008000             IP.BIN: the first 16 sectors of the data track
+ *   0x8C010000             the boot file IP.BIN names (offset 0x60), from
+ *                          the disc's root directory
+ * The rest of RAM stays as mem_init left it (zero). Returns the boot file's
+ * size, 0 on failure (logged). */
+u32 boot_cold_ram(char *boot_name, size_t nmax) {
+    g_cold_hle = getenv("SA_COLD_IPJUMP") && getenv("SA_COLD_IPJUMP")[0] == '0' ? 1 : 2; /* 2: the jump at the system call */
+    static const u16 stub[2] = {0x000B, 0x0009}; /* rts; nop */
+    static const u32 vec[][2] = {
+        {0x8C0000B0u, STUB_SYSINFO}, {0x8C0000B4u, STUB_ROMFONT}, {0x8C0000B8u, STUB_FLASHROM},
+        {0x8C0000BCu, STUB_GDROM},   {0x8C0000C0u, STUB_GDROM2},  {0x8C0000E0u, STUB_SYSTEM},
+    };
+    u8 *ip = (u8 *)malloc(16 * 2048);
+    if (!ip) {
+        dc_log("coldboot: out of memory for IP.BIN\n");
+        g_cold_oom = 1;
+        return 0;
+    }
+    if (!gd_read_sectors(GD_HD_LBA + 150, 16, ip) || memcmp(ip, "SEGA SEGAKATANA ", 16) != 0) {
+        dc_log("coldboot: no IP.BIN at the start of the data track\n");
+        free(ip);
+        return 0;
+    }
+    char name[20];
+    size_t n = 0;
+    for (; n < 16 && ip[0x60 + n] > ' ' && ip[0x60 + n] < 0x7F; n++) name[n + 1] = (char)ip[0x60 + n];
+    name[0] = '/';
+    name[n + 1] = 0;
+    if (!n) { dc_log("coldboot: IP.BIN names no boot file\n"); free(ip); return 0; }
+    snprintf(boot_name, nmax, "%s", name + 1);
+    u8 *prog = NULL;
+    u32 size = 0, lba = 0;
+    /* the size from the directory first: a damaged entry of tens of MB is a disc fault, not a failed allocation */
+    if (!gd_lookup(name, &lba, &size) || !size || size > RAM_SIZE - 0x10000u) {
+        dc_log("coldboot: %s on the disc is %u bytes: not a boot file\n", name, (unsigned)size);
+        free(ip);
+        return 0;
+    }
+    if (!gd_read_file(name, &prog, &size) || !size || size > RAM_SIZE - 0x10000u) {
+        dc_log("coldboot: cannot read %s from the disc\n", name);
+        free(prog);
+        free(ip);
+        return 0;
+    }
+    memset(g_ram, 0xFF, 0x10000);
+    memcpy(g_ram + 0x8000, ip, 16 * 2048);
+    memcpy(g_ram + 0x10000, prog, size);
+    free(prog);
+    free(ip);
+    for (size_t i = 0; i < sizeof vec / sizeof vec[0]; i++) {
+        memcpy(g_ram + (vec[i][0] & 0xFFFF), &vec[i][1], 4);
+        memcpy(g_ram + (vec[i][1] & 0xFFFF), stub, 4);
+    }
+    memcpy(g_ram + 0x10F0, stub, 4);
+    /* the flash's factory region string (hw_reset_defaults in dc_hw.c puts it at 0x1A000) */
+    memset(g_ram + 0x70, 0, 0x10);
+    memcpy(g_ram + 0x70, flash_data() + 0x1A000, 5);
+    g_ram[0x7D] = 1;
+    return size;
+}
+
+/* The CPU handed to the code at pc, privileged with interrupts masked
+ * (IMASK 15) and FPSCR's reset value, everything else zero:
+ *   - at IP.BIN's bootstrap (0x8C008300 or its P2 mirror) as the boot ROM
+ *     leaves it: register bank 0, VBR at the start of RAM, the stack at the
+ *     top of RAM;
+ *   - at the program (any other pc) as IP.BIN's bootstrap leaves it: register
+ *     bank 1, VBR at 0x8C00F400 and the stack just below it. The program
+ *     installs its handlers at the VBR it finds (it never sets its own). */
+void boot_apply_cold_state(Sh4 *c, u32 pc) {
+    int ip = (pc & 0x1FFFFFFFu) >= 0x0C008000u && (pc & 0x1FFFFFFFu) < 0x0C010000u; /* inside IP.BIN */
+    memset(c, 0, offsetof(Sh4, irq_dirty));
+    c->sr = ip ? 0x400000F0u : 0x600000F0u;
+    c->fpscr = 0x00040001u;
+    c->r[15] = ip ? 0x8D000000u : 0x8C00F400u;
+    c->pc = pc;
+    c->pr = pc;
+    c->vbr = ip ? 0x8C000000u : 0x8C00F400u;
+    c->gbr = 0x8C000000u;
+    c->dbr = 0x8C000010u;
     c->irq_dirty = 1;
 }

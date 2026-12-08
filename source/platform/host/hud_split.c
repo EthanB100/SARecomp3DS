@@ -35,9 +35,10 @@
  *   SA_BOTTOM_NAMES=0       no place name caption (default 1, the 3DS's bottom_names; drawn after the HUD)
  *   SA_BOTTOM_RINGS=0       no field ring counter (default 1, the 3DS's bottom_rings; with the race bar's
  *                           life icon these extra sprites go before the fades, as pvr_c3d.c's hud_extra)
- *   SA_BOTTOM_FROGGY=0      no Froggy on Sand Hill's bottom screen (default 1, the 3DS's test key froggy: the game's
- *                           model from the disc, core/game/froggy.c, turning by the emulated clock, on its plain
- *                           tone instead of the level's picture, drawn by froggy_soft.h as the 3DS's pass draws it)
+ *   SA_BOTTOM_FROGGY=0      no Froggy on the bottom screen (default 1, the 3DS's test key froggy: the game's
+ *                           model from the disc, core/game/froggy.c, turning by the emulated clock, on Sand Hill on
+ *                           his plain tone instead of the level's picture, on Big's stages as Big smaller and in
+ *                           steps over the picture; drawn by froggy_soft.h as the 3DS's pass draws it)
  *   SA_BOTTOM_GAME_BG=0     no game's menu picture on the bottom screen (default 1, the 3DS's bottom_bg: in the
  *                           game's menus its picture's tiles, PVR_HUD_UNDER, and the title's eight quads,
  *                           PVR_HUD_MESH, as pvr_c3d.c collects them; a default.bg in SA_BOTTOM_BG wins)
@@ -598,7 +599,7 @@ static void bottom_init(void) {
     if (!getenv("SA_BOTTOM_FROGGY") || atoi(getenv("SA_BOTTOM_FROGGY")) != 0) {
         char why[200];
         g_frog = froggy_load(why, sizeof why);
-        printf("bottom: Froggy on Sand Hill: %s%s\n", g_frog ? "on" : "off: ", g_frog ? "" : why); /* g_txt may not be open yet */
+        printf("bottom: Froggy on Sand Hill and Big's stages: %s%s\n", g_frog ? "on" : "off: ", g_frog ? "" : why); /* g_txt may not be open yet */
     }
     if (g_txt) fprintf(g_txt, "BOTTOM race bar %s names %d rings %d\n", g_bar_race ? "the game's (MILESRACE.PRS)" : "drawn",
                        g_names, g_pvr_hud_field_rings);
@@ -695,7 +696,9 @@ static int bg_resolve(void) {
 static int build_underlay(u32 frame) {
     static u32 s[BG_PIC_W * BG_PIC_H];
     s32 lv, act;
-    int frog = g_frog && bottom_scene(&lv, &act) && lv == FROG_LEVEL; /* the 3DS: Froggy instead of the picture */
+    /* the 3DS: Froggy instead of the picture on Sand Hill, over it on Big's stages as Big */
+    int sc = g_frog && bottom_scene(&lv, &act) ? froggy_scene(lv, act, bottom_character()) : FROG_NONE;
+    int frog = sc == FROG_SAND_HILL;
     int id = frog ? BG_ID_NONE : bg_resolve();
     const u32 *pic = id != BG_ID_NONE ? bg_get(id) : NULL;
     for (u32 i = 0; i < BG_PIC_W * BG_PIC_H; i++) {
@@ -710,6 +713,14 @@ static int build_underlay(u32 frame) {
         static f32 depth[BG_PIC_W * BG_PIC_H];
         memset(depth, 0, sizeof depth);
         u32 n = froggy_transform(g_frog, froggy_angle((u64)frame * 1001u / 60u), v);
+        frogsoft_draw(g_frog, v, n, s, depth);
+    } else if (sc == FROG_BIG_STAGE) { /* over the picture, in his steps, at his place there */
+        static FrogVert v[FROG_MAX_CORNERS];
+        static f32 depth[BG_PIC_W * BG_PIC_H];
+        f32 cx, cy, sz;
+        memset(depth, 0, sizeof depth);
+        froggy_place(sc, &cx, &cy, &sz);
+        u32 n = froggy_transform_at(g_frog, froggy_step_angle((u64)frame * 1001u / 60u, FROG_BIG_STEPS), cx, cy, sz, v);
         frogsoft_draw(g_frog, v, n, s, depth);
     }
     u32 nq = 0;

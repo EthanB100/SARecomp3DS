@@ -117,6 +117,12 @@ int gameid_snapshot(void) {
         dc_log("boot: postpal-main-ram.bin is not the Sonic Adventure PAL v1.003 snapshot (program id %08X, want %08X)%s\n",
                (unsigned)g_id.text, (unsigned)GAMEID_TEXT_FNV, anyway(mode));
         if (mode) return 0;
+    } else if (g_id.file != GAMEID_COLD_FNV && g_id.file != GAMEID_SNAP_FNV) {
+        /* not refused: a mod or another install's snapshot may be meant */
+        dc_log("boot: postpal-main-ram.bin (fnv %08X) is neither the image prepared from the disc nor the PC installer's "
+               "snapshot (fine for a mod or another install's snapshot); if the game misbehaves, delete it and the next "
+               "start prepares it again\n",
+               (unsigned)g_id.file);
     }
     return 1;
 }

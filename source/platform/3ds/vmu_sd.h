@@ -37,7 +37,9 @@ void vmu_sd_flush(u32 frame, int suspend, int exiting);
  * the card file is closed for the session, so that warped play (out of the
  * story's order, with the character's upgrades) never reaches the player's
  * save. A finished save that is still pending (the player's, from before the
- * warp) is written first; then the game's saves stay in the emulated card in
+ * warp) is written first, and one the game is still writing at that moment is
+ * written once it ends (at most 600 frames later, else it is logged as not
+ * written); then the game's saves stay in the emulated card in
  * memory, where the game can load them, and are gone when the app closes.
  * Only in VMU_SD_PLAY; once per session. */
 void vmu_sd_freeze(u32 frame);
@@ -47,6 +49,11 @@ void vmu_sd_freeze(u32 frame);
 int vmu_sd_closed(void);
 /* 1 once vmu_sd_freeze closed the card file for the session (the stop page's wording). */
 int vmu_sd_frozen(void);
+/* The scene skip's guard (sceneskip_set_guard), between frames on the main thread: before the first skip of a session
+ * on the player's own save, vmu_a1.bin is copied to vmu_a1_before_skip.bin (the copy of the session before kept as
+ * vmu_a1_before_skip_old.bin; vmu_store.h vmu_store_copy has the rules). 1: the skip may be taken (copied now or
+ * before, nothing to copy, or a temporary save); 0: the copy failed (logged), the skip is not taken. */
+int vmu_sd_skip_copy(u32 frame);
 /* A few characters for the bottom screen while saving has a problem
  * ("NO SAVE", "SAVE ERR"), else "". */
 const char *vmu_sd_badge(void);

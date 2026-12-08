@@ -36,11 +36,18 @@
 #                      (SA_SKIP_AUTO=60), recorded on the recompiled engine and replayed with the shadow check on
 #                      both engines (replay OK, 2 scene records and 1 movie stop written, state lines equal); the
 #                      recording with its first scene skip moved before its scene (replay skip MISMATCH, failed);
-#                      the card counted as the player's (SA_SKIP_REAL=1) and its image written: Amy's two proven
-#                      scenes skipped, her movie not, the card after her save equal to the watched session's but
-#                      the play time, the checksums and the time stamp; Sonic's two proven scenes skipped (with
-#                      EV0001's flag repair); Knuckles' opening (not proven): no press taken, state lines equal to
-#                      the watched session's; the g5600 run with SA_SKIP=1 and no press: the g5600 lines;
+#                      the card counted as the player's (SA_SKIP_REAL=1) and its image written: Amy's proven scene
+#                      EV0060 and her movie (file index 5, open there) skipped, EV0061 (no row) not pressed, the
+#                      card after her save equal to the watched session's but the play time, the checksums and the
+#                      time stamp; Sonic's proven EV0001 skipped (with its flag repair), EV002B (no row) not
+#                      pressed; Knuckles' opening with a press in the first
+#                      field of each scene and movie: his movie (index 6) stopped, his scene EV0080 (proven) cut
+#                      only once its level runs (60 fields or more after the press), the movie after it stopped
+#                      too, the recording replayed on the interpreter (OK, 1 scene record, 2 movie stops, state
+#                      lines equal); movie 7 (index 8, made to play by a poke of the movie queue in his
+#                      story, fast mode): a press not taken on the player's card (state lines as the same session
+#                      without the module and the press), the stop on a closed one; the
+#                      g5600 run with SA_SKIP=1 and no press: the g5600 lines;
 #                      SA_SKIP_PAD=1 with SA_PRESS_START40=1: refused
 #     native-exits     a -DNATIVE_TEST_EXITS build: movie1 5/5, recompiled == interpreter every frame
 #     native-selftest  a -DNATIVE_SELFTEST build: movie1 5/5 and no selftest MISMATCH; the self-tests of the SHC
@@ -79,6 +86,26 @@
 #                      block, ARM7 accesses at 0x810000 and above after the arrival (the repaired walk ran)
 #                      (docs/design/sound.md "The ARM7's address space"). Needs no private file; run it for every
 #                      change to the sound side or the ARM7
+#   optional, the warp machine:
+#     warp-as          a warp as another character (warp_arm_as, the drive: core/game/warp.c) on the apps' engine
+#                      (SA_FAST=1), where the story start's game mode 0x10 lasts less than one field: a blank card,
+#                      Sonic's story, warps as Big, back as Sonic and as Knuckles (his opening movie); recorded,
+#                      replayed with the shadow check on both engines: 3 arrivals, the title's story index written
+#                      each time, no failure (a recap of the story so far needs a card further in than a script gets:
+#                      tests/warp_check.c covers its presses). Then no card on the exact engine, where the
+#                      quit ends inside the title's blocking load: no write there (a write there left the title's
+#                      module in the story start's mode, a black screen), the title left to the player. And a death
+#                      in the game frame after a request (fast mode, blank card, Chaos 0: the death at field 8440
+#                      takes the request of 8438): the warp withdraws its writes, waits for the restart and arrives;
+#                      recorded and replayed with the shadow check on both engines
+#     proven-waits     the fast runtime's proven waits (core/fast/fast.c, docs/design/fast-runtime.md "Waits the
+#                      table does not list"): the second Chao garden entry of a session (a blank card, Sonic's story,
+#                      a warp as Tails through the Station Square garden and back as Sonic through it, 6,500 fields,
+#                      fast mode) with the rule off (SA_FAST_PROVEN=0) and on, and the negative control
+#                      (SA_FAST_PROVEN=unsafe, 1,200 fields); tools/reports/proven_ab.py: at least one park; sound
+#                      RAM, the TA stream and the warp: and poke: lines equal on every field; main RAM, the registers
+#                      without the instruction count (SA_STATELOG_REGS), pc and ex equal outside the parked wait; the
+#                      control differs. Needs no private file
 #   optional, the natives:
 #     walk-fuzz        the collision list walks' forged test (SA_WALK_FUZZ=200000: forged lists through the natives
 #                      gn_listc, gn_liste and g2_walk against the interpreter, every entry and ending, both rounding
@@ -124,6 +151,11 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ ${#GATES[@]} -gt 0 ] || GATES=(g5600 replay replay-pf bot warp-script g5600-fps60 fps60-replay)
+# the expected last lines the caller set (they win over both tables below)
+LAST_VARS="G5600_LAST G5600_FPS60_LAST G5600_FAST_LAST G5600_50_LAST G5600_FAST_50_LAST"
+LAST_VARS="$LAST_VARS WARP_SCRIPT_50_LAST LAG_REPLAY_LAST"
+LAST_SET=" "
+for v in $LAST_VARS; do eval "[ -n \"\${$v+x}\" ]" && LAST_SET="$LAST_SET$v "; done
 # The "ex" column hashes the mixed audio: a change to the mix alone (output only, such as the AICA mix's headroom,
 # its interpolation or the listener's envelope, docs/design/sound.md) moves it and no other column.
 G5600_LAST=${G5600_LAST:-"state 5599 02255704 12015987 B63DA59D pc 8C65510C ta 45AA7EEC ex 587D9E50"}
@@ -151,6 +183,14 @@ LAG_FROM=500 # armed before field 500, as the play app arms it when the player t
 LAG_REPLAY_LAST=${LAG_REPLAY_LAST:-"state 9399 F4C63905 BA703388 E61A109A pc 8C051794 ta 98EAABB2 ex 633B8E26"}
 LAG_REPLAY_STEPS=${LAG_REPLAY_STEPS:-358}
 WARP_SCRIPT="1100:char 3;12000:warp 5,2;16000:warp 7,1;20000:warp 16,0;24000:warp 26,1"
+# warp-as: warps as Big (Twinkle Park), back as Sonic (Emerald Coast), as Knuckles (Casinopolis); and no card
+WARP_AS_SCRIPT="1400:warp 3,1,7;9400:warp 1,0,0;11000:warp 9,0,3"
+WARP_AS_FIELDS=14500
+WARP_AS_NOCARD="4000:warp 3,2,5"
+WARP_AS_NOCARD_FIELDS=9000
+# warp-as's death case: to Chaos 0, then a warp whose request falls in the game frame before Sonic's death there
+WARP_DEATH_SCRIPT="3000:warp 15,0;8408:warp 1,0"
+WARP_DEATH_FIELDS=9400
 CHAIN="0:s@300;8,2@600;5,0@300;26,1@300"
 
 mkdir -p "$OUTDIR" || exit 64
@@ -163,6 +203,27 @@ GDI=${GDI:-${SA_GDI:-}}
 [ -f "$GDI" ] || { echo "gates.sh: no disc image $GDI (set GDI)" >&2; exit 64; }
 CONTENT_W=$(cygpath -m "$CONTENT")
 GDI_W=$(cygpath -m "$GDI")
+# The lines above hold for the PC installer's snapshot, on which the maintainer's references and recordings were made.
+# The image made from the disc (tools/setup.sh, the app's first start) differs from it in 138 bytes the game never
+# reads (four of them last into play), so it gives the same lines but for the RAM column (docs/TESTING.md,
+# "Reference lines on your machine"). With that image in the content folder the gates that need no recording expect
+# its own last lines, measured on the PC; a line the caller set still wins, and any other image keeps the table above
+# (set your own lines).
+IMAGE=$(python -I "$(cygpath -m "$REPO/tools/disc/checkdisc.py")" --kind "$CONTENT_W" 2>/dev/null)
+if [ "$IMAGE" = prepared ]; then
+    for kv in \
+        "G5600_LAST=state 5599 02255704 2FD358AC B63DA59D pc 8C65510C ta 45AA7EEC ex 587D9E50" \
+        "G5600_FPS60_LAST=state 5599 348B36C5 5A4703B6 33ABC203 pc 8C654FE0 ta DD0846FB ex 2C7F2F69" \
+        "G5600_FAST_LAST=state 5599 C8B6BF06 CAA7ABAD 878A2FE6 pc 8C051794 ta EE462321 ex A054FC2F" \
+        "G5600_50_LAST=state 5599 EC6374AC 5CD6CEBB BED1E604 pc 8C051794 ta A6D4E58A ex E811BB8B" \
+        "G5600_FAST_50_LAST=state 5599 E6477DC9 3884E46A 896D3029 pc 8C051794 ta CAB2DCD1 ex 77934DB1" \
+        "WARP_SCRIPT_50_LAST=state 27999 C9AEDA45 75B31017 413736FE pc 8C051794 ta 1FA2E13A ex FA9E4C5E" \
+        "LAG_REPLAY_LAST=state 9399 F4C63905 7A0E6D0F E61A109A pc 8C051794 ta 98EAABB2 ex 633B8E26"; do
+        case "$LAST_SET" in *" ${kv%%=*} "*) ;; *) eval "${kv%%=*}=\${kv#*=}" ;; esac
+    done
+    echo "gates: the content folder holds the image prepared from the disc: its own expected last lines" \
+         "(the replays of the maintainer's recordings need the installer's snapshot)" >&2
+fi
 
 build() { # build EXE [cflags]: tools/run_host.sh --build-only
     echo "gates: building $1${2:+ with $2}" >&2
@@ -440,6 +501,94 @@ gate_warp_script() {
     else fail "warp-script:${why#;}"; fi
 }
 
+gate_warp_as() {
+    local g=$OUTDIR/warp-as why= k
+    mkdir -p "$g"
+    local rec=$g/record
+    run "$rec" $WARP_AS_FIELDS SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_UPGRADES=2 \
+        SA_WARP_SCRIPT="$WARP_AS_SCRIPT" SA_FRAMELOG=. SA_STATELOG=1 SA_NO_RENDER=1
+    local lw na
+    lw=$(cygpath -m "$rec/log.txt")
+    na=$(grep -cE '^warp: frame [0-9]+ req [0-9]+ arrived level ' "$rec/log.txt")
+    [ "$na" -eq 3 ] || why="$why; $na arrivals in the recording (3 wanted)"
+    [ "$(grep -c ' story_index$' "$rec/log.txt")" -eq 3 ] || why="$why; not 3 story_index pokes"
+    grep -qE '^warp: .* (failed|cancelled|at the title|buttons back)' "$rec/log.txt" &&
+        why="$why; $(grep -m1 -E '^warp: .* (failed|cancelled|at the title|buttons back)' "$rec/log.txt")"
+    run "$g/recomp" $WARP_AS_FIELDS SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1
+    run "$g/interp" $WARP_AS_FIELDS SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 SA_NO_RECOMP=1
+    for k in recomp interp; do
+        local l s
+        l=$(replay_line "$g/$k")
+        s=$(grep -m1 '^shadow: \(OK\|MISMATCH\)' "$g/$k/out.txt")
+        case $l in "replay: OK"*) case $l in *"not reached"*) why="$why; $k: $l" ;; esac ;;
+                   *) why="$why; $k: ${l:-no verdict (exit $(rc_of "$g/$k"))}" ;; esac
+        case $s in "shadow: OK"*) ;; *) why="$why; $k: ${s:-no shadow verdict}" ;; esac
+        grep -q "^replay: a fast build's recording" "$g/$k/out.txt" || why="$why; $k: not replayed in fast mode"
+        same "$rec/state.txt" "$g/$k/state.txt" || why="$why; $k state lines != the recording's"
+    done
+    # no card, exact engine: the quit's last field starts the title's blocking load, so the first boundary in game
+    # mode 0xA is inside it: no write there; the title runs and is left to the player
+    local nc=$g/nocard
+    run "$nc" $WARP_AS_NOCARD_FIELDS SA_RTC_BASE=2400000000 SA_VMU=none SA_PRESS_START40=1 SA_WARP_UPGRADES=2 \
+        SA_WARP_SCRIPT="$WARP_AS_NOCARD" SA_FRAMELOG=. SA_NO_RENDER=1
+    grep -q '^warp: .* waiting (the title loads: the game is inside a frame)' "$nc/log.txt" ||
+        why="$why; no card: no 'the title loads' line"
+    grep -q '^warp: .* at the title (the title runs' "$nc/log.txt" || why="$why; no card: not left at the title"
+    grep -q ' story_start$' "$nc/log.txt" && why="$why; no card: game mode written"
+    # a death in the game frame after a request (warp.c request_lost): Sonic at Chaos 0 with no input dies at field
+    # 8440 in fast mode on a blank card, and the warp armed at 8408 requests at 8438: the death takes the exit request.
+    # The life is lost as watching; the warp withdraws its writes, waits for the restart and arrives. Recorded, replayed
+    # with the shadow check on both engines (a replay keeps the recording's fields)
+    local dr=$g/death
+    run "$dr" $WARP_DEATH_FIELDS SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_UPGRADES=2 \
+        SA_WARP_SCRIPT="$WARP_DEATH_SCRIPT" SA_FRAMELOG=. SA_STATELOG=1 SA_NO_RENDER=1
+    grep -q '^warp: frame 8440 req 2 the game took another exit first (the level state left free play: level state 6' \
+        "$dr/log.txt" || why="$why; death: the death at 8440 did not take the request of 8438 (the death's field moved?)"
+    grep -qE '^warp: frame [0-9]+ req 2 arrived level 1 act 0 ' "$dr/log.txt" || why="$why; death: no arrival after it"
+    grep -qE '^warp: .* (failed|cancelled)' "$dr/log.txt" &&
+        why="$why; death: $(grep -m1 -E '^warp: .* (failed|cancelled)' "$dr/log.txt")"
+    lw=$(cygpath -m "$dr/log.txt")
+    for k in recomp interp; do
+        local l s x=
+        [ $k = interp ] && x=SA_NO_RECOMP=1
+        run "$g/death-$k" $WARP_DEATH_FIELDS SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 $x
+        l=$(replay_line "$g/death-$k")
+        s=$(grep -m1 '^shadow: \(OK\|MISMATCH\)' "$g/death-$k/out.txt")
+        case $l in "replay: OK"*) case $l in *"not reached"*) why="$why; death-$k: $l" ;; esac ;;
+                   *) why="$why; death-$k: ${l:-no verdict (exit $(rc_of "$g/death-$k"))}" ;; esac
+        case $s in "shadow: OK"*) ;; *) why="$why; death-$k: ${s:-no shadow verdict}" ;; esac
+        same "$dr/state.txt" "$g/death-$k/state.txt" || why="$why; death-$k state lines != the recording's"
+    done
+    if [ -z "$why" ]; then
+        ok "warp-as: 3 arrivals (Big, Sonic, Knuckles) in fast mode;" \
+           "$(replay_line "$g/recomp" | sed 's/ \[.*//'); $(grep -m1 '^shadow: OK' "$g/recomp/out.txt");" \
+           "state lines equal; no card: no write inside the title's load, the title left to the player;" \
+           "a death after the request: withdrawn, armed again, arrived ($(replay_line "$g/death-recomp" | sed 's/ \[.*//'))"
+    else fail "warp-as:${why#;}"; fi
+}
+
+# proven-waits: the fast runtime's proven waits (core/fast/fast.c), off against on, and the unsafe control: Sonic's
+# story, a warp as Tails to Casinopolis through the Station Square Chao garden, then back as Sonic through it again:
+# the second garden entry of a session, whose entry save crawled 13.6 s on a console
+PROVEN_SCRIPT="1100:char 0;1668:menu 9,1,2;3500:menu 9,0,0"
+PROVEN_FIELDS=6500
+PROVEN_UNSAFE_FIELDS=1200
+gate_proven_waits() {
+    local g=$OUTDIR/proven-waits l
+    local e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_LIVES=0 SA_WARP_UPGRADES=2
+             SA_SKIP=1 SA_SKIP_AUTO=60 SA_WARP_SCRIPT="$PROVEN_SCRIPT" SA_FRAMELOG=. SA_STATELOG=1 SA_STATELOG_REGS=1
+             SA_NO_RENDER=1)
+    run "$g/off" $PROVEN_FIELDS "${e[@]}" SA_FAST_PROVEN=0
+    run "$g/on" $PROVEN_FIELDS "${e[@]}"
+    run "$g/unsafe" $PROVEN_UNSAFE_FIELDS "${e[@]}" SA_FAST_PROVEN=unsafe
+    l=$(python -I "$(cygpath -m "$REPO/tools/reports/proven_ab.py")" "$(cygpath -m "$g/off")" "$(cygpath -m "$g/on")" \
+        "$(cygpath -m "$g/unsafe")" 2>&1 | tail -1)
+    case $l in "OK   "*) ok "${l#OK   }" ;;
+               "FAIL "*) fail "${l#FAIL }" ;;
+               *) fail "proven-waits: no verdict (${l:-nothing}; exits $(rc_of "$g/off") $(rc_of "$g/on") $(rc_of "$g/unsafe"))" ;;
+    esac
+}
+
 SKIP_SESSION=(SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_SCRIPT="1100:char 5" SA_WARP_LIVES=0
               SA_WARP_UPGRADES=0 SA_STATELOG=1 SA_NO_RENDER=1)
 gate_scene_skip() {
@@ -469,18 +618,20 @@ gate_scene_skip() {
     run "$g/drift" $n SA_REPLAY="$(cygpath -m "$g/drift.txt")" SA_STATELOG=1 SA_NO_RENDER=1
     grep -q '^replay skip MISMATCH' "$g/drift/out.txt" && grep -q '^replay: FAILED' "$g/drift/out.txt" ||
         why="$why; drifted replay: $(replay_line "$g/drift")"
-    # the player's own card (SA_SKIP_REAL=1), its image written (SA_VMU=file): Amy's two proven scenes are skipped, her
-    # story movie is not (movies are not open there); the card after the save at the end of her opening equals the
-    # watched session's but the play time and the record's checksum (file bytes 0x18A80-81, 0x18A84-85), the file's
-    # CRC (0x18E46-47) and the directory's time stamp (0x1FA15-16)
+    # the player's own card (SA_SKIP_REAL=1), its image written (SA_VMU=file): Amy's proven scene EV0060 and her story
+    # movie (movie 4, file index 5: open there) are skipped, EV0061 (no row: its cut leaves things behind in free play)
+    # is not pressed and plays; the card after the save at the end of her opening equals
+    # the watched session's but the play time and the record's checksum (file bytes 0x18A80-81, 0x18A84-85), the
+    # file's CRC (0x18E46-47) and the directory's time stamp (0x1FA15-16)
     local c
     rm -f "$g/real.card" "$g/watched.card"
     run "$g/real" 13000 "${SKIP_SESSION[@]}" SA_SKIP=1 SA_SKIP_AUTO=60 SA_SKIP_REAL=1 \
         SA_VMU="$(cygpath -m "$g/real.card")" SA_VMU_RW=1
     run "$g/watched" 13000 "${SKIP_SESSION[@]}" SA_VMU="$(cygpath -m "$g/watched.card")" SA_VMU_RW=1
-    grep -q '^skip: 2 presses, 2 scenes, 0 movies skipped, 0 refused' "$g/real/out.txt" &&
+    grep -q '^skip: 2 presses, 1 scenes, 1 movies skipped, 0 refused' "$g/real/out.txt" &&
+        grep -q '^skip: frame [0-9]* movie$' "$g/real/out.txt" &&
         grep -q '^skip: frame [0-9]* scene EV0060 char 5' "$g/real/out.txt" &&
-        grep -q '^skip: frame [0-9]* scene EV0061 char 5' "$g/real/out.txt" ||
+        ! grep -q '^skip: frame [0-9]* press scene EV0061' "$g/real/out.txt" ||
         why="$why; real card: $(grep -m1 '^skip: [0-9]' "$g/real/out.txt")"
     if [ -s "$g/real.card" ] && [ -s "$g/watched.card" ]; then
         c=$(cmp -l "$g/real.card" "$g/watched.card" | awk '{ printf "%X ", $1 - 1 }')
@@ -488,18 +639,47 @@ gate_scene_skip() {
             *) why="$why; real card: the card differs from the watched one at $k ($c)"; break ;; esac; done
         case " $c " in *" 18A80 "*) ;; *) why="$why; real card: the play time is equal ($c): no save after the skips?" ;; esac
     else why="$why; real card: no card image (no save)"; fi
-    # Sonic's opening on the player's card: EV0001 (with its flag repair) and EV002B skipped
+    # Sonic's opening on the player's card: EV0001 skipped (with its flag repair); EV002B (no row) plays
     run "$g/realS" 6000 "${SKIP_SESSION[@]/1100:char 5/1100:char 0}" SA_SKIP=1 SA_SKIP_AUTO=60 SA_SKIP_REAL=1
-    grep -q '^skip: 2 presses, 2 scenes, 0 movies skipped, 0 refused' "$g/realS/out.txt" &&
+    grep -q '^skip: 1 presses, 1 scenes, 0 movies skipped, 0 refused' "$g/realS/out.txt" &&
         grep -q 'scene_skip:flag_01$' "$g/realS/out.txt" ||
         why="$why; real card, Sonic: $(grep -m1 '^skip: [0-9]' "$g/realS/out.txt")"
-    # Knuckles' opening (his story movie and his first scene, not proven) on the player's card: nothing taken, the
-    # state lines equal to the watched session's
-    run "$g/realK" 3600 "${SKIP_SESSION[@]/1100:char 5/1100:char 3}" SA_SKIP=1 SA_SKIP_AUTO=60 SA_SKIP_REAL=1
-    run "$g/watchedK" 3600 "${SKIP_SESSION[@]/1100:char 5/1100:char 3}"
-    grep -q '^skip: 0 presses, 0 scenes, 0 movies skipped, 0 refused' "$g/realK/out.txt" ||
+    # Knuckles' opening on the player's card with a press in the first field of each scene and movie
+    # (SA_SKIP_AUTO=1): his story movie (movie 5, file index 6: open there) is stopped; his first scene EV0080 (a
+    # proven row whose context matches a blank card) is pressed in the level's start and cut only once the level
+    # runs and the scene's start task has gone (sceneskip.h, "A press in a scene's start-up": at least 60 fields
+    # after the press); the story movie that follows the cut (open there too) is stopped as well; the recording
+    # replays on the interpreter with the shadow check (the stops and the cut where they were, state lines equal to
+    # the recording's)
+    run "$g/realK" 3600 "${SKIP_SESSION[@]/1100:char 5/1100:char 3}" SA_SKIP=1 SA_SKIP_AUTO=1 SA_SKIP_REAL=1 \
+        SA_FRAMELOG=.
+    grep -q '^skip: 3 presses, 1 scenes, 2 movies skipped, 0 refused' "$g/realK/out.txt" ||
         why="$why; real card, Knuckles: $(grep -m1 '^skip: [0-9]' "$g/realK/out.txt")"
-    same "$g/realK/state.txt" "$g/watchedK/state.txt" || why="$why; real card, Knuckles: state lines != watched"
+    local kp kc
+    kp=$(grep -m1 '^skip: frame [0-9]* press scene EV0080' "$g/realK/out.txt" | cut -d' ' -f3)
+    kc=$(grep -m1 '^skip: frame [0-9]* scene EV0080 char 3' "$g/realK/out.txt" | cut -d' ' -f3)
+    [ -n "$kp" ] && [ -n "$kc" ] && [ $((kc - kp)) -ge 60 ] ||
+        why="$why; real card, Knuckles: EV0080 pressed at '$kp', cut at '$kc' (not deferred past the level's start)"
+    run "$g/realKr" 3600 SA_REPLAY="$(cygpath -m "$g/realK/log.txt")" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 \
+        SA_NO_RECOMP=1
+    case $(replay_line "$g/realKr") in "replay: OK"*) ;; *) why="$why; real card, Knuckles' replay: $(replay_line "$g/realKr")" ;; esac
+    grep -q '^replay skip: 1 scene records (1 written, 0 refused), 2 movie stops' "$g/realKr/out.txt" ||
+        why="$why; real card, Knuckles' replay: $(grep -m1 '^replay skip:' "$g/realKr/out.txt")"
+    same "$g/realK/state.txt" "$g/realKr/state.txt" || why="$why; real card, Knuckles: replay state lines != the recording's"
+    # movie 7 (file index 8) on the player's card: Knuckles' story in fast mode, the game's own player path made to
+    # play it by a poke of the movie queue word (7 for the game's 2 at boundary 8170), a script press at 8300: not
+    # taken on the player's card, stopped on a closed one (so it plays there); the press not taken leaves the game as
+    # the same session with no skip module and no press (m7watch: state lines equal)
+    local m7=(SA_FAST=1 SA_POKE16=8170:8C7A7F1C=7 SA_SKIP=1)
+    run "$g/m7closed" 8400 "${SKIP_SESSION[@]/1100:char 5/1100:char 3;8300:skip}" "${m7[@]}"
+    run "$g/m7real" 8400 "${SKIP_SESSION[@]/1100:char 5/1100:char 3;8300:skip}" "${m7[@]}" SA_SKIP_REAL=1
+    run "$g/m7watch" 8400 "${SKIP_SESSION[@]/1100:char 5/1100:char 3}" SA_FAST=1 SA_POKE16=8170:8C7A7F1C=7
+    same "$g/m7real/state.txt" "$g/m7watch/state.txt" ||
+        why="$why; movie 7, real card: the press not taken changed the game (state lines != the session without it)"
+    grep -q '^skip: 1 presses, 0 scenes, 1 movies skipped, 0 refused' "$g/m7closed/out.txt" ||
+        why="$why; movie 7, closed card: $(grep -m1 '^skip: [0-9]' "$g/m7closed/out.txt")"
+    grep -q '^skip: 0 presses, 0 scenes, 0 movies skipped, 0 refused' "$g/m7real/out.txt" ||
+        why="$why; movie 7, real card: $(grep -m1 '^skip: [0-9]' "$g/m7real/out.txt")"
     # g5600 with the module live and no press
     run "$g/g5600" 5600 SA_RTC_BASE=2400000000 SA_PRESS_START40=1 SA_NO_RENDER=1 SA_STATELOG=1 SA_SKIP=1
     [ "$(last_state "$g/g5600")" = "$G5600_LAST" ] || why="$why; g5600 with SA_SKIP=1: '$(last_state "$g/g5600")'"
@@ -509,8 +689,9 @@ gate_scene_skip() {
     if [ -z "$why" ]; then
         ok "scene-skip: $(replay_line "$g/recomp" | sed 's/ \[.*//');" \
            "$(grep -m1 '^replay skip:' "$g/recomp/out.txt");" \
-           "state lines equal on both engines ($n); drifted: MISMATCH; real card: the proven scenes skipped, the card as" \
-           "watched but play time, checksums and time stamp, unproven ones not taken; g5600 unchanged"
+           "state lines equal on both engines ($n); drifted: MISMATCH; real card: the proven scenes and the open movies" \
+           "skipped, the card as watched but play time, checksums and time stamp, unproven scenes and movie 7 not" \
+           "taken; g5600 unchanged"
     else fail "scene-skip:${why#;}"; fi
 }
 
@@ -867,6 +1048,8 @@ for gt in "${GATES[@]}"; do
     g5600-50) gate_g5600_50 ;;
     g5600-fast-50) gate_g5600_fast_50 ;;
     warp-script-50) gate_warp_script_50 ;;
+    warp-as) gate_warp_as ;;
+    proven-waits) gate_proven_waits ;;
     movie-pace) gate_movie_pace ;;
     native-exits) gate_test_build native-exits -DNATIVE_TEST_EXITS ;;
     native-selftest) gate_test_build native-selftest -DNATIVE_SELFTEST ;;

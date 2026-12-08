@@ -156,6 +156,17 @@ void dc_extra_hash(u32 *ta, u32 *ex);
 void dc_ta_hash_fifo(const u32 *p);
 
 int  dc_boot(const char *content_dir, const char *gdi_path);
+/* dc_boot from the image the preparation from the disc left in main RAM (coldboot.h), without a file. */
+int  dc_boot_ram(const char *gdi_path);
+/* The preparation from the disc (coldboot.c): main RAM as the boot ROM leaves it; dc_boot never calls it. */
+int  dc_boot_cold(const char *gdi_path, u32 cable, u32 pc, char *boot_name, size_t nmax, u32 *boot_size);
+/* Set when one of the boot's allocations failed (dc_boot_cold's memory, boot_cold_ram's IP.BIN, gd_read_file's
+ * buffer): coldboot.c clears it before the preparation and then reports out of memory, not a disc fault. */
+extern int g_cold_oom;
+/* One field of the preparation, stopping when the CPU's instruction count reaches stop_at (1: stopped), and the
+ * switches of the preparation off again (coldboot.c). */
+int  dc_cold_run_field(u64 stop_at);
+void dc_cold_end(void);
 /* Video mode, 60 (default) or 50: 60 sets the game's own 50/60 Hz flag to
  * 60 Hz, and the game switches to NTSC 480i (59.94 fields/s) at its next
  * video init (frame 206); 50 keeps the snapshot's choice, PAL 576i (50

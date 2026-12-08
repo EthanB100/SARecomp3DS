@@ -199,7 +199,8 @@ enum {
 static const char k_warn_title[] = "A separate save for warps";
 static const char k_warn1[] = "Warped play does not use your save. It runs on a separate, temporary save: a copy of "
                               "yours with the upgrades of the character you play.";
-static const char k_warn2[] = "Your own save file stays as it is now. Nothing more is saved to it.";
+static const char k_warn2[] = "Your own save file keeps your last save. If the game is saving right now, that save still goes in; "
+                              "nothing after it does.";
 static const char k_warn3[] = "The temporary save is lost when you close the game. Start the game again to return to "
                               "your own save.";
 static const char k_warn_no[] = "No, go back";
@@ -222,6 +223,11 @@ static const char k_char_confirm[] = "The game leaves where you are and starts %
 static const char k_char_wait[] = "The warp to %s as %s starts at the next free play: the game then leaves where you "
                                   "are by itself.";
 static const char k_char_going[] = "Starting %s story for the warp to %s%s";
+/* (the game's character select offers only the characters this save has unlocked: a save without that one can only
+ * cancel) */
+static const char k_char_title[] = "The warp to %s as %s waits at the title: choose Adventure and %s if this save "
+                                   "offers that character, else cancel it here.";
+static const char k_char_free[] = "The warp to %s as %s goes on by itself: your buttons work meanwhile.";
 /* the bottom screen's line while it runs (data_badge) is in playwarp.c */
 static int g_char_pick = -1;
 static const int k_char_order[6] = {0, 2, 3, 5, 7, 6}; /* Sonic, Tails, Knuckles, Amy, Big, Gamma */
@@ -392,6 +398,14 @@ static int main_state(const WarpStatus *st, int top) {
         state_text(C_WARN, k_char_wait, target_text(t, sizeof t, st), data_char_name(st->as));
         return 0;
     }
+    if (st->drive == WARP_DRIVE_TITLE) { /* at the title with the player's buttons: his own story start, or cancel */
+        state_text(C_WARN, k_char_title, target_text(t, sizeof t, st), data_char_name(st->as), data_char_name(st->as));
+        return 0;
+    }
+    if (st->drive_free) { /* on its way, but a time limit gave the buttons back (a screen that waits for them) */
+        state_text(C_WARN, k_char_free, target_text(t, sizeof t, st), data_char_name(st->as));
+        return 0;
+    }
     if (st->drive > WARP_DRIVE_WAIT) { /* pausing, quitting, the story start: on its way, no cancel */
         state_text(C_VALUE, k_char_going, data_char_possessive(st->as), target_text(t, sizeof t, st),
                    g_sym.dots);
@@ -411,11 +425,15 @@ static int main_state(const WarpStatus *st, int top) {
         return 0;
     }
     if (st->outcome == WARP_OUT_FAILED) { /* the last warp gave up (a warp as another character too): say so */
+        if (st->failed_taken >= 0) { /* after the story start: the character did change */
+            state_text(C_BAD, "The last warp did not get there: you are now %s, in %s story. You can warp again from "
+                       "a level or a field.", data_char_name(st->failed_taken),
+                       data_char_possessive(st->failed_taken));
+            return st->can_arm;
+        }
         state_text(C_BAD, "The last warp did not get there%s. You can warp again from a level or a field.",
-                   st->drive_failed == WARP_DRIVE_OPEN
-                       ? ": the other character's story started, but the warp stopped before its first level"
-                   : st->drive_failed ? ": the other character's story did not start"
-                                      : "");
+                   st->drive_failed ? ": the game did not pause and quit for it, so you stayed where you were"
+                                    : "");
         return st->can_arm;
     }
     if (!st->can_arm) {
@@ -889,7 +907,7 @@ static int build_items(Item *it) {
     case P_WARP: {
         int can = main_state(st, 0);
         /* (a warp as another character only until the machine pauses the game: warp_cancel) */
-        if (st->state == WARP_ARMED && st->drive <= WARP_DRIVE_WAIT &&
+        if (st->state == WARP_ARMED && (st->drive <= WARP_DRIVE_WAIT || st->drive == WARP_DRIVE_TITLE) &&
             (x = add(it, &n, IT_CANCEL, 0, 1, "Cancel the warp")))
             snprintf(x->value, sizeof x->value, "%.39s", target_text(t, sizeof t, st));
         if (st->state == WARP_IDLE && (x = add(it, &n, IT_CHAR, 0, 1, "Character"))) { /* whom the warps play */
@@ -1742,6 +1760,26 @@ static int skip_hint(void) {
     return now < until;
 }
 
+/* The scene skip's note (sceneskip_note): START in a scene or movie that is not open on the player's own save, once
+ * per scene, shown 4 s (wall time) on the status line, in the hint's place. The texts: */
+static const char k_note_scene[] = "This scene can't be skipped on your own save";
+static const char k_note_movie[] = "This movie can't be skipped on your own save";
+static const char *skip_note(void) {
+    static u32 seen;
+    static u64 until;
+    static int kind;
+    int k;
+    u32 n = sceneskip_note(&k);
+    u64 now = osGetTime();
+    if (n != seen) {
+        seen = n;
+        kind = k;
+        until = now + 4000;
+    }
+    if (now >= until) return NULL;
+    return kind == SKIP_MOVIE ? k_note_movie : k_note_scene;
+}
+
 void warpmenu_badge(u32 frame) {
     if (!g_ok) return;
 #if SETTINGS_ON
@@ -1754,6 +1792,7 @@ void warpmenu_badge(u32 frame) {
     u32 col;
     const char *s = data_badge(frame, &col);
     int h = skip_hint(); /* every field: its 4 s count from the scene's start */
+    const char *note = skip_note();
     /* the scene skip's hint replaces only a quiet line: none, an armed warp's (WARP WAIT and the waiting lines,
      * amber: a press skips then; the drive's other amber lines, "Starting X's story" and "on the way to the story",
      * come only while it drives or holds the buttons, and skip_hint says no then) or WARP OK; never a red line (a
@@ -1761,6 +1800,9 @@ void warpmenu_badge(u32 frame) {
     if (h && (!s[0] || col == 0xFFC34DFFu || !strcmp(s, "WARP OK"))) {
         s = "START: skip";
         col = C_VALUE;
+    } else if (note && (!s[0] || col == 0xFFC34DFFu || !strcmp(s, "WARP OK"))) { /* in the same place, the same rule */
+        s = note;
+        col = 0xFFC34DFFu;
     }
     bottom_ui_badge(s, col);
 }

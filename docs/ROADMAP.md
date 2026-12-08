@@ -59,7 +59,6 @@ What is missing, what is open, and where help is welcome.
 ## Help wanted
 
 - Console testing on other New 3DS units with the hardware test ([CONSOLE_TESTING.md](CONSOLE_TESTING.md)).
-- A snapshot builder that makes `postpal-main-ram.bin` from the disc alone.
 - A Linux or macOS PC runner, and the shell scripts without Git Bash.
 - CI that runs `tests/run.sh` and a devkitPro compile of the app.
 - Clean-room natives for the game's MPEG and ADX decoders, written from the public format descriptions.

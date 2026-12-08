@@ -233,6 +233,10 @@ typedef struct HwConfig {
     int calllink;
     int retlink;
     int drawglue;
+    int proven_waits;    /* 1 (default): the fast runtime's proven waits (core fast.h g_fast_proven): a wait found at a
+                            yield parks at once; 0: every wait runs out its yield budget, as before. A replay takes the
+                            recording's state (its "fast: proven waits on|off" line; none: off), not this key. Read at
+                            boot, before fast_init */
     int njdraw;          /* the draw natives' second pass (core ninja_native.h g_nj_draw), a bit per change: 1 textured
                             strips bound for a RAM list written straight to it, 2 the near-clip walk's all-in runs
                             batched, 4 the lighting's palette index clamped in integer (off by default until a
@@ -349,6 +353,8 @@ extern volatile u32 g_crash_skip[2];
 extern u64 g_hw_t0;       /* session start tick */
 extern u64 g_hw_excl;     /* ticks to exclude from the current frame (log, flush, hash, shot, console) */
 extern u64 g_log_ticks;   /* ticks spent formatting log lines (cumulative) */
+extern u64 g_nopic_ticks; /* run ticks since the game's last finished picture (main.c; menu and HOME time left out):
+                           * the bottom screen's loading notice during a warp (playwarp.c data_badge) */
 extern u32 g_main_tid;
 
 /* ---- logger (hwlog.c) ---- */

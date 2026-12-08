@@ -2,12 +2,14 @@
 #include "core/game/replog.h"
 #include "core/game/warp.h"
 #include "core/game/sawarp.h"
+#include "core/hw/gameid_tab.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 const char *g_replog_game_now;
+int g_replog_image_differs;
 int (*g_replog_cpu)(u32 *pc, u32 *r15);
 void (*g_replog_movie_stop)(void);
 
@@ -88,6 +90,18 @@ static void game_compare(const RepLog *r, void (*report)(const char *line)) {
     game_diff(rb, sizeof rb, &b, &a);
     snprintf(line, sizeof line, "replay game MISMATCH: recorded%s now%s", ra, rb);
     report(line);
+    /* the start-up image alone differs in the usual case: a recording made on the PC installer's snapshot replayed
+     * after the app prepared its own from the disc (or the other way round). Their game is the same, their RAM is
+     * not, so every checkpoint's RAM hash differs: said in plain words */
+    if (a.file != b.file) {
+        g_replog_image_differs = 1;
+        snprintf(line, sizeof line,
+                 "replay: the start-up image here (%08X%s) is not the one this recording was made on (%08X%s): "
+                 "every checkpoint will differ; replay it with the image it was recorded on", b.file,
+                 b.file == GAMEID_COLD_FNV ? ", prepared from the disc" : "", a.file,
+                 a.file == GAMEID_COLD_FNV ? ", prepared from the disc" : "");
+        report(line);
+    }
 }
 
 /* A poke warp_apply_logged would apply: size 1, 2 or 4, aligned, in main RAM. */
@@ -161,6 +175,12 @@ int replog_line(RepLog *r, const char *line) {
             x->frame = fr; x->a = w; x->b = p * 10u + n;
             return REPLOG_FPS60;
         }
+        return REPLOG_NONE;
+    }
+    if (!strncmp(line, "fast: proven waits o", 20)) { /* the proven waits' state (core/fast/fast.h fast_init) */
+        int on = !strncmp(line + 19, "on", 2) && (line[21] == ' ' || line[21] == '\n' || line[21] == '\r' || !line[21]);
+        int off = !strncmp(line + 19, "off", 3);
+        if ((on || off) && !r->have_proven) { r->have_proven = 1; r->proven = on; }
         return REPLOG_NONE;
     }
     if (!strncmp(line, "lag: ", 5)) { /* the lag step (core/fast/lagstep.h) */

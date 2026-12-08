@@ -27,6 +27,10 @@
  * "lag: frame F want 1|0" (fed back with replog_lag_wants) and every "lag: field F line L on|off total N" (checked in
  * order with replog_lag_switch).
  *
+ * The fast runtime's proven waits (core/fast/fast.h): the first "fast: proven waits on|off" line (have_proven,
+ * proven). A checkpoint hashes the CPU with its instruction count, which the rule changes inside a wait, so a replay
+ * runs in the recording's state; a log without the line was made before the rule: off.
+ *
  * The first game: line is kept. At the first boundary it is compared with
  * this run's (g_replog_game_now, set by gameid.c at boot): the snapshot and
  * file hashes, IP.BIN's product, version and area, the SONICAD hash and
@@ -34,7 +38,10 @@
  * its moved counts as record-differs and its content-differs as whatever
  * the other run says). A difference gives one report line,
  * "replay game MISMATCH: recorded <fields> now <fields>" (the differing
- * fields), and is not counted as a failure; a log without the line, or a
+ * fields), and is not counted as a failure; when the file hash (the
+ * start-up image) differs, a second line says so in plain words (a recording
+ * made on the PC installer's snapshot replayed after the app prepared its
+ * own image from the disc, or the other way round). A log without the line, or a
  * run without gameid (unit checks), compares nothing. */
 #include "core/types.h"
 
@@ -60,6 +67,7 @@ typedef struct RepLog {
     u32 nlwant, clwant, ilwant, nlsw, clsw, ilsw;
     int have_lag, lag_mode;
     u32 lsw_ok, lsw_bad;
+    int have_proven, proven; /* the first "fast: proven waits on|off" line (core fast.h): the rule's state */
     RepSkip *skip; /* the scene skips' records (sceneskip.h) */
     u32 nskip, cskip, iskip, skip_ok, skip_bad, movie_stops;
     u32 seq;
@@ -85,6 +93,10 @@ extern void (*g_replog_movie_stop)(void);
 
 /* This run's game: line without "game: " (gameid.c sets it in dc_boot; NULL: none). */
 extern const char *g_replog_game_now;
+/* 1 once the game: comparison found that the start-up image (the line's file hash) is not the recording's: every
+ * checkpoint's RAM hash then differs. game_compare reports it in plain words after the MISMATCH line, and the
+ * platforms' verdicts give the reason. */
+extern int g_replog_image_differs;
 
 void replog_init(RepLog *r);
 void replog_free(RepLog *r);

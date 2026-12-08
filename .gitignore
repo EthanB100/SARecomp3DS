@@ -6,6 +6,8 @@ build/
 # never commit game data (the bracket forms match both cases, also on a case-sensitive file system: the disc's
 # own names are upper case, IP.BIN, *.SFD, *.ADX)
 *.[bB][iI][nN]
+# the start-up image while the first start writes it (core coldboot.c)
+*.[bB][iI][nN].tmp
 *.[rR][aA][wW]
 *.[gG][dD][iI]
 dist/
@@ -74,6 +76,7 @@ vmu_*.bin
 *.[aA][dD][xX]
 !cia/icon.png
 !cia/icon-hwtest.png
+!docs/install-qr.png
 # run logs, replay logs and local session folders outside build/ (a log is a recording of someone's play)
 *.log
 log.txt

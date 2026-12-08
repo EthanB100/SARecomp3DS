@@ -18,6 +18,10 @@ typedef int fast_unused_in_exact_3ds; /* the exact engine's 3DS builds (no longe
 #include <string.h>
 
 int g_fast, g_fast_switch, g_fast_aica_line;
+int g_fast_proven = 1;
+#ifndef __3DS__
+int g_fast_ovl_off;
+#endif
 #ifndef __3DS__
 u64 g_fast_sample_lo, g_fast_sample_hi; /* host diagnosis: SA_FAST_SAMPLE=a-b (samples, trace lines) */
 #endif
@@ -174,7 +178,9 @@ static int entry_matches(const FsEnt *e) {
  *   the installed fast set has blocks of another overlay over these addresses, which a plain range would refuse
  *   whatever is loaded there (docs/design/fast-runtime.md "Overlay card waits"); the lines come with the next
  *   regeneration of the set. Without them each field of the garden's save cost a yield, 6.67 M instructions without
- *   a wait (a garden's Quit took 85-90 s of still screen on the console for its 383 fields). */
+ *   a wait (a garden's Quit took 85-90 s of still screen on the console for its 383 fields). The proven waits (below)
+ *   take such loops without any list (the garden's entry save has two more); with these two heads off (host
+ *   SA_FAST_OVL_OFF=1) they take the Quit's save too, with the same game. The heads stay: the console has run them. */
 enum { OV_MOVIE, OV_CHAO };
 static const struct { u32 off, fnv; u8 who; } k_ovl_sig[] = {
     {0x00ECF91Cu, 0x07D9BBC1u, OV_MOVIE},
@@ -229,6 +235,18 @@ static int overlay_matches(u32 off) {
     return 0;
 }
 
+/* idle_skip.c's probe (proven waits, below): 1 if pc is a stop point that fast_sync_hit could act on (an overlay head
+ * whose bytes are not in RAM never is) */
+int fast_probe_head(u32 pc) {
+    const FsHead *h = head_find(pc);
+    if (!h) return 0;
+    if (h->overlay) {
+        int i = ovl_index(h->off);
+        if (i < 0 || !ovl_bytes(i)) return 0;
+    }
+    return 1;
+}
+
 static void table_build(void) {
     g_nrng = 0;
     g_nhead = 0;
@@ -263,11 +281,11 @@ static void table_build(void) {
     /* the Chao garden's card waits (k_ovl_sig): stop heads only, no range (no block is refused for them) */
     int ovl_waits = 0;
     for (int i = 0; i < (int)OVL_N; i++)
-        if (k_ovl_sig[i].who == OV_CHAO) {
+        if (k_ovl_sig[i].who == OV_CHAO && !g_fast_ovl_off) {
             head_add(0x8C000000u | k_ovl_sig[i].off, FS_WAIT, -1);
             ovl_waits++;
         }
-    g_ovl_guard_on = 1;
+    g_ovl_guard_on = !g_fast_ovl_off;
     dc_log("fast: overlay card waits: %d stop heads and guarded ranges (the Chao garden's save), byte-checked\n",
            ovl_waits);
     qsort(g_head, (size_t)g_nhead, sizeof g_head[0], head_cmp);
@@ -318,6 +336,11 @@ static u32 g_skip_pc = ~0u;   /* resume here without stopping once */
 static u32 g_stop_pc;         /* where the last sync stop was */
 static u32 g_park_pc = ~0u, g_park_lines; /* a yield: the CPU parked here, this many lines still to pass */
 static u64 g_run_ins;         /* instructions since time last passed (the yield budget) */
+/* proven waits (below): armed by a yield that is a proven wait, until a probe fails or the game's frames go on (a
+ * pace wait); the next probe at g_run_ins >= g_pw_next (PW_STEP after time last passed) */
+static int g_pw_armed;
+static u64 g_pw_next;
+#define PW_STEP ((u64)dc_fast_field_cycles() / 64u)
 static u32 g_aica_acc;        /* SA_FAST_AICA=line: instructions not yet posted to the sound side */
 static u32 g_logs, g_logs_gp; /* log lines written (gameplay lines have their own budget) */
 static u64 g_field_t0;
@@ -498,6 +521,7 @@ static int advance(u32 max_lines, u32 *passed) {
     g_fast_stats.lines += n;
     g_last_sync = ~0u;
     g_run_ins = 0;
+    g_pw_next = PW_STEP;
     if (g_mv) { /* the movie clock: these lines cover that many lines of instructions already run */
         u32 t = n * (dc_fast_field_cycles() / dc_fast_lines());
         g_mv_acc = g_mv_acc > t ? g_mv_acc - t : 0;
@@ -513,7 +537,11 @@ static void field_ended(Sh4 *c) {
     g_fast_stats.fields++;
     /* where the CPU is parked: a normal end is at the frame, step or render wait */
     int normal = 0;
-    if (g_st == ST_WAIT && g_wk == WK_IRQ && g_stop_head && g_stop_head->pace) { normal = 1; g_end_kind = "pace wait"; }
+    if (g_st == ST_WAIT && g_wk == WK_IRQ && g_stop_head && g_stop_head->pace) {
+        normal = 1;
+        g_end_kind = "pace wait";
+        g_pw_armed = 0;
+    }
     else if (g_st == ST_WAIT && g_wk == WK_IRQ && g_stop_head) g_end_kind = "wait";
     else if (g_st == ST_WAIT && g_wk == WK_IRQ) g_end_kind = c->sleeping ? "sleep" : "wait";
     else if (g_st == ST_WAIT && g_wk == WK_EVENT) g_end_kind = "poll";
@@ -563,6 +591,64 @@ static void watchdog_check(Sh4 *c) {
     }
 }
 
+/* ---- proven waits (docs/design/fast-runtime.md "Waits the table does not list") -------------------------------
+ * A yield parks the CPU after FAST_YIELD_FIELDS fields of instructions with no time passing. When the CPU is in a
+ * wait the sync table does not list (a memory-card wait in an overlay, any polling loop), every field of the wait
+ * then costs those instructions: about 0.23 s of still screen a field on the console (the Chao garden's saves).
+ * The rule. At a yield the runtime asks idle_skip.c's observing interpreter whether the CPU is in a pass that
+ * changes nothing (idle_probe_pass: back where it started in the same registers, every stored byte back at its old
+ * value, nothing read outside main RAM but stopped timers, no interrupt, HLE call, trap or stop point; the probe is
+ * rolled back, so asking changes nothing). Proven: the yield is a wait, and the runtime arms. While armed, the
+ * runtime asks again PW_STEP instructions after time last passed; proven again, it parks there at once: with no
+ * time passing in fast mode, every further pass would be the same until time passes or an interrupt is taken, so
+ * the rest of the budget could only repeat it. The park is the yield's (one field of time), at the same emulated
+ * time (instructions take none): the wait sees the world at the same moments as before, field by field, and ends
+ * at the same field. Only where in its identical passes the CPU stands while time passes differs (an interrupt
+ * taken during the park returns there), and the instruction count. Not proven at a yield: nothing changes (no
+ * probe point, no slice cut). Not proven while armed: disarmed, today's budget from there. A pace wait (the game's
+ * frames go on) disarms too. Never on the movie clock (time passes with instructions there) nor with the host's
+ * SA_FAST_AICA=line. */
+static u32 g_pw_logged_field = ~0u, g_pw_stretch;
+static u64 g_pw_fail[IS_PROBE_HEAD + 2];
+
+static int pw_allowed(void) { return g_fast_proven && !g_mv && !g_fast_aica_line; }
+
+/* one probe (rolled back): 1 = proven */
+static int pw_probe(Sh4 *c) {
+    g_fast_stats.probes++;
+    int r = idle_probe_pass(c);
+    FTRACE("ftrace: field %u line %u: probe at %08X pr %08X (%llu instructions, armed %d): %d\n",
+           (unsigned)dc_stats()->frames, (unsigned)dc_fast_line(), c->pc, c->pr, (unsigned long long)g_run_ins,
+           g_pw_armed, r);
+    if (r == 1) return 1;
+    r = -r - 1;
+    g_pw_fail[r >= 0 && r <= IS_PROBE_HEAD ? r : IS_PROBE_HEAD + 1]++;
+    return 0;
+}
+
+static int pw_due(const Sh4 *c) {
+    return g_pw_armed && pw_allowed() && g_park_pc == ~0u && g_run_ins >= g_pw_next && !acceptable(c) &&
+           !c->irq_dirty && !c->sleeping;
+}
+
+static void proven_park(Sh4 *c) {
+    g_fast_stats.proven_parks++;
+    u32 fl = (u32)dc_stats()->frames;
+    /* one line per stretch of proven parks (a wait of N fields parks N times) */
+    int cont = g_pw_logged_field != ~0u && fl >= g_pw_logged_field && fl <= g_pw_logged_field + 4;
+    if (!cont) g_pw_stretch = 0;
+    g_pw_logged_field = fl;
+    if (!g_pw_stretch++ && g_logs++ < 200) {
+        char nm[96];
+        scene_gameplay(nm, sizeof nm);
+        dc_log("fast: a proven wait at %08X pr %08X (field %u, %s): it parks there, a field passes each time\n", c->pc,
+               c->pr, fl, nm);
+    }
+    g_park_pc = c->pc;
+    g_park_lines = dc_fast_lines(); /* as a yield: one field */
+    g_st = ST_PARK;
+}
+
 static void yield_here(Sh4 *c) {
     g_fast_stats.yields++;
     char nm[96];
@@ -589,6 +675,8 @@ static void yield_here(Sh4 *c) {
     g_park_pc = c->pc;
     g_park_lines = dc_fast_lines(); /* one field: never two vsyncs without the CPU running in between */
     g_st = ST_PARK;
+    /* a yield that is a wait arms the proven waits (above) */
+    g_pw_armed = pw_allowed() && !c->irq_dirty && !c->sleeping && pw_probe(c);
 }
 
 #ifndef __3DS__
@@ -651,6 +739,13 @@ void dc_run_field_fast(void) {
             int sample = g_fast_sample_hi && dc_stats()->frames >= g_fast_sample_lo && dc_stats()->frames <= g_fast_sample_hi;
             if (sample && budget > 10000) budget = 10000;
 #endif
+            /* proven waits (armed): the probe is due now (it runs nothing), or this run ends where it is due */
+            if (pw_due(c)) {
+                if (pw_probe(c)) { proven_park(c); continue; }
+                g_pw_armed = 0; /* not (or no longer) a wait: today's budget from here */
+            }
+            if (g_pw_armed && g_pw_next > g_run_ins && (u64)budget > g_pw_next - g_run_ins)
+                budget = (s32)(g_pw_next - g_run_ins);
             u64 i0 = c->cycles;
             g_why = FW_NONE;
             u32 st_r0 = ST_RUN_BEGIN();
@@ -708,7 +803,12 @@ void dc_run_field_fast(void) {
                    (unsigned)dc_fast_line(), g_why, c->pc, c->pr, (unsigned long long)g_run_ins);
             switch (g_why) {
             case FW_ACCEPT: g_fast_stats.stops_accept++; take(c); continue;
-            case FW_WAIT: g_fast_stats.stops_wait++; g_st = ST_WAIT; g_wk = WK_IRQ; continue;
+            case FW_WAIT:
+                g_fast_stats.stops_wait++;
+                g_st = ST_WAIT;
+                g_wk = WK_IRQ;
+                if (g_stop_head && g_stop_head->pace) g_pw_armed = 0; /* the game's frames go on: no more probes */
+                continue;
             case FW_POLL: g_fast_stats.stops_poll++; g_st = ST_WAIT; g_wk = WK_EVENT; continue;
             case FW_LINE: g_fast_stats.stops_bios++; g_st = ST_WAIT; g_wk = WK_LINE; continue;
             case FW_PARK: g_fast_stats.stops_park++; g_st = ST_PARK; continue;
@@ -773,6 +873,8 @@ static void enter(void) {
     g_skip_pc = ~0u;
     g_park_pc = ~0u;
     g_run_ins = 0;
+    g_pw_armed = 0;
+    g_pw_next = PW_STEP;
     g_mv = 0;
     g_mv_acc = 0;
     g_fast = 1;
@@ -827,6 +929,9 @@ int fast_init(void) {
     if (g_fps60_on) { dc_log("fast: the 60 fps option is refused in fast mode\n"); return 0; }
     table_build();
     self_check();
+    /* the probe's observing interpreter (its handler table) is made now, not at the first yield */
+    if (g_fast_proven && !idle_probe_ready()) g_fast_proven = 0;
+    dc_log("fast: proven waits %s\n", g_fast_proven ? "on (a wait found at a yield parks at once)" : "off");
     return 1;
 }
 
@@ -854,6 +959,14 @@ void fast_report(void (*out)(const char *line)) {
              (unsigned long long)s->lines, (unsigned long long)s->yields, (unsigned long long)s->yields_gameplay,
              (unsigned long long)s->nonwait_ends, (unsigned long long)s->nonwait_gameplay, (unsigned long long)s->watchdog,
              (unsigned long long)s->movie_fields, (unsigned long long)s->movie_events);
+    out(b);
+    /* proven waits: parks, probes, and the probes that proved nothing by reason (idle_skip_reason) */
+    int n = snprintf(b, sizeof b, "fast: proven waits: %llu parks, %llu probes; not proven:",
+                     (unsigned long long)s->proven_parks, (unsigned long long)s->probes);
+    for (int r = 0; r <= IS_PROBE_HEAD + 1 && n > 0 && n < (int)sizeof b - 24; r++)
+        if (g_pw_fail[r])
+            n += snprintf(b + n, sizeof b - (size_t)n, " %s %llu", r <= IS_PROBE_HEAD ? idle_skip_reason(r) : "?",
+                          (unsigned long long)g_pw_fail[r]);
     out(b);
 }
 

@@ -41,6 +41,8 @@ static u32 g_clock_reads; /* F_CLOCK block reads (vmu.h) */
 static u8 g_lcd[192];
 static u32 g_lcd_gen;
 int g_vmu_log;
+const u8 *g_vmu_minfo; /* vmu.h */
+int g_vmu_storage_only; /* vmu.h */
 
 static void put16(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
 
@@ -96,6 +98,17 @@ void vmu_plug(int plugged) {
     if (g_plugged && !g_have_img) vmu_set_image(NULL);
 }
 int vmu_plugged(void) { return g_plugged; }
+void vmu_reset(void) {
+    g_plugged = 0;
+    g_have_img = 0;
+    memset(g_img, 0, sizeof g_img);
+    g_writes = 0;
+    g_last_wblock = 0xFFFFFFFFu;
+    g_last_wphase = 0;
+    g_clock_reads = 0;
+    memset(g_lcd, 0, sizeof g_lcd);
+    g_lcd_gen = 0;
+}
 const u8 *vmu_image(void) { return g_img; }
 u32 vmu_writes(void) { return g_writes; }
 u32 vmu_clock_reads(void) { return g_clock_reads; }
@@ -143,6 +156,10 @@ static u32 devinfo(u32 *out) {
         0x00410F00u, /* storage: 1 partition, 512-byte blocks, 1 read / 4 write accesses (bytes 00 0F 41 00) */
     };
     memcpy(info, w, 16);
+    if (g_vmu_storage_only) { /* the cold boot's card: a storage unit only (vmu.h) */
+        const u32 s[4] = {F_STORAGE, w[3], 0, 0};
+        memcpy(info, s, 16);
+    }
     info[16] = 0xFF;  /* area code: all regions */
     info[17] = 0;     /* connector direction */
     memcpy(info + 18, "Visual Memory                 ", 30);
@@ -200,6 +217,7 @@ static u32 vmu_cmd(u32 cmd, const u32 *in, u32 nin, u32 *out, u32 *nout, u32 rtc
     case 10: /* GET_MEMORY_INFO */
         if (func != F_STORAGE) return R_BADFUNC;
         out[0] = F_STORAGE;
+        if (g_vmu_minfo) { put_bytes(out + 1, g_vmu_minfo, 24); *nout = 7; return R_DATA; } /* the cold boot's card */
         put_bytes(out + 1, g_img + 255 * VMU_BLOCK + 0x40, 24);
         *nout = 7;
         return R_DATA;

@@ -7,10 +7,12 @@
 #   --quick          a first playable set sooner: three short warp-bot chains instead of all (tools/make_set.sh
 #                    --quick). Run setup.sh again later without it to add the rest
 #   --snapshot DIR   the folder with postpal-main-ram.bin and boot.bin (default: SA_CONTENT, else the newest folder
-#                    the Sonic Adventure Recompiled installer wrote)
+#                    the Sonic Adventure Recompiled installer wrote, else the one this script makes from your disc in
+#                    build/snapshot)
 #   --sd DIR         put the SD card's files into DIR instead of dist/sdcard (for example the card itself, E:/).
 #                    Only adds or replaces this app's files; never deletes anything there
-#   --check          only check the programs, the disc and the snapshot, then stop
+#   --check          check the programs, the disc and the snapshot, then stop (when no snapshot is given or found,
+#                    this makes it from the disc first, as a full run does)
 #
 # The steps, in order; each one is skipped or resumes when its work is done, so after a stop or Ctrl+C run the same
 # command again:
@@ -199,20 +201,43 @@ step_disc() {
 }
 
 # ---------------------------------------------------------------- snapshot
-# The RAM snapshot (postpal-main-ram.bin, plus boot.bin for the PC steps). Today it comes from the installer of the
-# PC project Sonic Adventure Recompiled, run once with your disc. A tool that makes the snapshot from the disc
-# itself would replace this function: it must leave CONTENT naming a folder with both files.
+# The RAM snapshot (postpal-main-ram.bin, plus boot.bin for the PC steps). A folder that holds one wins: --snapshot,
+# SA_CONTENT, or the newest one the installer of the PC project Sonic Adventure Recompiled wrote on this PC (the
+# maintainer's references were made on that one). With none, the PC runner makes it from the disc (SA_COLDBOOT,
+# source/core/hw/coldboot.c) into build/snapshot, with an interpreter-only runner (an empty table folder: no
+# generated code needed), about a minute with the runner build; the 3DS apps' first start makes the same file.
 step_snapshot() {
   say "snapshot: looking for the RAM snapshot"
-  sa_content   # CONTENT: SA_CONTENT (--snapshot, tools/local.env), else the installer's newest content-* folder
+  sa_content   # CONTENT: SA_CONTENT (--snapshot, tools/local.env), else the installer's newest content-* folder,
+               # else build/snapshot (checked below like a folder this run makes)
+  [ -n "$CONTENT" ] && [ "$(cd "$CONTENT" 2>/dev/null && pwd)" = "$REPO/build/snapshot" ] && CONTENT=
   if [ -z "$CONTENT" ]; then
-    echo
-    echo "MISSING: the RAM snapshot postpal-main-ram.bin"
-    echo "  Run the installer of Sonic Adventure Recompiled (https://github.com/sonicfreak1337/SARecomp, release"
-    echo "  v0.50.0-beta.1 is tested) and give it your disc. It writes the snapshot into"
-    echo "  %LOCALAPPDATA%\\SARecomp\\experimental-content\\content-<numbers>\\, where this script finds it."
-    echo "  Elsewhere: tools/setup.sh ... --snapshot <that folder>"
-    again snapshot
+    CONTENT=$REPO/build/snapshot
+    # one made here by an earlier run counts only when it is whole and the expected image (an interrupted run can
+    # leave a short or a different one); what a failed run leaves (the image, its diagnosis dump) goes
+    local made="postpal-main-ram.bin postpal-main-ram.bin.tmp boot.bin ip.bin coldboot-ram-at-end.bin
+                coldboot-ram-different.bin coldboot-cpu.txt coldboot-io.txt"
+    if [ -f "$CONTENT/postpal-main-ram.bin" ] && [ -f "$CONTENT/boot.bin" ] &&
+       ! "$PYTHON" -I tools/disc/checkdisc.py --snapshot "$(cygpath -m "$CONTENT")" --prepared > /dev/null 2>&1; then
+      say "snapshot: the one an earlier run left in build/snapshot is not whole; making it again"
+      (cd "$CONTENT" && rm -f $made)
+    fi
+    if [ ! -f "$CONTENT/postpal-main-ram.bin" ] || [ ! -f "$CONTENT/boot.bin" ]; then
+      say "snapshot: none given or found; making it from your disc (about a minute, most of it building the PC runner)"
+      mkdir -p build/snapshot-runner "$CONTENT" || again snapshot
+      (cd "$CONTENT" && rm -f $made)
+      RECOMP_DIR=build/snapshot-runner/none OUT=build/snapshot-runner/sarecomp-host.exe \
+        tools/run_host.sh --build-only > build/snapshot-runner/build.log 2>&1 ||
+        { tail -5 build/snapshot-runner/build.log; echo "  (the whole log: build/snapshot-runner/build.log)"; again snapshot; }
+      SA_COLDBOOT="$(cygpath -m "$CONTENT")" build/snapshot-runner/sarecomp-host.exe x "$SA_GDI" \
+        > build/snapshot-runner/coldboot.log 2>&1 ||
+        { tail -5 build/snapshot-runner/coldboot.log; echo "  (the whole log: build/snapshot-runner/coldboot.log)"
+          (cd "$CONTENT" && rm -f $made); again snapshot; }
+      grep -q 'expected [0-9A-F]*: equal' build/snapshot-runner/coldboot.log ||
+        { grep 'coldboot: stop' build/snapshot-runner/coldboot.log; echo "  the snapshot made from this disc is not the expected one";
+          (cd "$CONTENT" && rm -f $made); again snapshot; }
+      echo "  made $CONTENT/postpal-main-ram.bin"
+    fi
   fi
   CONTENT=$(cygpath -m "$CONTENT")
   "$PYTHON" -I tools/disc/checkdisc.py --snapshot "$CONTENT" | sed 's/^/  /'

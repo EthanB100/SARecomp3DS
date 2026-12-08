@@ -61,6 +61,8 @@
 #include "core/hw/mem.h"
 #include "core/hw/dc_hw.h"
 #include "core/natives/ninja_native.h" /* recomp_code_ok */
+#include "core/fast/fast.h"            /* fast_probe_head (the fast runtime's probe) */
+extern int g_sr_unmasked;              /* sh4.c (put back after a probe) */
 
 #include <stdlib.h>
 
@@ -104,60 +106,67 @@ static void v_line(u32 l) {
     g_vl_n++;
 }
 
+/* the fast runtime's probe (idle_probe_pass): set for its one slice. In a probe nothing may change outside the CPU
+ * and the saved lines (it is rolled back): an access the certificate refuses does not happen at all. */
+static int g_is_probe, g_probe_r;
+
 /* Before a store of `size` bytes at a: main RAM saves the touched lines,
  * anything else fails the pass (the store itself still happens, through the
- * normal accessor). */
-static void v_store(u32 a, u32 size) {
+ * normal accessor; in a probe it does not, nor a store to a watched code line
+ * or to a line that could not be saved). Returns 1 when the store happens. */
+static int v_store(u32 a, u32 size) {
     if (LIKELY(MEM_RAM(a))) {
+        if (UNLIKELY(g_is_probe) && !MEM_STORE_FAST(a)) { v_fail(IS_REJ_CODE); return 0; }
         u32 off = a & (RAM_SIZE - 1), last = (off + size - 1) & (RAM_SIZE - 1);
         v_line(off >> 5);
         if ((last >> 5) != (off >> 5)) v_line(last >> 5);
-        return;
+        return !(g_is_probe && g_v_fail);
     }
     v_fail((a >> 26) == (0xE0000000u >> 26) ? IS_REJ_SQ : IS_REJ_SLOW_STORE);
+    return !g_is_probe;
 }
 
 /* A read outside main RAM: only TSTR (part of the certificate) and the
  * counter of a stopped TMU channel (only a guest write changes it) keep the
- * pass's inputs fixed. Same decode as area_read: P4, or its area-7 mirror. */
-static void v_slow_read(u32 a) {
+ * pass's inputs fixed. Same decode as area_read: P4, or its area-7 mirror.
+ * Returns 1 when the read happens (in a probe a refused read does not: it
+ * reads 0, and the probe is rolled back). */
+static int v_slow_read(u32 a) {
     u32 p = a & 0x1FFFFFFFu;
     u32 x = a >= 0xE0000000u ? a : p >= 0x1C000000u ? (p | 0xE0000000u) : 0;
     if (x >= 0xFF000000u) {
         u32 r = x & 0xFFFFFFFCu;
-        if (r == 0xFFD80004u) return;
+        if (r == 0xFFD80004u) return 1;
         for (u32 n = 0; n < 3; n++)
-            if (r == 0xFFD8000Cu + 12u * n && !((g_v_tstr >> n) & 1)) return;
+            if (r == 0xFFD8000Cu + 12u * n && !((g_v_tstr >> n) & 1)) return 1;
     }
     v_fail(IS_REJ_SLOW_READ);
+    return !g_is_probe;
 }
 
 static inline u8 vr8(u32 a) {
     if (LIKELY(MEM_RAM(a))) return *MEM_RAM_PTR(a);
-    v_slow_read(a);
-    return mem_read8_slow(a);
+    return v_slow_read(a) ? mem_read8_slow(a) : 0;
 }
 static inline u16 vr16(u32 a) {
     if (LIKELY(MEM_RAM(a))) { u16 v; memcpy(&v, MEM_RAM_PTR(a), 2); return v; }
-    v_slow_read(a);
-    return mem_read16_slow(a);
+    return v_slow_read(a) ? mem_read16_slow(a) : 0;
 }
 static inline u32 vr32(u32 a) {
     if (LIKELY(MEM_RAM(a))) { u32 v; memcpy(&v, MEM_RAM_PTR(a), 4); return v; }
-    v_slow_read(a);
-    return mem_read32_slow(a);
+    return v_slow_read(a) ? mem_read32_slow(a) : 0;
 }
 /* the handlers' counted stores (sh4_ops.h sh4_write8 etc.), observed */
-static inline void vw8(Sh4 *c, u32 a, u8 v) { v_store(a, 1); c->mem_stores++; (void)mem_w8(a, v); }
-static inline void vw16(Sh4 *c, u32 a, u16 v) { v_store(a, 2); c->mem_stores++; (void)mem_w16(a, v); }
-static inline void vw32(Sh4 *c, u32 a, u32 v) { v_store(a, 4); c->mem_stores++; (void)mem_w32(a, v); }
+static inline void vw8(Sh4 *c, u32 a, u8 v) { int ok = v_store(a, 1); c->mem_stores++; if (ok) (void)mem_w8(a, v); }
+static inline void vw16(Sh4 *c, u32 a, u16 v) { int ok = v_store(a, 2); c->mem_stores++; if (ok) (void)mem_w16(a, v); }
+static inline void vw32(Sh4 *c, u32 a, u32 v) { int ok = v_store(a, 4); c->mem_stores++; if (ok) (void)mem_w32(a, v); }
 static inline u16 vfetch16(u32 a) {
     if (UNLIKELY((a & 0x1C000000u) != 0x0C000000u)) v_fail(IS_REJ_FETCH);
     return mem_fetch16(a);
 }
 static void vsq_flush(u32 a) {
     v_fail(IS_REJ_SQ);
-    mem_sq_flush(a);
+    if (!g_is_probe) mem_sq_flush(a);
 }
 
 /* The handlers of sh4_ops.h once more, with the accessors above; the delay
@@ -347,7 +356,16 @@ int idle_skip_lookup(u32 pc, RecompFront *fe) {
 
 /* ---- verification --------------------------------------------------------------- */
 
+#if !defined(__3DS__)
+int g_is_probe_unsafe; /* host negative control only (idle_skip.h) */
+#endif
+
 static void v_end_fail(int r) {
+    if (g_is_probe) { /* the probe's own result: no statistics, no back-off (those are the exact skip's) */
+        g_is_mode = IS_OFF;
+        g_probe_r = -(r + 1);
+        return;
+    }
     g_is_mode = IS_OFF;
     g_is_stats.rej[r]++;
     g_backoff = IS_BACKOFF;
@@ -368,7 +386,6 @@ static void v_start(const Sh4 *c) {
     g_vl_n = 0;
     g_v_fail = 0;
     g_is_mode = IS_VERIFY;
-    g_is_stats.verifies++;
 }
 
 /* Skip mode from here: nothing may be pending (it would be taken now). */
@@ -403,19 +420,54 @@ static void v_finish(Sh4 *c) {
     if (!TEST_ROLL(4)) skip_enter(c);
 }
 
+/* The probe at an arrival at P (not the first instruction): 1 = the probe ended (proven, or failed), 0 = go on.
+ * The proof is v_finish's, with one difference: an arrival whose registers or stored lines differ from the start
+ * (an inner loop through P, a pass that consumed a change) is not a failure, the observation goes on to the next
+ * arrival within IS_MAX_PASS instructions. Whatever arrival matches proves the same thing: the instructions from
+ * the start to it, run from this state, end in this state. */
+static int probe_arrival(Sh4 *c) {
+    if (g_is_accepts != g_v.accepts) { v_end_fail(IS_REJ_IRQ); return 1; }
+    if (c->code_gen != g_v.code_gen) { v_end_fail(IS_REJ_CODE); return 1; }
+    if (memcmp(g_sq, g_v.sq, sizeof g_v.sq) || dc_tmu_tstr() != g_v.tstr) { v_end_fail(IS_REJ_IDLE); return 1; }
+#if !defined(__3DS__)
+    if (g_is_probe_unsafe) { g_is_mode = IS_OFF; g_probe_r = 1; return 1; } /* the negative control: no state check */
+#endif
+    if (!cpu_eq(c, &g_v.cpu) || !idle_eq(c, &g_v.idle)) return 0;
+    for (u32 i = 0; i < g_vl_n; i++)
+        if (memcmp(g_vl_data[i], g_ram_arr + (g_vl_line[i] << 5), 32)) return 0;
+    g_is_mode = IS_OFF;
+    g_probe_r = 1;
+    return 1;
+}
+
 /* The observing interpreter: the loop body of sh4_run's interpreter path,
  * until the slice ends, the pass returns to its head, or the observation
  * fails (the instruction that failed it has run, exactly as interpreted;
  * the normal loop simply continues). Checks that would change what the
  * interpreter does (HLE, a trap) fail before the instruction. */
 void idle_verify_run(Sh4 *c) {
-    if (g_is_accepts != g_v.accepts) { v_end_fail(IS_REJ_IRQ); return; }
+    if (g_is_accepts != g_v.accepts) {
+        v_end_fail(IS_REJ_IRQ);
+        if (g_is_probe) c->stop = 1; /* every way out of a probe stops sh4_run's loop (idle_probe_pass rolls back) */
+        return;
+    }
     u64 used_all = 0;
     while (c->slice_left > 0) {
         if (c->stop) { v_end_fail(IS_REJ_STOP); break; }
         u32 pc = c->pc;
-        if (pc == g_v.pc && g_v.n) { v_finish(c); break; }
+        if (pc == g_v.pc && g_v.n) {
+            if (!g_is_probe) { v_finish(c); break; }
+            if (probe_arrival(c)) break;
+        }
         if (g_v.n >= IS_MAX_PASS) { v_end_fail(IS_REJ_LONG); break; }
+#if FAST_RT
+        /* the probe never runs over a stop point of the fast runtime: there its own rules apply (fast_sync_hit) */
+        if (UNLIKELY(g_is_probe) && fast_probe_head(pc)) {
+            g_is_mode = IS_OFF;
+            g_probe_r = -(IS_PROBE_HEAD + 1);
+            break;
+        }
+#endif
         if (UNLIKELY((pc & 0xFFFFF000u) == 0x8C001000u) && g_hle_page[(pc & 0xFFF) >> 1]) { v_end_fail(IS_REJ_HLE); break; }
         if ((pc & 0x1C000000u) != 0x0C000000u) { v_end_fail(IS_REJ_FETCH); break; }
         u16 op = mem_fetch16(pc);
@@ -430,6 +482,9 @@ void idle_verify_run(Sh4 *c) {
         g_v.n += used;
         used_all += used;
         if (UNLIKELY(c->irq_dirty)) {
+            /* (a probe never asks: the fast runtime's interrupt rules have side effects; it is rolled back. A stop,
+             * sh4_stop, sets irq_dirty too: named as the stop it is) */
+            if (g_is_probe) { v_end_fail(c->stop ? IS_REJ_STOP : IS_REJ_IRQ); break; }
             c->irq_dirty = 0;
             if (sh4_check_interrupts(c)) { v_end_fail(IS_REJ_IRQ); break; }
         }
@@ -438,7 +493,44 @@ void idle_verify_run(Sh4 *c) {
          * another alignment: never certify a pass that raised one */
         if (UNLIKELY(c->stop)) { v_end_fail(IS_REJ_STOP); break; }
     }
+    if (UNLIKELY(g_is_probe)) {
+        /* the probe ends with its observation (sh4_run's loop stops here; idle_probe_pass rolls everything back) */
+        if (g_is_mode != IS_VERIFY) c->stop = 1;
+        return;
+    }
     g_is_stats.verify_insns += used_all;
+}
+
+int idle_probe_ready(void) { return vops_init(); }
+
+/* The fast runtime's proof of a wait (idle_skip.h). The pass runs in the observing interpreter inside one slice of
+ * sh4_run (its FPU set-up), then everything it changed is put back: the CPU structure, the stored lines (saved before
+ * their first store), the unmask flag and the counters it moved. Nothing else can have changed: in a probe a store
+ * outside plain main RAM, a refused read, a store-queue flush and an interrupt check do not happen, and HLE calls
+ * and traps fail before they run. */
+int idle_probe_pass(Sh4 *c) {
+    if (g_is_mode != IS_OFF || c->irq_dirty || c->sleeping || !vops_init()) return -(IS_REJ_STOP + 1);
+    static Sh4 save;
+    save = *c;
+    int unm = g_sr_unmasked;
+    u32 accepts = g_is_accepts, hle = g_is_hle;
+    s32 slice = g_sh4_slice;
+    v_start(c);
+    g_is_probe = 1;
+    g_probe_r = 0;
+    sh4_run(c, IS_MAX_PASS + 4); /* the observation ends inside it: back at P, a failure, or IS_MAX_PASS */
+    if (g_is_mode == IS_VERIFY) { /* (cannot happen: the slice outlasts IS_MAX_PASS) */
+        g_is_mode = IS_OFF;
+        if (!g_probe_r) g_probe_r = -(IS_REJ_LONG + 1);
+    }
+    g_is_probe = 0;
+    for (u32 i = g_vl_n; i-- > 0;) memcpy(g_ram_arr + (g_vl_line[i] << 5), g_vl_data[i], 32);
+    *c = save;
+    g_sr_unmasked = unm;
+    g_is_accepts = accepts;
+    g_is_hle = hle;
+    g_sh4_slice = slice;
+    return g_probe_r;
 }
 
 /* ---- skip mode ------------------------------------------------------------------ */
@@ -523,6 +615,7 @@ static int arrival(Sh4 *c) {
     if (!clean) return 0;
     s32 before = c->slice_left;
     v_start(c);
+    g_is_stats.verifies++; /* the exact skip's verifications (a probe's v_start is not one) */
     idle_verify_run(c);
     return c->slice_left != before;
 }
@@ -553,7 +646,7 @@ static void is_wrap(Sh4 *c) {
 const char *idle_skip_reason(int r) {
     static const char *const names[IS_REJ_N] = {"irq", "hle", "stop", "trap", "long", "slowread", "slowstore", "sq",
                                                 "lines", "fetch", "ram", "cpu", "idle", "code", "pending", "reset"};
-    return r >= 0 && r < IS_REJ_N ? names[r] : "?";
+    return r >= 0 && r < IS_REJ_N ? names[r] : r == IS_PROBE_HEAD ? "head" : "?";
 }
 
 #else /* NO_IDLE_SKIP */
@@ -564,5 +657,10 @@ void idle_verify_run(Sh4 *c) { (void)c; }
 void idle_skip_field_end(Sh4 *c) { (void)c; }
 void idle_skip_reset(void) {}
 const char *idle_skip_reason(int r) { (void)r; return "?"; }
+int idle_probe_pass(Sh4 *c) { (void)c; return -(IS_REJ_STOP + 1); }
+int idle_probe_ready(void) { return 0; }
+#if !defined(__3DS__)
+int g_is_probe_unsafe;
+#endif
 
 #endif

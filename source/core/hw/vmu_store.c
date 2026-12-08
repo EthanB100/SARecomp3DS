@@ -26,6 +26,10 @@ static struct {
     u32 saved_writes, last_writes, last_change;
     u32 fails, next_try;
     int gave_up, cut_logged;
+    /* vmu_store_close_step: a save was under way when the close was asked (it answered VS_CLOSE_WAIT once). From then
+     * on only that save, ended by its own FAT block, may be written (vmu_store_close_step's rule 1). */
+    int close_wait, quiet_logged;
+    int copied; /* vmu_store_copy has made this session's copy */
 } s;
 
 static void say(int alert, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -204,7 +208,8 @@ static const char *save_once(int *conflict) {
     return err;
 }
 
-static void attempt(u32 frame, const char *why) {
+/* final: the file is closed after this attempt (vmu_store_close_step), so a failure gets no further try */
+static void attempt(u32 frame, const char *why, int final) {
     u32 w = vmu_writes();
     int conflict;
     const char *err = save_once(&conflict);
@@ -225,7 +230,15 @@ static void attempt(u32 frame, const char *why) {
         return;
     }
     s.fails++;
-    if (s.fails >= VS_MAX_TRIES) {
+    if (final) { /* the badge keeps SAVE ERR for the session (VS_ST_RETRY): nothing retries it */
+        s.status = VS_ST_RETRY;
+        say(1, "frame %lu: saving %s FAILED (%s), attempt %lu: the file is closed now, %s keeps the previous complete save",
+            (unsigned long)frame, nm(VS_BIN), err, (unsigned long)s.fails, nm(VS_BIN));
+    } else if (s.close_wait) { /* the close step follows in this same frame and makes the one more attempt */
+        s.status = VS_ST_RETRY;
+        say(1, "frame %lu: saving %s FAILED (%s), attempt %lu: one more try now, then the file is closed", (unsigned long)frame,
+            nm(VS_BIN), err, (unsigned long)s.fails);
+    } else if (s.fails >= VS_MAX_TRIES) {
         s.gave_up = 1;
         s.status = VS_ST_OFF;
         say(1, "frame %lu: saving %s FAILED (%s), attempt %lu: no more tries until the game saves again", (unsigned long)frame,
@@ -260,12 +273,26 @@ int vmu_store_frame(u32 frame) {
      * write for VS_QUIET frames. */
     int finished = vmu_save_finished();
     if (!finished && frame - s.last_change < VS_QUIET) return 0;
+    if (!finished && s.close_wait) return 0; /* closing: a save that ended by the quiet rule is not written (close_step) */
     if (s.fails && (s32)(frame - s.next_try) < 0) return 0;
-    attempt(frame, finished ? "game save finished" : "game save over");
+    attempt(frame, finished ? "game save finished" : "game save over", 0);
     return 1;
 }
 
-int vmu_store_flush(u32 frame, int exiting) {
+/* closing (s.close_wait): the save under way at the close has ended without its FAT block (the quiet rule): it may be
+ * cut short, so it is never written. 1 if that is the case now (logged once). */
+static int quiet_ended_under_close(u32 frame) {
+    if (!s.close_wait || s.last_writes == s.saved_writes || vmu_save_finished()) return 0;
+    if (!s.quiet_logged) {
+        s.quiet_logged = 1;
+        say(1, "frame %lu: the game's save under way at the first warp ended without its last block (no block write for"
+            " %u frames): it may be cut short, so it is NOT written, %s keeps the previous complete save",
+            (unsigned long)frame, (unsigned)VS_QUIET, nm(VS_BIN));
+    }
+    return 1;
+}
+
+static int flush(u32 frame, int exiting, const char *why, int final) {
     if (!s.rw) return 0;
     track(frame);
     if (s.last_writes == s.saved_writes) return 0;
@@ -280,6 +307,86 @@ int vmu_store_flush(u32 frame, int exiting) {
         }
         return 0;
     }
-    attempt(frame, exiting ? "exit" : "suspend");
+    if (quiet_ended_under_close(frame)) return 0;
+    attempt(frame, why, final);
     return 1;
+}
+
+int vmu_store_flush(u32 frame, int exiting) { return flush(frame, exiting, exiting ? "exit" : "suspend", 0); }
+
+int vmu_store_saving(u32 frame) {
+    if (!s.rw) return 0;
+    track(frame);
+    return s.last_writes != s.saved_writes && !vmu_save_finished() && frame - s.last_change < VS_QUIET;
+}
+
+int vmu_store_close_step(u32 frame, u32 since, u32 max_wait) {
+    if (!s.rw) return VS_CLOSE_NOW;
+    if (vmu_store_saving(frame)) {
+        s.close_wait = 1;
+        if (frame - since < max_wait) return VS_CLOSE_WAIT;
+        say(0, "frame %lu: the game's save was still under way %lu frames after the first warp asked to close the file: "
+            "that save is NOT written, %s keeps the previous complete save", (unsigned long)frame, (unsigned long)max_wait,
+            nm(VS_BIN));
+        return VS_CLOSE_CAP;
+    }
+    if (quiet_ended_under_close(frame)) return VS_CLOSE_QUIET;
+    /* the save has ended (by its FAT block, or before the close was asked): one attempt whatever the backoff says,
+     * never a retry */
+    return flush(frame, 0, "close", 1) ? VS_CLOSE_WROTE : VS_CLOSE_NOW;
+}
+
+int vmu_store_pending(u32 frame) {
+    if (!s.rw) return 0;
+    track(frame);
+    return s.last_writes != s.saved_writes && !s.gave_up;
+}
+
+/* vmu_store_copy's file steps (the image cur, hash h): NULL on success; *kept = 1 when VS_COPY already held the file */
+static const char *copy_steps(const u8 *cur, u32 h, u8 *chk, int *kept) {
+    int c = s.io->read(VS_COPY, NULL);
+    if (c != VS_OK && c != VS_MISSING) return "cannot check the previous copy";
+    /* a copy that already holds this file stays: no new generation, so the older one is not pushed out */
+    if (c == VS_OK && s.io->read(VS_COPY, chk) == VS_OK && vmu_hash_of(chk) == h) { *kept = 1; return NULL; }
+    if (!s.io->write(VS_COPY_TMP, cur)) return "cannot write the copy";
+    if (s.io->read(VS_COPY_TMP, chk) != VS_OK || vmu_hash_of(chk) != h) return "the copy does not read back correctly";
+    /* the older generation goes only now, after the new one has been read back */
+    if (c == VS_OK && !s.io->move(VS_COPY, VS_COPY_OLD)) return "cannot keep the previous copy";
+    if (!s.io->move(VS_COPY_TMP, VS_COPY)) return "cannot rename the copy";
+    if (s.io->read(VS_COPY, chk) != VS_OK || vmu_hash_of(chk) != h) return "the renamed copy does not read back correctly";
+    return NULL;
+}
+
+int vmu_store_copy(u32 frame) {
+    if (s.copied) return VS_COPY_DONE;
+    if (!s.io || !s.rw || !s.io->move) return VS_COPY_NONE;
+    if (!s.disk_exists && s.tmp != TMP_DONE) return VS_COPY_NONE; /* a new card, never saved: no file to keep */
+    u8 *cur = (u8 *)malloc(VMU_SIZE), *chk = (u8 *)malloc(VMU_SIZE);
+    const char *err = NULL;
+    u32 h = 0;
+    int kept = 0;
+    if (!cur || !chk) err = "out of memory";
+    else {
+        int r = s.io->read(VS_BIN, cur);
+        if (r == VS_MISSING) err = "the file is missing";
+        else if (r != VS_OK) err = "cannot read the file";
+        else if (!s.disk_exists || (h = vmu_hash_of(cur)) != s.disk_hash) err = "the file was changed outside this session";
+        else err = copy_steps(cur, h, chk, &kept);
+    }
+    free(cur);
+    free(chk);
+    if (err) {
+        say(0, "frame %lu: copying %s to %s before the first skip FAILED (%s): that skip is not taken", (unsigned long)frame,
+            nm(VS_BIN), nm(VS_COPY), err);
+        return VS_COPY_FAILED;
+    }
+    s.copied = 1;
+    if (kept) {
+        say(0, "frame %lu: %s already holds %s (hash %08lX): kept as the copy before the first skip of this session",
+            (unsigned long)frame, nm(VS_COPY), nm(VS_BIN), (unsigned long)h);
+        return VS_COPY_DONE;
+    }
+    say(0, "frame %lu: copied %s to %s before the first skip of this session (hash %08lX; the copy before it is %s)",
+        (unsigned long)frame, nm(VS_BIN), nm(VS_COPY), (unsigned long)h, nm(VS_COPY_OLD));
+    return VS_COPY_DONE;
 }

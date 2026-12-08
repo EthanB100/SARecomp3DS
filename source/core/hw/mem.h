@@ -67,6 +67,7 @@ void mem_code_write_range(u32 off, u32 len);  /* DMA-style write over main-RAM o
 extern u32 g_sq[16];
 
 int mem_init(void);
+int mem_init_keep(int keep_ram); /* mem_init without clearing main RAM when keep_ram */
 
 u8  mem_read8_slow(u32 a);
 u16 mem_read16_slow(u32 a);

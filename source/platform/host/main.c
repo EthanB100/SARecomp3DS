@@ -22,6 +22,7 @@
 #include "core/fast/irqsync.h"
 #include "core/census.h"
 #include "core/fast/fast.h"
+#include "core/hw/coldboot.h"
 /* which generated set this runner links, for the fast log's engine line (docs/design/fast-generated-set.md) */
 #if defined(SA_FAST_SLICES)
 #define HOST_FAST_TABLES "untimed-slices"
@@ -415,6 +416,8 @@ static int g_replay_lag_eff, g_replay_lag_step; /* its "effective E" and "step S
 /* "engine: fast <abi> ..." of the session (the fast engine's log, core fast.h): -1 none (the exact engine's log) */
 static int g_replay_fast_abi = -1;
 static int g_replay_sound_real; /* "engine: fast ... sound=real": recorded with the real-time sound clock */
+/* "fast: proven waits on|off" of the session (core fast.h): 1, 0, or -1 none (a log from before the rule: off) */
+static int g_replay_proven = -1;
 /* The recorded session's "hash: frame N cpu ram aram" checkpoints, poke: and
  * warp: arrival lines are read by warprun.c (core/game/replog.c, growable). */
 
@@ -434,6 +437,11 @@ static int load_replay(const char *path) {
         else if (sscanf(line, "engine: fast %d", &vm) == 1) {
             if (g_replay_fast_abi < 0) g_replay_fast_abi = vm;
             if (strstr(line, " sound=real")) g_replay_sound_real = 1;
+        }
+        else if (!strncmp(line, "fast: proven waits on", 21) && (line[21] == ' ' || line[21] == '\n' || line[21] == '\r')) {
+            if (g_replay_proven < 0) g_replay_proven = 1;
+        } else if (!strncmp(line, "fast: proven waits off", 22)) {
+            if (g_replay_proven < 0) g_replay_proven = 0;
         }
         else if (sscanf(line, "fps60: mode %d video %*d from %u", &vm, &fr) == 2) {
             if (g_replay_fps60 < 0) { g_replay_fps60 = vm; g_replay_fps60_from = fr; }
@@ -883,7 +891,26 @@ int main(int argc, char **argv) {
     /* SA_NO_FUNCS=1: no function tier (core recomp_func.h), the blocks only. Read before dc_boot, whose
      * recomp_init resolves the tier (read after it, it would do nothing) */
     if (env_on("SA_NO_FUNCS")) g_recomp_func_enabled = 0;
+    /* SA_COLDBOOT=<folder>: make the RAM snapshot from the disc alone (coldboot.c), then exit; argv[1] is unused */
+    if (getenv("SA_COLDBOOT")) { int coldboot_main(const char *gdi, const char *dir); return coldboot_main(argv[2], getenv("SA_COLDBOOT")); }
+    /* SA_PREPARE=1 and no postpal-main-ram.bin in the content folder: the 3DS apps' first-start route (core
+     * coldboot.h), the image prepared from the disc, checked, written there (or kept in memory when it cannot be),
+     * then the start as usual. Without the switch, or with the file there (even one that cannot be read), nothing
+     * of it runs: a mistyped content folder fails as before. */
+    if (env_on("SA_PREPARE") && cold_image_absent(argv[1])) {
+        printf("prepare: no %s/postpal-main-ram.bin: preparing the game from the disc\n", argv[1]);
+        {
+            u32 fnv = 0;
+            int st = cold_make_file(argv[1], argv[2], NULL, NULL, &fnv);
+            if (st != COLD_WRITTEN && st != COLD_IN_MEMORY) return 2;
+            if (st == COLD_IN_MEMORY) {
+                if (!dc_boot_ram(argv[2])) return 2;
+                goto booted;
+            }
+        }
+    }
     if (!dc_boot(argv[1], argv[2])) return 2;
+booted:
     /* SA_WALK_FUZZ=n: the collision list walks' forged test through the natives (walkcheck.c), then exit */
     if (getenv("SA_WALK_FUZZ")) return wcf_fuzz(atol(getenv("SA_WALK_FUZZ"))) ? 1 : 0;
 #if MOVIE_NATIVE_ON
@@ -912,6 +939,7 @@ int main(int argc, char **argv) {
     g_line_hook = sample_pc;
     g_prof = env_on("SA_PROF");
     int statelog = env_on("SA_STATELOG");
+    int statelog_regs = statelog && env_on("SA_STATELOG_REGS"); /* one more line per field: "regs F H" */
     g_state_extra = statelog; /* TA and mixer hashes accumulate from the first frame */
     if (env_on("SA_TRACE_BLOCKS")) {
         g_tb_index = (u32 *)calloc(TB_INDEX, 4);
@@ -1214,6 +1242,29 @@ int main(int argc, char **argv) {
                 g_fast_movie_clock = 0;
                 printf("fast: SA_FAST_MOVIE=off: no movie clock (diagnosis)\n");
             }
+            /* proven waits (fast.h): a replay runs in its session's state (its "fast: proven waits on|off" line; none:
+             * a log from before the rule, off), as for the video mode; SA_FAST_PROVEN overrides */
+            if (getenv("SA_REPLAY") && !getenv("SA_FAST_PROVEN")) {
+                g_fast_proven = g_replay_proven > 0;
+                printf("replay: proven waits %s\n", g_replay_proven > 0 ? "on (recorded)"
+                                                    : g_replay_proven == 0 ? "off (recorded)"
+                                                                           : "off (none recorded: a log from before the rule)");
+            } else if (getenv("SA_REPLAY") && g_replay_proven >= 0 && env_on("SA_FAST_PROVEN") != (g_replay_proven > 0))
+                printf("replay: recorded with proven waits %s, SA_FAST_PROVEN overrides\n", g_replay_proven ? "on" : "off");
+            if (getenv("SA_FAST_PROVEN")) { /* proven waits (fast.h): 0 = off, unsafe = the negative control */
+                const char *v = getenv("SA_FAST_PROVEN");
+                if (!strcmp(v, "unsafe")) {
+                    g_is_probe_unsafe = 1;
+                    printf("fast: SA_FAST_PROVEN=unsafe: any pass back at its start parks (a negative control)\n");
+                } else if (!env_on("SA_FAST_PROVEN")) {
+                    g_fast_proven = 0;
+                    printf("fast: SA_FAST_PROVEN=0: no proven waits\n");
+                }
+            }
+            if (env_on("SA_FAST_OVL_OFF")) { /* diagnosis: without the Chao garden's two listed card waits */
+                g_fast_ovl_off = 1;
+                printf("fast: SA_FAST_OVL_OFF=1: the Chao garden's listed card waits are off (diagnosis)\n");
+            }
             if (env_on("SA_FAST_SNDPHASE")) g_io_read_hook = snd_phase_hook;
             { extern int g_fast_hq; if (getenv("SA_FAST_HQ")) g_fast_hq = env_on("SA_FAST_HQ"); } /* diagnosis: no raise queue */
             if (getenv("SA_FAST_SAMPLE")) { /* diagnosis: SA_FAST_SAMPLE=a-b, PC samples every 10,000 instructions in those fields */
@@ -1242,6 +1293,9 @@ int main(int argc, char **argv) {
                        " per step)\n");
             int rtsim = rtsim_init();
             if (g_flog) fprintf(g_flog, "engine: fast %d %s fast%s\n", FAST_ENGINE_ABI, HOST_FAST_TABLES, rtsim ? " sound=real" : "");
+            /* the proven waits' state in force (fast_init may have turned them off), as the 3DS log has it: a replay of
+             * this log runs in it (unsafe, the negative control, is logged as on: its runs are not to be replayed) */
+            if (g_flog) fprintf(g_flog, "fast: proven waits %s\n", g_fast_proven ? "on" : "off");
             if (rtsim && g_flog) fprintf(g_flog, "sys: audio_clock real: this session is not exactly replayable\n");
             if (g_fast_aica_line) printf("fast: SA_FAST_AICA=line: the sound side also runs by the CPU's instructions\n");
         }
@@ -1550,6 +1604,19 @@ int main(int argc, char **argv) {
             }
             /* ta/ex: the TA stream and the state the first three hashes do not cover (dc_hw.h) */
             printf("state %d %08X %08X %08X pc %08X ta %08X ex %08X\n", f, hc, hr, ha, g_cpu.pc, ht, hx);
+            if (statelog_regs) { /* the CPU's registers without its instruction count (the A/B of a speed change) */
+                u32 w[64] = {0}, h = 2166136261u;
+                memcpy(w, g_cpu.r, 16 * 4);
+                memcpy(w + 16, g_cpu.r_bank, 8 * 4);
+                w[24] = g_cpu.gbr; w[25] = g_cpu.vbr; w[26] = g_cpu.ssr; w[27] = g_cpu.spc; w[28] = g_cpu.sgr;
+                w[29] = g_cpu.dbr; w[30] = g_cpu.mach; w[31] = g_cpu.macl; w[32] = g_cpu.sr; w[33] = g_cpu.pr;
+                w[34] = g_cpu.pc; w[35] = g_cpu.fpscr; w[36] = g_cpu.fpul;
+                memcpy(w + 37, g_cpu.fr, 16 * 4);
+                memcpy(w + 53, g_cpu.xf, 8 * 4); /* (w holds 64 words: xf 0-7 here, 8-15 below) */
+                for (int i = 0; i < 64; i++) h = (h ^ w[i]) * 16777619u;
+                for (int i = 8; i < 16; i++) h = (h ^ g_cpu.xf[i]) * 16777619u;
+                printf("regs %d %08X\n", f, h);
+            }
         }
         if (getenv("SA_RAM_DUMP") && f + 1 == atoi(getenv("SA_RAM_DUMP"))) {
             extern u8 *g_ram;
@@ -1848,6 +1915,12 @@ int main(int argc, char **argv) {
     cs_close();
 #endif
     if (ppm) write_ppm(ppm);
+    /* SA_CPU_END=1: the CPU fields after the last field (comparing two starts, e.g. a cold-booted snapshot's) */
+    if (env_on("SA_CPU_END")) {
+        printf("cpu end: pc %08X pr %08X sr %08X gbr %08X mach %08X macl %08X fpscr %08X fpul %08X cycles %llu\n", g_cpu.pc,
+               g_cpu.pr, g_cpu.sr, g_cpu.gbr, g_cpu.mach, g_cpu.macl, g_cpu.fpscr, g_cpu.fpul, (unsigned long long)g_cpu.cycles);
+        for (int i = 0; i < 16; i++) { u32 v; memcpy(&v, &g_cpu.fr[i], 4); printf("cpu end: r%d %08X fr%d %08X\n", i, g_cpu.r[i], i, v); }
+    }
     /* Replay verdict: the checkpoints of the recorded session that this run
      * reached. Any mismatch makes the exit code 3 (scripts can test it). */
     if (datarun && getenv("SA_REPLAY")) {
@@ -1862,6 +1935,8 @@ int main(int argc, char **argv) {
             printf("replay: OK, %u of %u checkpoints match%s", fl_ok, fl_ok + fl_bad, dsum);
         if (unreached) printf(" (%u more after frame %d, not reached)", unreached, frames);
         printf(" [%u hash lines]\n", nh);
+        if (g_replog_image_differs && fl_bad) /* replog.c game_compare: the reason, in plain words */
+            printf("replay: the checkpoints differ because the start-up image is not the one this recording was made on\n");
         if (fl_bad || d_bad) return 3;
     }
     return trace_lost ? 4 : 0; /* 4: SA_TRACE_BLOCKS could not be written */

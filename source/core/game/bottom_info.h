@@ -50,6 +50,9 @@ int bg_header_ok(const BgHeader *h, u32 file_size); /* file_size 0 = not checked
  * default picture: title screen and menus, logos and movies, story start,
  * unknown level numbers. */
 int bottom_scene(s32 *level, s32 *act);
+/* The character being played (the game's current character, 0x8C749308: 0 Sonic, 2 Tails, 3 Knuckles, 5 Amy,
+ * 6 E-102, 7 Big). Reads main RAM only. */
+s32 bottom_character(void);
 
 /* ---- place name caption ------------------------------------------------------------- */
 

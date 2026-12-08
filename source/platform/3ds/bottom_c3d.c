@@ -63,6 +63,12 @@
  *    tone shows without him. If
  *    the model cannot be made (another disc, a failed read, memory), the target has
  *    no depth buffer, the level's picture shows as before, and the log says why.
+ *    On Big's stages while the player is Big (froggy_scene), smaller and in the
+ *    free middle band (froggy_place), he turns OVER the level's picture (black
+ *    without one: the clear, then the picture, him, the bar, the HUD), in
+ *    FROG_BIG_STEPS poses a turn: a top picture redraws the bottom for him only
+ *    when his pose changed (about 12 a second; Big's HUD alone redraws it a few
+ *    times a second), which keeps his cost there about half of Sand Hill's.
  *
  * System-font UI (the play app's Menu and status badge;
  * bottom_ui_*, initialised by the play app, and as the stand-in of the place
@@ -120,6 +126,9 @@ static UiVert *g_ui_vbo;
 static char g_text[UI_MAX_CHARS + 1];
 static int g_ok, g_font_ok, g_live, g_dirty, g_had_hud, g_hooked;
 static u32 g_wait;    /* presents without a top frame since g_dirty was set */
+static int g_line_now; /* the status line (bottom_ui_badge) changed since the last pass: drawn at the next present even
+                        * without a top frame (no ALONE_AFTER wait), so a line set while the game draws nothing (the
+                        * warp's loading notice) shows while it is true, not as the wait ends */
 /* The redraw rule (bottom_c3d_wants_frame). cur: what a draw now would show; drawn: what the last pass drew. */
 static u32 g_cur_key, g_cur_key_tex, g_drawn_key, g_drawn_key_tex, g_seen_key;
 static int g_cur_hud, g_seen_hud, g_keys_valid;
@@ -164,12 +173,14 @@ static BarQuad g_bar_q[BAR_MAX_QUADS];
 static u32 g_bar_n, g_bar_hash;
 static QuadVert *g_quad_vbo;
 
-/* ---- Froggy on Sand Hill (core/game/froggy.h) ---- */
+/* ---- Froggy on Sand Hill and Big's stages (core/game/froggy.h) ---- */
 static Froggy *g_frog;              /* NULL: off (the test key, or the model could not be made) */
 static C3D_Tex g_frog_tex[FROG_NTEX];
 static int g_frog_ntex;             /* textures made (the first g_frog_ntex) */
 static FrogVert *g_frog_vbo;        /* in the pass's arena */
 static int g_frog_live, g_frog_drawn; /* shown now (the scene, Pictures on); this pass drew him */
+static int g_frog_scene;            /* froggy_scene's FROG_* while live: Sand Hill (the tone) or Big's stage (the picture) */
+static u32 g_frog_drawn_step = ~0u; /* on Big's stages: the pose the last pass drew (~0u: none yet) */
 static int g_bt_depth;              /* the target was made with his depth buffer */
 u32 g_bot_why_frog;                 /* bottom frames drawn because he is shown */
 u64 g_frog_ticks;                   /* CPU time of his part of the bottom passes (in botms): the transform and the
@@ -478,7 +489,8 @@ static void frog_exit(void) {
     }
     g_frog = NULL;
     g_frog_vbo = NULL;
-    g_frog_live = g_frog_drawn = 0;
+    g_frog_live = g_frog_drawn = g_frog_scene = 0;
+    g_frog_drawn_step = ~0u;
 }
 
 int bottom_c3d_init(void) {
@@ -504,12 +516,12 @@ int bottom_c3d_init(void) {
     if (g_frog) {
         u32 blended = 0;
         for (u32 i = 0; i < g_frog->ngroups; i++) blended += g_frog->g[i].alpha;
-        hwlog_printf("bottom: Froggy on Sand Hill: on (the game's model from the disc: %lu points, %lu triangles in %lu "
+        hwlog_printf("bottom: Froggy on Sand Hill and Big's stages: on (the game's model from the disc: %lu points, %lu triangles in %lu "
                      "groups (%lu blended), %d textures; read and made in %.1f ms; 150 KB of video memory for the "
                      "depth)\n", (unsigned long)g_frog->nverts, (unsigned long)g_frog->ntris,
                      (unsigned long)g_frog->ngroups, (unsigned long)blended, g_frog_ntex, fms);
     } else
-        hwlog_printf("bottom: Froggy on Sand Hill: off (%s): the level's picture shows%s\n", why,
+        hwlog_printf("bottom: Froggy on Sand Hill and Big's stages: off (%s): the levels' pictures show%s\n", why,
                      g_bt_depth ? " (the bottom target keeps its unused depth buffer, 150 KB of video memory)" : "");
     const PrintConsole *dc = consoleGetDefault(); /* reads the default font only; creates no console */
     const u8 *gfx = (const u8 *)dc->font.gfx;
@@ -710,7 +722,10 @@ int bottom_c3d_wants_frame(int top, int hud, u32 key, u32 key_tex) {
             g_bot_why_dirty++;
             return 1;
         }
-        if (g_frog_live) { /* he turns: every top picture redraws the bottom (never a bottom-only frame for him) */
+        /* he turns: on Sand Hill every top picture redraws the bottom, on Big's stages a top picture whose pose
+         * (FROG_BIG_STEPS a turn) differs from the one drawn; never a bottom-only frame for him */
+        if (g_frog_live &&
+            (g_frog_scene != FROG_BIG_STAGE || froggy_step(osGetTime(), FROG_BIG_STEPS) != g_frog_drawn_step)) {
             g_bot_why_frog++;
             return 1;
         }
@@ -736,7 +751,7 @@ int bottom_c3d_wants_frame(int top, int hud, u32 key, u32 key_tex) {
      * bottom-only frame. That frame also comes for a held-back HUD change, so a stale HUD never stays long. */
     int pending = n > 0 && (!g_keys_valid ? g_had_hud || hud
                                            : hud != g_had_hud || (hud && (key != g_drawn_key || key_tex != g_drawn_key_tex)));
-    if (!(g_dirty || pending) || ++g_wait <= ALONE_AFTER) return 0;
+    if (!(g_dirty || pending) || (++g_wait <= ALONE_AFTER && !g_line_now)) return 0;
     if (g_dirty) g_bot_why_dirty++;
     else if (!g_keys_valid || hud != g_had_hud || key != g_drawn_key) g_bot_why_key++;
     else g_bot_why_tex++;
@@ -839,16 +854,20 @@ void bottom_c3d_label(const char *s, float x, float y, float scale) {
 
 void bottom_c3d_frame(void) {
     if (!g_live) return;
-    {   /* Froggy: Sand Hill's scene with Pictures on (the Settings row) */
+    {   /* Froggy: Sand Hill, or Big's stage as Big (froggy_scene), with Pictures on (the Settings row) */
         s32 lv, act;
-        int frog = g_frog && g_cfg.bottom_bg > 0 && bottom_scene(&lv, &act) && lv == FROG_LEVEL;
-        if (frog != g_frog_live) {
-            g_frog_live = frog;
+        int sc = g_frog && g_cfg.bottom_bg > 0 && bottom_scene(&lv, &act) ? froggy_scene(lv, act, bottom_character())
+                                                                          : FROG_NONE;
+        if (sc != g_frog_scene) {
+            g_frog_scene = sc;
+            g_frog_live = sc != FROG_NONE;
+            g_frog_drawn_step = ~0u;
             g_dirty = 1;
         }
     }
     if (g_bg_on) {
-        int w = g_frog_live ? BG_ID_NONE : bg_resolve(); /* he replaces the level's picture: it is not loaded */
+        /* on Sand Hill he replaces the level's picture: it is not loaded; on Big's stages he turns over it */
+        int w = g_frog_scene == FROG_SAND_HILL ? BG_ID_NONE : bg_resolve();
         if (w != g_bg_want) {
             g_bg_want = w;
             g_dirty = 1;
@@ -954,28 +973,11 @@ static int quad_put(QuadVert *o, float x0, float y0, float x1, float y1, float s
 static int g_under_bound; /* this pass bound the text program for the picture or the bar */
 int bottom_c3d_under_drawn(void) { return g_under_bound || g_frog_drawn; }
 
-/* The picture (slot, -1 none), then the bar, under the HUD: two draws. */
-static void under_draw(int slot) {
-    g_under_bound = 0;
-    if (slot < 0 && !g_bar_n) return;
-    QuadVert *o = g_quad_vbo;
-    int n = 0;
-    if (slot >= 0) {
-        const float c[4] = {g_bg_dim, g_bg_dim, g_bg_dim, 1.0f};
-        n += quad_put(o, 0.0f, 0.0f, 320.0f, 240.0f, 0.0f, 0.0f, (float)BG_PIC_W / BG_TEX_W, (float)BG_PIC_H / BG_TEX_H, c);
-    }
-    int nb = n;
-    for (u32 k = 0; k < g_bar_n; k++) {
-        const BarQuad *q = &g_bar_q[k];
-        const float c[4] = {(float)((q->tint >> 16) & 255) / 255.0f, (float)((q->tint >> 8) & 255) / 255.0f,
-                            (float)(q->tint & 255) / 255.0f, (float)(q->tint >> 24) / 255.0f};
-        if (!q->w || !q->h) continue; /* a place holder (the life icon is drawn by the HUD pass) */
-        n += quad_put(o + n, q->x, q->y, q->x + q->w, q->y + q->h, (float)q->u / BAR_ATLAS_W, (float)q->v / BAR_ATLAS_H,
-                      (float)(q->u + q->uw) / BAR_ATLAS_W, (float)(q->v + q->vh) / BAR_ATLAS_H, c);
-    }
-    bflush(o, (u32)n * sizeof(QuadVert));
+static void frog_draw(void);
+
+/* The text program with the quads' layout (QuadVert from o) and texture x vertex colour, no depth or alpha test. */
+static void quad_state(QuadVert *o) {
     C3D_BindProgram(&g_ui_prog);
-    g_under_bound = 1;
     C3D_AttrInfo *ai = C3D_GetAttrInfo();
     AttrInfo_Init(ai);
     AttrInfo_AddLoader(ai, 0, GPU_FLOAT, 4); /* v0: clip position */
@@ -993,11 +995,43 @@ static void under_draw(int slot) {
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
     C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
+}
+
+/* The picture (slot, -1 none), then the bar, under the HUD: two draws; with frog, Froggy between them (Big's
+ * stages: over the picture, under the bar). */
+static void under_draw(int slot, int frog) {
+    g_under_bound = 0;
+    if (slot < 0 && !g_bar_n) {
+        if (frog) frog_draw();
+        return;
+    }
+    QuadVert *o = g_quad_vbo;
+    int n = 0;
+    if (slot >= 0) {
+        const float c[4] = {g_bg_dim, g_bg_dim, g_bg_dim, 1.0f};
+        n += quad_put(o, 0.0f, 0.0f, 320.0f, 240.0f, 0.0f, 0.0f, (float)BG_PIC_W / BG_TEX_W, (float)BG_PIC_H / BG_TEX_H, c);
+    }
+    int nb = n;
+    for (u32 k = 0; k < g_bar_n; k++) {
+        const BarQuad *q = &g_bar_q[k];
+        const float c[4] = {(float)((q->tint >> 16) & 255) / 255.0f, (float)((q->tint >> 8) & 255) / 255.0f,
+                            (float)(q->tint & 255) / 255.0f, (float)(q->tint >> 24) / 255.0f};
+        if (!q->w || !q->h) continue; /* a place holder (the life icon is drawn by the HUD pass) */
+        n += quad_put(o + n, q->x, q->y, q->x + q->w, q->y + q->h, (float)q->u / BAR_ATLAS_W, (float)q->v / BAR_ATLAS_H,
+                      (float)(q->u + q->uw) / BAR_ATLAS_W, (float)(q->v + q->vh) / BAR_ATLAS_H, c);
+    }
+    bflush(o, (u32)n * sizeof(QuadVert));
+    quad_state(o);
+    g_under_bound = 1;
     if (nb) {
         C3D_TexBind(0, &g_bgs[slot].tex);
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
         C3D_DrawArrays(GPU_TRIANGLES, 0, nb);
         g_bgs[slot].used = g_bg_pass;
+    }
+    if (frog) {
+        frog_draw();
+        if (n > nb) quad_state(o); /* the bar after him: the quads' buffer and stage again */
     }
     if (n > nb) {
         C3D_TexBind(0, &g_bar_tex);
@@ -1013,7 +1047,15 @@ static void under_draw(int slot) {
  * test, no depth writes). Leaves the depth test and the alpha test off, texture stage 0 plain. */
 static void frog_draw(void) {
     u64 t0 = svcGetSystemTick();
-    u32 n = froggy_transform(g_frog, froggy_angle(osGetTime()), g_frog_vbo);
+    u32 n;
+    if (g_frog_scene == FROG_BIG_STAGE) { /* his place on Big's stages, in steps */
+        const u64 ms = osGetTime();
+        f32 cx, cy, sz;
+        froggy_place(FROG_BIG_STAGE, &cx, &cy, &sz);
+        g_frog_drawn_step = froggy_step(ms, FROG_BIG_STEPS);
+        n = froggy_transform_at(g_frog, froggy_step_angle(ms, FROG_BIG_STEPS), cx, cy, sz, g_frog_vbo);
+    } else
+        n = froggy_transform(g_frog, froggy_angle(osGetTime()), g_frog_vbo);
     bflush(g_frog_vbo, n * (u32)sizeof(FrogVert));
     C3D_BindProgram(&g_ui_prog);
     g_frog_drawn = 1;
@@ -1498,6 +1540,7 @@ void bottom_ui_badge(const char *s, u32 rgba) {
             list_text(&g_ui_badge, x0 + pad + 1.0f, y0 + h * 0.5f + bottom_ui_cap_height(sc) * 0.5f, s, sc, rgba, 0);
         }
         g_dirty = 1;
+        g_line_now = 1;
     }
 }
 
@@ -1702,8 +1745,11 @@ static void caption_draw(void) {
 }
 
 void bottom_c3d_draw(void (*hud_cb)(void), int hud) {
-    /* with Froggy shown: his tone instead of black (the picture is not wanted then) and the depth for him */
-    if (g_frog_live) C3D_RenderTargetClear(g_bt, C3D_CLEAR_ALL, (FROG_BG_RGB << 8) | 0xFFu, 0);
+    /* with Froggy shown: the depth for him, and on Sand Hill his tone instead of black (the picture is not wanted
+     * there); on Big's stages black under the picture, as without him */
+    if (g_frog_live)
+        C3D_RenderTargetClear(g_bt, C3D_CLEAR_ALL,
+                              g_frog_scene == FROG_SAND_HILL ? (FROG_BG_RGB << 8) | 0xFFu : BOTTOM_CLEAR, 0);
     else C3D_RenderTargetClear(g_bt, C3D_CLEAR_COLOR, BOTTOM_CLEAR, 0);
     g_frog_drawn = 0;
     C3D_FrameDrawOn(g_bt);
@@ -1712,7 +1758,7 @@ void bottom_c3d_draw(void (*hud_cb)(void), int hud) {
     if (g_ui_show) { /* the menu over the scene's picture: no HUD, no progress bar, no fps */
         u32 bar_n = g_bar_n;
         g_bar_n = 0;
-        under_draw(bg_service());
+        under_draw(bg_service(), 0);
         g_bar_n = bar_n;
         ui_list_draw(&g_ui_shown, g_ui_tv, g_ui_qv);
         g_had_hud = 1; /* the HUD's frame afterwards redraws everything */
@@ -1720,11 +1766,12 @@ void bottom_c3d_draw(void (*hud_cb)(void), int hud) {
         g_pics = 0;
         g_dirty = 0;
         g_wait = 0;
+        g_line_now = 0;
         bflush_commit();
         return;
     }
-    if (g_frog_live) frog_draw(); /* over the tone, under the bar and the HUD */
-    under_draw(bg_service());
+    if (g_frog_scene == FROG_SAND_HILL) frog_draw(); /* over the tone, under the bar and the HUD */
+    under_draw(bg_service(), g_frog_scene == FROG_BIG_STAGE); /* Big's stages: over the picture, under the bar */
     if (hud_cb) hud_cb();
     caption_draw();
     if (g_ui_ok && g_ui_badge.nr) ui_list_draw(&g_ui_badge, g_ui_tv + UI_MENU_GLYPHS * 6, g_ui_qv + UI_MENU_RECTS * 6);
@@ -1736,5 +1783,6 @@ void bottom_c3d_draw(void (*hud_cb)(void), int hud) {
     g_pics = 0;
     g_dirty = 0;
     g_wait = 0;
+    g_line_now = 0;
     bflush_commit(); /* the pass's vertex buffers, in one call, before the caller's C3D_FrameEnd */
 }

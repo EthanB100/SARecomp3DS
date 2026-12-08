@@ -187,7 +187,7 @@ static void host_log(int alert, const char *msg) {
     fflush(stdout); /* tests follow the log while the runner runs */
 }
 
-static const VmuStoreIo g_io = {host_read, host_write, host_commit, host_name, host_log};
+static const VmuStoreIo g_io = {host_read, host_write, host_commit, host_name, host_log, NULL}; /* no copies */
 
 /* The "vmu:" line of a replay log, if any. */
 static int replay_vmu_line(const char *replay, int *kind, u32 *hash) {

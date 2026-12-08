@@ -1,4 +1,4 @@
-/* Check of Froggy on Sand Hill's bottom screen (source/core/game/froggy.c, froggy_soft.h). Standalone:
+/* Check of Froggy on the bottom screen, Sand Hill and Big's stages (source/core/game/froggy.c, froggy_soft.h). Standalone:
  *   clang -O2 -std=c11 -Wall -ffp-contract=off -Isource tests/froggy_check.c source/core/game/froggy.c \
  *       source/core/hw/prs.c -o build/tests/froggy.exe
  *   build/tests/froggy.exe [GDI [OUTDIR]]
@@ -10,13 +10,17 @@
  * 2. The turn's arithmetic (froggy_transform, froggy_angle): every vertex at 0..359 degrees against a computation
  *    in double precision (position, depth, w, colour); the pivot lands on (FROG_CX, FROG_CY) with w 1 and depth
  *    0.5; a point on the axis of length size/2 lands FROG_SIZE_PX/2 from it at angle 0; depth and w in range; the
- *    lit side and the other side swap after half a turn; one turn every FROG_TURN_MS.
+ *    lit side and the other side swap after half a turn; one turn every FROG_TURN_MS. Big's stages: froggy_transform
+ *    is froggy_transform_at at Sand Hill's place bit for bit; at Big's place (froggy_place) the pivot and the size;
+ *    froggy_step's FROG_BIG_STEPS poses a turn in order; froggy_scene for every level, act and character.
  * 3. With the disc image (GDI, the player's own; else SKIP): froggy_load through this file's own small ISO 9660
  *    reader of the .gdi's data track (gd_read_file, gd_read_file_part: the same calls the app makes), the two
  *    hashes, the counts (15 nodes' 144 points, 200 triangles, 8 textures), the swept box of the turn on the bottom
- *    screen (centred: its middle at x 160) and the HUD's boxes clear of it, the time of one transform on this PC;
+ *    screen (centred: its middle at x 160) and the HUD's boxes clear of it, the same at Big's place for every pose
+ *    against Big's HUD, the place name and the fps text, the time of one transform on this PC;
  *    with OUTDIR, pictures drawn by froggy_soft.h (the 3DS's pass in
- *    software): sheet.ppm (eight views 45 degrees apart) and turn_NN.ppm (60 pictures of one turn, 30 a second).
+ *    software): sheet.ppm (eight views 45 degrees apart), turn_NN.ppm (60 pictures of one turn, 30 a second) and
+ *    big_NN.ppm (Big's stages: his FROG_BIG_STEPS poses).
  * 4. The loader's refusals: without a disc froggy_load says the main program could not be read; with it, this
  *    file's reader changes or fails each read in turn (one bit of the model's block, its last byte, one bit of the
  *    texture file, half of it, either read failing) and each must be refused with its own reason.
@@ -354,6 +358,62 @@ static void check_arith(void) {
     CHECK(froggy_angle(0) == 0.0f && froggy_angle(FROG_TURN_MS) == 0.0f &&
           fabsf(froggy_angle(FROG_TURN_MS / 4) - 3.14159265f / 2) < 1e-5f &&
           fabsf(froggy_angle(3ull * FROG_TURN_MS + FROG_TURN_MS / 2) - 3.14159265f) < 1e-5f, "froggy_angle");
+    /* Sand Hill's transform is the placed one at Sand Hill's place, bit for bit */
+    {
+        static FrogVert w[FROG_MAX_CORNERS];
+        f32 cx, cy, sz;
+        froggy_place(FROG_SAND_HILL, &cx, &cy, &sz);
+        CHECK(cx == FROG_CX && cy == FROG_CY && sz == FROG_SIZE_PX, "Sand Hill's place");
+        for (int deg = 0; deg < 360; deg += 7) {
+            u32 n1 = froggy_transform(&f, (f32)deg * 0.0174533f, v), n2 = froggy_transform_at(&f, (f32)deg * 0.0174533f, cx, cy, sz, w);
+            CHECK(n1 == n2 && !memcmp(v, w, n1 * sizeof *v), "froggy_transform != froggy_transform_at at %d degrees", deg);
+        }
+        /* Big's place: the pivot on (FROG_BIG_CX, FROG_BIG_CY) with w 1, his longest side FROG_BIG_SIZE_PX */
+        froggy_place(FROG_BIG_STAGE, &cx, &cy, &sz);
+        CHECK(cx == FROG_BIG_CX && cy == FROG_BIG_CY && sz == FROG_BIG_SIZE_PX, "Big's place");
+        froggy_transform_at(&f, 0.0f, cx, cy, sz, w);
+        const FrogVert *pa = &w[1], *pb = &w[0], *pc = &w[2];
+        f32 px = (1.0f - pc->pos[1] / pc->pos[3]) * 160.0f, py = (1.0f - pc->pos[0] / pc->pos[3]) * 120.0f;
+        f32 qa = (1.0f - pa->pos[1] / pa->pos[3]) * 160.0f, qb = (1.0f - pb->pos[1] / pb->pos[3]) * 160.0f;
+        CHECK(fabsf(px - FROG_BIG_CX) < 1e-3f && fabsf(py - FROG_BIG_CY) < 1e-3f && fabsf(pc->pos[3] - 1.0f) < 1e-6f,
+              "Big's pivot at %g %g", px, py);
+        CHECK(fabsf((qa - qb) - FROG_BIG_SIZE_PX) < 1e-3f, "Big's size: %g px", qa - qb);
+    }
+    /* the steps on Big's stages: FROG_BIG_STEPS poses a turn, each FROG_TURN_MS / FROG_BIG_STEPS long, in order */
+    {
+        u32 last = 0, changes = 0;
+        int ok = froggy_step(0, FROG_BIG_STEPS) == 0 && froggy_step(FROG_TURN_MS - 1, FROG_BIG_STEPS) == FROG_BIG_STEPS - 1 &&
+                 froggy_step(FROG_TURN_MS, FROG_BIG_STEPS) == 0 && froggy_step(12345, 0) == 0;
+        for (u64 ms = 0; ms < 3ull * FROG_TURN_MS; ms++) {
+            u32 s = froggy_step(ms, FROG_BIG_STEPS);
+            f32 want = (f32)s * (2.0f * 3.14159265f / FROG_BIG_STEPS);
+            if (s >= FROG_BIG_STEPS || fabsf(froggy_step_angle(ms, FROG_BIG_STEPS) - want) > 1e-5f) ok = 0;
+            if (ms && s != last) {
+                changes++;
+                if (s != (last + 1) % FROG_BIG_STEPS) ok = 0;
+            }
+            last = s;
+            if (froggy_step_angle(ms, 0) != froggy_angle(ms)) ok = 0;
+        }
+        CHECK(ok && changes == 3 * FROG_BIG_STEPS - 1, "froggy_step: %u changes in three turns", changes);
+    }
+    /* where he turns: Sand Hill for anyone, Big's four stages only as Big */
+    {
+        static const int big[4][2] = {{1, 2}, {3, 1}, {8, 3}, {12, 0}};
+        int ok = 1;
+        for (int ch = 0; ch < 8; ch++) {
+            for (int a = 0; a < 8; a++) ok &= froggy_scene(FROG_LEVEL, a, ch) == FROG_SAND_HILL;
+            for (int lv = 0; lv < 64; lv++)
+                for (int a = 0; a < 8; a++) {
+                    if (lv == FROG_LEVEL) continue;
+                    int want = FROG_NONE;
+                    for (int k = 0; k < 4; k++)
+                        if (ch == 7 && lv == big[k][0] && a == big[k][1]) want = FROG_BIG_STAGE;
+                    ok &= froggy_scene(lv, a, ch) == want;
+                }
+        }
+        CHECK(ok, "froggy_scene");
+    }
     froggy_free(&f);
 }
 
@@ -395,6 +455,59 @@ static void picture(const Froggy *f, f32 ang, u32 *img) {
     for (int i = 0; i < 320 * 240; i++) { img[i] = 0xFF000000u | FROG_BG_RGB; depth[i] = 0.0f; }
     u32 n = froggy_transform(f, ang, v);
     frogsoft_draw(f, v, n, img, depth);
+}
+
+/* The same at Big's place (on the plain tone, to see which pixels he covers). */
+static void picture_big(const Froggy *f, f32 ang, u32 *img) {
+    static FrogVert v[FROG_MAX_CORNERS];
+    static f32 depth[320 * 240];
+    f32 cx, cy, sz;
+    froggy_place(FROG_BIG_STAGE, &cx, &cy, &sz);
+    for (int i = 0; i < 320 * 240; i++) { img[i] = 0xFF000000u | FROG_BG_RGB; depth[i] = 0.0f; }
+    u32 n = froggy_transform_at(f, ang, cx, cy, sz, v);
+    frogsoft_draw(f, v, n, img, depth);
+}
+
+/* What must stay clear of him on Big's stages (bottom-screen pixels, x0 y0 x1 y1): the HUD as the bottom screen's
+ * guard places it there (hud_split.c's "placed level 1, 3, 8, 12" boxes of a warp-bot run as Big, joined over the
+ * four stages), the place name at the bottom left (its line, or one line higher when the fps text is wide) and
+ * the fps text at the bottom right. */
+static const int k_big_clear[][4] = {
+    {8, 24, 216, 88},   /* WEIGHT, the weight in grams and the rings: placed (8,24)-(184,88), the weight's "g" to x ~205 */
+    {8, 176, 73, 208},  /* the lives: placed (8,176)-(73,208) */
+    {8, 196, 224, 240}, /* the place name, on its line or one line higher, as long as "Emerald Coast" or longer */
+    {120, 216, 320, 240}, /* the fps text, with a warning before it */
+};
+#define BIG_CLEAR_N ((int)(sizeof k_big_clear / sizeof k_big_clear[0]))
+
+static void check_big(const Froggy *f) {
+    static FrogVert v[FROG_MAX_CORNERS];
+    f32 cx, cy, sz;
+    froggy_place(FROG_BIG_STAGE, &cx, &cy, &sz);
+    f32 bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    for (int deg = 0; deg < 360; deg++) {
+        u32 n = froggy_transform_at(f, (f32)deg * 3.14159265f / 180.0f, cx, cy, sz, v);
+        for (u32 i = 0; i < n; i++) {
+            f32 x = (1.0f - v[i].pos[1] / v[i].pos[3]) * 160.0f, y = (1.0f - v[i].pos[0] / v[i].pos[3]) * 120.0f;
+            if (x < bx0) bx0 = x;
+            if (x > bx1) bx1 = x;
+            if (y < by0) by0 = y;
+            if (y > by1) by1 = y;
+        }
+    }
+    CHECK(bx0 >= 0.0f && by0 >= 0.0f && bx1 <= 320.0f && by1 <= 240.0f, "Big's stages: the turn leaves the screen");
+    CHECK(fabsf((bx0 + bx1) * 0.5f - 160.0f) <= 1.0f, "Big's stages: the turn's middle is x %.1f", (bx0 + bx1) * 0.5f);
+    printf("disc: on Big's stages the turn sweeps (%.0f,%.0f)-(%.0f,%.0f)\n", bx0, by0, bx1, by1);
+    /* every pose he is drawn in there (FROG_BIG_STEPS a turn) stays off the HUD, the place name and the fps */
+    static u32 img[320 * 240];
+    int hit = 0;
+    for (u32 k = 0; k < FROG_BIG_STEPS; k++) {
+        picture_big(f, froggy_step_angle((u64)k * FROG_TURN_MS / FROG_BIG_STEPS, FROG_BIG_STEPS), img);
+        for (int b = 0; b < BIG_CLEAR_N; b++)
+            for (int y = k_big_clear[b][1]; y < k_big_clear[b][3]; y++)
+                for (int x = k_big_clear[b][0]; x < k_big_clear[b][2]; x++) hit += img[y * 320 + x] != (0xFF000000u | FROG_BG_RGB);
+    }
+    CHECK(hit == 0, "Big's stages: his poses cover %d pixel-pictures of the HUD's, the name's and the fps's boxes", hit);
 }
 
 static int check_disc(const char *gdi, const char *out) {
@@ -443,6 +556,7 @@ static int check_disc(const char *gdi, const char *out) {
         }
         CHECK(hit == 0, "his turn covers %d pixel-pictures of the HUD's boxes", hit);
     }
+    check_big(f);
     /* the time of one transform (the 3DS's per-picture CPU work, without the copy and the flush) */
     clock_t t0 = clock();
     u32 iters = 20000;
@@ -470,7 +584,12 @@ static int check_disc(const char *gdi, const char *out) {
             snprintf(p, sizeof p, "%s/turn_%02d.ppm", out, k);
             ppm(p, img, 320, 240);
         }
-        printf("disc: pictures in %s (sheet.ppm, turn_00..59.ppm)\n", out);
+        for (u32 k = 0; k < FROG_BIG_STEPS; k++) { /* Big's stages: his poses */
+            picture_big(f, froggy_step_angle((u64)k * FROG_TURN_MS / FROG_BIG_STEPS, FROG_BIG_STEPS), img);
+            snprintf(p, sizeof p, "%s/big_%02u.ppm", out, (unsigned)k);
+            ppm(p, img, 320, 240);
+        }
+        printf("disc: pictures in %s (sheet.ppm, turn_00..59.ppm, big_00..%02d.ppm)\n", out, FROG_BIG_STEPS - 1);
     }
     froggy_free(f);
     free(f);
@@ -483,8 +602,9 @@ int main(int argc, char **argv) {
     int disc = check_disc(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
     check_loader(disc);
     printf("froggy_check: %d checks, %d failed: the decoder (a made model, 9 broken copies refused), the turn's "
-           "arithmetic, the loader's refusals (%s); %s\n", g_checks, g_fail,
+           "arithmetic, Big's place, steps and stages, the loader's refusals (%s); %s\n", g_checks, g_fail,
            disc ? "6 changed or failed reads" : "no disc",
-           disc ? "the player's disc: the hashes, the counts, the turn" : "the disc: SKIP (no disc image)");
+           disc ? "the player's disc: the hashes, the counts, the turn, Big's stages clear of the HUD"
+                : "the disc: SKIP (no disc image)");
     return g_fail != 0;
 }

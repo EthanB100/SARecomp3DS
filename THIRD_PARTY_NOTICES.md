@@ -110,9 +110,11 @@ citro3d and the newlib/libgcc runtime).
 
 ## Credits and facts taken from other projects
 
-- The CPU state right after the PAL 50/60 Hz screen (`boot_apply_postpal_state` in `source/core/hw/hle.c`) and the RAM
-  snapshot every build reads come from the PC project Sonic Adventure Recompiled by SoNiCFReaK
-  (https://github.com/sonicfreak1337/SARecomp; it has no licence file). No code was copied from it.
+- The CPU state right after the PAL 50/60 Hz screen (`boot_apply_postpal_state` in `source/core/hw/hle.c`) was first
+  taken from the RAM snapshot the installer of the PC project Sonic Adventure Recompiled by SoNiCFReaK writes
+  (https://github.com/sonicfreak1337/SARecomp; it has no licence file). The app and the PC runner now make the snapshot
+  from the disc themselves (`source/core/hw/coldboot.c`); it was checked against that installer's, and the
+  maintainer's test references were made on it. No code was copied from it.
 - Comments in `source/core/sound/aica.c`, `source/core/hw/dc_hw.c`, `source/platform/3ds/pvr_c3d.c` and
   `source/core/video/pvr_tex.c` name Flycast, MAME, Highly Theoretical and KallistiOS as the source of *hardware
   behaviour* (ADPCM saturation, attenuation, interpolation, timing, mip offsets). The code re-implements behaviour and

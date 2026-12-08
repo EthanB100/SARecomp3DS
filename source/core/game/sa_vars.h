@@ -48,9 +48,30 @@
                                         setting, warp.h) */
 #define SA_V_DEMO 0x8C1BFD60u      /* u32 an attract-mode demo is playing (set from its start on the title
                                        screen until the title loads again; game mode 4/5 meanwhile) */
+#define SA_V_STORY_IDX 0x8C78B39Du /* u8 the title's story index (0 Sonic, 1 Tails, 2 Knuckles, 3 Amy, 4 Big, 5 Gamma,
+                                       6 the last story): the title's Adventure sets it with the character; the story
+                                       start's recap of the story so far (game mode 0x11) shows that story's */
+#define SA_V_LAST_STORY 0x8C1BFF5Cu /* u32 the last story chosen (1) or not: the title's Adventure sets it with the
+                                       story index, the title's load (game mode 0xA) writes it too */
+#define SA_V_RESET_LATCH 0x8C19E320u /* u8 the soft reset is under way: set (0x8C050AC2) while A+B+X+Y+START are
+                                       held, the game then leaves for the title by itself (any mode, the recap's -2
+                                       return too) and clears it once the title runs (0x8C050AC8, game mode 0xB) */
 #define SA_V_MENU_POOL 0x8C760CF0u  /* u8 a counter of the menu module's memory pool (scene.h) */
 #define SA_V_PAUSE_SEL 0x8C74930Cu  /* u16 the pause menu's cursor, 0 (Continue) when it opens; Up from 0 wraps to the
                                        last item, Quit (a field: Continue, Quit; a stage: Continue, Restart, Quit) */
+/* Where the SH-4 waits between two game frames (fps60.h has the main loop's pacing): the main loop's frame wait,
+ * its spin while the vsync countdown is above 0, with the main loop's return address in pr; and the render wait it
+ * calls next (its loop, the frame wait's return address saved at @(8,r15), and above the render wait's 40 bytes the
+ * frame wait's own saved pr, the main loop's return address when the main loop called it; the frame wait has a second
+ * caller, at 0x8C053ADE/0x8C053AE4, after the main loop has ended). The warp machine writes the game mode only there
+ * (warp.h warp_set_cpu). */
+#define SA_PC_FRAME_WAIT_LO 0x8C051794u
+#define SA_PC_FRAME_WAIT_HI 0x8C05179Au
+#define SA_PC_FRAME_WAIT_RET 0x8C05399Eu
+#define SA_PC_RENDER_WAIT_LO 0x8C641F98u
+#define SA_PC_RENDER_WAIT_HI 0x8C641FC0u
+#define SA_PC_RENDER_WAIT_RET 0x8C0517E2u
+#define SA_RENDER_WAIT_FW_PR 40u /* r15 + this in the render wait's loop: the frame wait's saved pr */
 #define SA_MOVIE_LO 0x8CEB0000u     /* MOVIE.BIN overlay (184,592 bytes) */
 #define SA_MOVIE_HI 0x8CEE0000u
 

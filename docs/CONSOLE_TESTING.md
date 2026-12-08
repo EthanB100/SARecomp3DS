@@ -31,7 +31,11 @@ Differences from the app:
 ## Step 1: prepare the SD card
 
 1. Check that `sdmc:/3ds/dspfirm.cdc` exists. If not, run DSP1 once from the Homebrew Launcher.
-2. Check that `sdmc:/3ds/sarecomp/` holds the disc image and `postpal-main-ram.bin`, as for the app.
+2. Check that `sdmc:/3ds/sarecomp/` holds the disc image and the `postpal-main-ram.bin` the recording was made on.
+   A replay holds only on that image: the yardstick and the project's recordings were made on the PC installer's
+   snapshot, so copy that file there (and keep it). The image the app prepares from the disc at its first start
+   differs from it in 138 bytes the game never reads (four of them last into play), enough for every checkpoint to
+   differ; the log then says that the start-up image is not the recording's.
 3. Copy the recording to `sdmc:/3ds/sarecomp/replay.txt`, and its card, if it has one, to `replay_vmu.bin`.
 4. Copy `sarecomp3ds-hwtest.cia` anywhere on the SD card.
 5. Turn wireless off, turn the Luma plugin loader off (Rosalina menu, L + Down + Select), connect the charger.
@@ -95,7 +99,8 @@ The scene map comes from replaying the same recording on the PC with `SA_SCENELO
 logs look for:
 
 - one `check: frame N replay match` line per checkpoint, and `hashes N/N bad 0` on the `end:` line. The yardstick ends
-  `hashes 30/31 bad 1`: its checkpoint at field 7249 differs by the sign of one flushed zero, which the game can't see;
+  `hashes 30/31 bad 1`: its checkpoint at field 7249 differs by the sign of one flushed zero, which the game can't see.
+  Both hold only on the image the recording was made on (step 1);
 - in `boot.txt`: `links: N targets verified and watched` (not `direct links are OFF`), `mem: fixed tables ok`,
   `Sound: core req 3 actual 3`, `render_job: worker started, core 2`;
 - the `end:` line's `reason`: `done`, `quit`, `user`, `apt-exit`, `script` or `guard`.

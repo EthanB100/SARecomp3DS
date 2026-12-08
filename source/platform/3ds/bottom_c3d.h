@@ -20,7 +20,7 @@ void bottom_c3d_release_screen(void);
 int bottom_c3d_live(void);
 /* Why bottom frames were drawn (dirty / a real HUD change / textures only) and top frames that skipped it. */
 extern u32 g_bot_why_dirty, g_bot_why_key, g_bot_why_tex, g_bot_skip;
-/* Froggy on Sand Hill (core/game/froggy.h): bottom frames drawn because he is shown (he turns), and the CPU time of
+/* Froggy on Sand Hill and Big's stages (core/game/froggy.h): bottom frames drawn because he turns, and the CPU time of
  * his part of the bottom passes (svcGetSystemTick ticks; part of the screen: line's botms). */
 extern u32 g_bot_why_frog;
 extern u64 g_frog_ticks;

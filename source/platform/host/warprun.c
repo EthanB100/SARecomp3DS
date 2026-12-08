@@ -50,6 +50,8 @@
  *                 two Settings rows (cutscenes, movies). A replay applies the log's skip records (replog.h).
  *                 SA_SKIP_AUTO=N (tests) a script press N fields after each scene or movie begins.
  *                 SA_SKIP_TRACE=1 the watched words' changes; 2 also the proving trace (skip_trace2 below).
+ *                 SA_SKIP_NODEFER=1 (research: the proving tool's negative control) a press in a scene's start-up
+ *                 is taken at once instead of waiting for the start task (sceneskip_set_defer).
  *   SA_IPROF_DIR=dir (build with -DSA_INTERP_PROFILE) the interpreted-PC
  *                 profile (core/iprof.c) per window: dir/WWW_lvLLaA.txt at
  *                 each (game mode, level, act) change, dir/WWW_exit.txt at
@@ -75,6 +77,8 @@
 #include <string.h>
 
 void host_vmu_log_line(FILE *f);
+void sceneprove_open(void);           /* sceneprove.c: the scene skip's proving log (SA_PROVE, SA_PROVE_RACE) */
+void sceneprove_boundary(u32 frame);
 
 static FILE *g_dl;              /* the framelog's log.txt, or NULL */
 static int g_live, g_shadow, g_replaying;
@@ -88,6 +92,14 @@ static u64 g_sp_kind[3], g_sp_buckets;
 static RecompSpanWork g_sp_work;
 /* SA_SKIP, the card closed (not SA_SKIP_REAL), SA_SKIP_PAD, SA_SKIP_TRACE, SA_SKIP_AUTO and its next press */
 static int g_skip, g_skip_closed = 1, g_skip_pad, g_skip_trace, g_skip_auto = -1;
+/* SA_PROVE_WARP_IDLE=1 (sceneprove research only): the skip does not wait for a warp in flight (a warp whose arrival
+ * waits for the control that only comes after a scene the game started on arriving) */
+static int g_prove_warp_idle;
+/* SA_PROVE_TITLE_SET=1 (sceneprove research only): a script's "char C" story start gets the rest of what the title's
+ * Adventure writes for that character (the warp machine writes the character word alone): the story index u8
+ * 0x8C78B39D and the last-story word u32 0x8C1BFF5C = 0, in the same boundary, as logged pokes ("prove:"), so a
+ * replay makes them too and the shadow check passes them by */
+static int g_prove_title, g_prove_title_done;
 static u32 g_skip_ctx, g_skip_auto_at = 0xFFFFFFFFu;
 
 /* the replayed log's warp:/poke: lines, in order (shadow check, framelog copy) */
@@ -143,7 +155,31 @@ static int skip_cpu(u32 *pc, u32 *r15) {
     return 1;
 }
 static int is_skip_line(const char *line) {
-    return !strncmp(line, "skip: ", 6) || strstr(line, " scene_skip:") || strstr(line, " movie_skip:");
+    return !strncmp(line, "skip: ", 6) || strstr(line, " scene_skip:") || strstr(line, " movie_skip:") ||
+           strstr(line, " prove:");
+}
+
+/* SA_PROVE_TITLE_SET: after the warp machine's boundary, once, at the story start (game mode 0x10) of a character
+ * other than Sonic */
+static void prove_poke(u32 frame, u32 a, int size, u32 val, const char *why) {
+    u32 old = sa_rd(a, size);
+    if (old == val) return;
+    char line[160];
+    snprintf(line, sizeof line, "poke: frame %u w%d %08X %0*X old %0*X req 0 prove:%s", (unsigned)frame, size * 8,
+             (unsigned)a, size * 2, (unsigned)val, size * 2, (unsigned)old, why);
+    hash_line(frame);
+    printf("%s\n", line);
+    if (g_dl) fprintf(g_dl, "%s\n", line);
+    sa_write(a, size, val);
+}
+static void prove_title_set(u32 frame) {
+    if (g_prove_title_done || sa_rd32(SA_V_GAMEMODE) != 0x10) return;
+    u32 ch = sa_rd(SA_V_CHAR, 2);
+    int idx = ch == 2 ? 1 : ch == 3 ? 2 : ch == 5 ? 3 : ch == 7 ? 4 : ch == 6 ? 5 : -1; /* warp.c story_index */
+    if (idx < 0) return; /* Sonic (index 0, the title's own) or not written yet */
+    prove_poke(frame, 0x8C78B39Du, 1, (u32)idx, "story_index");
+    prove_poke(frame, 0x8C1BFF5Cu, 4, 0, "last_story");
+    g_prove_title_done = 1;
 }
 
 static void shadow_log(const char *line) {
@@ -214,6 +250,7 @@ static void iprof_write(const IprofWindow *w, const char *suffix) {
 /* After the framelog is open (flog may be NULL). Returns 1 when anything here is active. */
 int datarun_open(const char *replay, FILE *flog) {
     g_dl = flog;
+    sceneprove_open();
     const char *script = getenv("SA_WARP_SCRIPT");
     const char *bot = getenv("SA_WARP");
     g_shadow = getenv("SA_WARP_SHADOW") && getenv("SA_WARP_SHADOW")[0] != '0';
@@ -233,6 +270,8 @@ int datarun_open(const char *replay, FILE *flog) {
     g_skip_closed = !(getenv("SA_SKIP_REAL") && getenv("SA_SKIP_REAL")[0] == '1');
     g_skip_pad = getenv("SA_SKIP_PAD") && getenv("SA_SKIP_PAD")[0] == '1';
     g_skip_trace = getenv("SA_SKIP_TRACE") ? atoi(getenv("SA_SKIP_TRACE")) : 0;
+    g_prove_warp_idle = getenv("SA_PROVE_WARP_IDLE") && getenv("SA_PROVE_WARP_IDLE")[0] == '1';
+    g_prove_title = getenv("SA_PROVE_TITLE_SET") && getenv("SA_PROVE_TITLE_SET")[0] == '1';
     if (getenv("SA_SKIP_AUTO")) g_skip_auto = atoi(getenv("SA_SKIP_AUTO"));
     if (g_skip_pad && (getenv("SA_PRESS_START") || getenv("SA_PRESS_START40"))) {
         fprintf(stderr, "SA_SKIP_PAD takes skip presses from the pad: not with SA_PRESS_START or SA_PRESS_START40\n");
@@ -244,6 +283,10 @@ int datarun_open(const char *replay, FILE *flog) {
     if (g_skip) {
         const char *rows = getenv("SA_SKIP_ROWS");
         if (rows && strlen(rows) == 2) sceneskip_set_rows(rows[0] == '1', rows[1] == '1');
+        if (getenv("SA_SKIP_NODEFER") && getenv("SA_SKIP_NODEFER")[0] == '1') {
+            sceneskip_set_defer(0);
+            printf("skip: SA_SKIP_NODEFER: a press in a scene's start-up is taken at once (research)\n");
+        }
         if (replay) printf("SA_SKIP: ignored in a replay (the recording's skip records make the writes)\n");
         else printf("skip: live, card %s, presses from %s\n", g_skip_closed ? "closed" : "real (SA_SKIP_REAL)",
                     g_skip_pad ? "the pad and the script (SA_SKIP_PAD)" : "the script's skip commands");
@@ -410,11 +453,15 @@ static void skip_trace2(u32 frame, u32 ev, u32 mv) {
 void datarun_boundary(u32 frame) {
     g_boundary = frame;
     span_probe(frame);
-    if (g_live) warp_boundary(frame);
+    if (g_live) {
+        warp_set_cpu(g_cpu.pc, g_cpu.pr, g_cpu.r[15]); /* the game mode is written only between two game frames */
+        warp_boundary(frame);
+    }
+    if (g_live && g_prove_title) prove_title_set(frame);
     if (g_skip || g_replaying) { /* live: the watch and a request's writes; a replay: the watch (the stop fence) */
         SkipCpu c = {g_cpu.pc, g_cpu.r[15], g_cpu.gbr, g_cpu.mach, g_cpu.macl, g_cpu.fr[12], g_cpu.fr[13],
                      g_cpu.fr[14], g_cpu.fr[15]};
-        sceneskip_boundary(frame, &c, g_skip_closed, g_live ? warp_busy() : 0, 1);
+        sceneskip_boundary(frame, &c, g_skip_closed, g_live && !g_prove_warp_idle ? warp_busy() : 0, 1);
         if (g_skip_auto >= 0 && sceneskip_context() != g_skip_ctx) { /* SA_SKIP_AUTO: a new scene or movie */
             g_skip_ctx = sceneskip_context();
             g_skip_auto_at = frame + (u32)g_skip_auto;
@@ -433,7 +480,10 @@ void datarun_boundary(u32 frame) {
         }
     }
     if (g_replaying) {
-        if (g_shadow) warp_boundary(frame); /* dry: sees the state before the logged pokes, as the session did */
+        if (g_shadow) { /* dry: sees the state before the logged pokes, as the session did */
+            warp_set_cpu(g_cpu.pc, g_cpu.pr, g_cpu.r[15]);
+            warp_boundary(frame);
+        }
         replog_boundary(&g_rl, frame, rep_report);
         if (g_dl) /* the replayed lines, so this run's log replays too */
             for (; g_ll_copy < g_ll_n && g_ll[g_ll_copy].frame <= frame; g_ll_copy++)
@@ -448,6 +498,7 @@ void datarun_boundary(u32 frame) {
         }
     }
 #endif
+    sceneprove_boundary(frame);
 }
 
 /* The 60 fps option in a replay: the logged wishes before field `frame` runs, and each switch this

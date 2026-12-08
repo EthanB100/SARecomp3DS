@@ -26,7 +26,8 @@ from replaying; otherwise `g5600-fast` and `fast-replay` keep their lines ([TEST
   interpreter stops at the heads. The table is checked against the code at boot; `fast: SELF-CHECK FAILED` names a
   block that ran in a range.
 - Yields: after `FAST_YIELD_FIELDS` (2) fields' worth of instructions with no time passing, the CPU parks while a
-  field passes. 60 fields of yields in a row log `an unlisted wait?`, which is how a missing sync point shows.
+  field passes. A yield in a wait the table does not list arms the proven waits (below), so that wait parks at once
+  from then on. 60 fields of yields in a row still log `an unlisted wait?`: a wait the probe cannot prove.
 - Idle-pass skip and the 60 fps option are off in fast mode.
 
 The interpreter, the recompiled engine and the sound thread stop, take interrupts and advance the clocks at the same
@@ -56,6 +57,43 @@ The Chao garden module has two card waits of its own (`0x0C901FC4`, `0x0C902004`
 on a console. They are stop heads and guarded ranges only while their bytes match a signature (`k_ovl_sig`), so another
 overlay's code at those addresses still runs compiled.
 
+## Waits the table does not list
+
+A wait missing from `fast_sync.def` used to cost a yield every field: two fields of instructions spinning in the
+loop, about 0.23 s of still screen on a console. The Chao garden's saves are such waits: their Quit took 85 to 90 s
+before its two loops were listed (above), and its entry save, two more loops on the same status call, took 13.6 s
+on a console.
+
+The runtime now finds such waits itself (`fast.c`, "proven waits"). At a yield it asks `idle_probe_pass`
+(`idle_skip.c`): run from here in the observing interpreter of the idle-pass skip, does the CPU come back to this
+point in exactly the same state, every byte it stored back at its old value, having read nothing outside main RAM but
+stopped timers, taken no interrupt, made no HLE call or trap, used no store queue, changed no code, and crossed no
+stop point of the table? Whatever the answer, the probe is then rolled back: the CPU structure, the stored lines and
+the counters it moved are put back, so asking changes nothing. If the answer is yes, the CPU is in a wait: with no
+time passing in fast mode, every further pass would be the same until time passes or an interrupt is taken. The
+runtime then probes again `PW_STEP` (a 64th of a field) instructions after time last passed and, proven, parks the
+CPU there at once instead of after the budget. The park is the yield's, one field of time, at the same emulated time
+(instructions take none), so the wait sees the world at the same moments and ends at the same field. What differs
+is the instruction count and where in its identical passes the CPU stands while time passes (an interrupt taken
+then returns there): RAM differs only inside the wait, by a few bytes the pass rewrites.
+
+A failed probe at a yield leaves today's behaviour exactly (nothing runs, no slice is cut). A failed probe while armed
+disarms; so does a pace wait (the game's frames go on). No probe runs on the movie clock or with
+`SA_FAST_AICA=line`, where instructions take time. The proof on the PC (2026-12-04): the second garden entry of a
+session, after a warp, as on the console; the same with a written card; the Mystic Ruins garden; the Quit's save with
+the two listed loops switched off (`SA_FAST_OVL_OFF=1`): the warp lines, sound RAM and the picture stream equal on
+every field, main RAM equal on every field outside the wait, the written card byte-identical; the interpreter and
+the fast set's runner equal on every field; `SA_FAST_PROVEN=unsafe` (any return proves) diverges from the first
+yield on. The entry save went from 51 yield fields (0.35 G instructions) to 1 (0.02 G). `fast: a proven wait at
+...` in the log names each wait parked this way; the report line `fast: proven waits:` counts parks and probes and
+the reasons of the probes that proved nothing. The gate `proven-waits` keeps this proof ([TESTING.md](../TESTING.md)).
+
+On the 3DS the config key `proven_waits=0` turns the rule off ([CONFIG.md](../CONFIG.md)); the log's first lines
+say `sys: proven waits` and `fast: proven waits on` or `off`. A replay's checkpoints hash the CPU with its instruction
+count, which the rule changes inside a wait, so a replay runs in the state its recording names (that `fast: proven
+waits` line; a log made before the rule has none and replays with the rule off), on the 3DS and on the PC alike.
+`SA_FAST_PROVEN` on the PC overrides it.
+
 ## Known behaviour and open items
 
 - Menu input can reach the game one logic step later than in the exact engine, because menu polls come every other
@@ -80,6 +118,8 @@ how the real-time clock behaves on a console.
 
 ## Host switches
 
-`SA_FAST=1` (or `SA_FAST_FROM=f`, `SA_FAST_FROM_E=n`) runs fast mode on the host; `SA_MOVIE_NATIVE`,
+`SA_FAST=1` (or `SA_FAST_FROM=f`, `SA_FAST_FROM_E=n`) runs fast mode on the host; `SA_FAST_PROVEN=0` turns the proven
+waits off (today's yields, for A/B runs) and `SA_FAST_PROVEN=unsafe` makes any return prove (a negative control whose
+runs must differ); `SA_FAST_OVL_OFF=1` drops the Chao garden's two listed card waits; `SA_MOVIE_NATIVE`,
 `SA_AUDIO_CLOCK=real`, `SA_LOOKUP_PROBE` and the diagnosis switches are listed in [TESTING.md](../TESTING.md). A fast
 run with `SA_FRAMELOG` writes `engine: fast <abi> ...`; `SA_REPLAY` of it runs in fast mode and refuses another abi.

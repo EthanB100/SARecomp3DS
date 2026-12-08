@@ -499,6 +499,9 @@ done:
 
 /* ---- Maple bus ------------------------------------------------------------ */
 
+/* The preparation from the disc: its Maple answers (maple_dma and the replies below); 0 unless dc_boot_cold set it. */
+static int g_cold_maple;
+
 static void maple_write_devinfo(u32 dst, u32 addr_byte, u32 sender) {
     /* Response header: DEVICE_STATUS (5), 28 words. */
     u32 hdr = 5u | (sender << 8) | (addr_byte << 16) | (28u << 24);
@@ -513,6 +516,7 @@ static void maple_write_devinfo(u32 dst, u32 addr_byte, u32 sender) {
     info[17] = 0;           /* connector direction */
     const char *name = "Dreamcast Controller         ";
     memcpy(info + 18, name, 30);
+    if (g_cold_maple) info[18 + 29] = ' '; /* the cold boot: the name padded with spaces to all 30 bytes */
     const char *lic = "Produced By or Under License From SEGA ENTERPRISES,LTD.     ";
     memcpy(info + 48, lic, 60);
     info[108] = 0xAE; info[109] = 0x01; /* standby power 430 (0x01AE) */
@@ -531,6 +535,7 @@ static void maple_write_condition(u32 dst, u32 addr_byte, u32 sender) {
     u32 w1 = (u32)btn | ((u32)g_input.rtrig << 16) | ((u32)g_input.ltrig << 24);
     u32 jx = (u32)(u8)(g_input.joyx + 128), jy = (u32)(u8)(g_input.joyy + 128);
     u32 w2 = jx | (jy << 8) | (0x80u << 16) | (0x80u << 24);
+    if (g_cold_maple) w2 &= 0x00FFFFFFu; /* the cold boot: the fourth axis byte 0, as in the installer's snapshot */
     mem_write32(dst + 8, w1);
     mem_write32(dst + 12, w2);
 #ifndef __3DS__
@@ -562,6 +567,14 @@ static void maple_dma(void) {
         int last = (w0 >> 31) & 1;
         u32 pattern = (w0 >> 8) & 7;
         if (pattern != 0) { /* lightgun / NOP patterns: no frame data */
+            /* The cold boot (dc_boot_cold) only: a NOP entry (pattern 7) is the one instruction word, so the list
+             * goes on 4 bytes later; the game pads its lists with them, and read as 8 bytes they hide the frame
+             * that follows (the memory card's DEVICE_REQUEST at start-up). The snapshot start keeps 8 below. */
+            if (g_cold_maple && pattern == 7) {
+                p += 4;
+                if (last) break;
+                continue;
+            }
             p += 8;
             if (last) break;
             continue;
@@ -719,6 +732,9 @@ void holly_write(u32 addr, u32 v, int size) {
 
 /* ---- SH-4 on-chip peripherals --------------------------------------------- */
 
+/* The cable type the preparation from the disc reports (dc_boot_cold; 0 VGA, 2 RGB, 3 composite). dc_boot leaves it 0. */
+static u32 g_cold_cable;
+
 static u32 bsc_pdtra_read(void) {
     u32 pctra = P4REG(0xFF80002Cu), pdtra = P4REG(0xFF800030u);
     u32 r;
@@ -726,6 +742,7 @@ static u32 bsc_pdtra_read(void) {
     if ((pctra & 0xF) == 0xB && (pdtra & 0xF) == 2) r = 0;
     else if ((pctra & 0xF) == 0xC && (pdtra & 0xF) == 2) r = 3;
     r |= 0u << 8; /* cable type: 0 = VGA */
+    r |= g_cold_cable << 8; /* 0 unless the cold boot set it */
     return r;
 }
 
@@ -871,27 +888,31 @@ int dc_set_video_mode(int hz) {
     return 1;
 }
 
-int dc_boot(const char *content_dir, const char *gdi_path) {
+/* dc_boot, and dc_boot_ram with ram_ready: main RAM already holds the image (the preparation from the disc,
+ * coldboot.c, left it there), so it is neither cleared nor read from a file; everything else is the same. */
+static int boot_common(const char *content_dir, const char *gdi_path, int ram_ready) {
     char path[512];
     sh4_init_tables();
-    if (!mem_init()) { dc_log("out of memory\n"); return 0; }
+    if (!mem_init_keep(ram_ready)) { dc_log("out of memory\n"); return 0; }
     hw_reset_defaults();
     recomp_init();
 
-    snprintf(path, sizeof(path), "%s/postpal-main-ram.bin", content_dir);
-    FILE *f = fopen(path, "rb");
-    if (!f) { dc_log("missing %s\n", path); return 0; }
-    /* Unbuffered, 1 MB per read: through stdio's 1 KB buffer the 16 MB were
-     * about 16,000 file-system calls on the 3DS. */
-    setvbuf(f, NULL, _IONBF, 0);
-    size_t got = 0;
-    while (got < RAM_SIZE) {
-        size_t n = fread(g_ram + got, 1, RAM_SIZE - got < (1u << 20) ? RAM_SIZE - got : (1u << 20), f);
-        if (!n) break;
-        got += n;
+    if (!ram_ready) {
+        snprintf(path, sizeof(path), "%s/postpal-main-ram.bin", content_dir);
+        FILE *f = fopen(path, "rb");
+        if (!f) { dc_log("missing %s\n", path); return 0; }
+        /* Unbuffered, 1 MB per read: through stdio's 1 KB buffer the 16 MB were
+         * about 16,000 file-system calls on the 3DS. */
+        setvbuf(f, NULL, _IONBF, 0);
+        size_t got = 0;
+        while (got < RAM_SIZE) {
+            size_t n = fread(g_ram + got, 1, RAM_SIZE - got < (1u << 20) ? RAM_SIZE - got : (1u << 20), f);
+            if (!n) break;
+            got += n;
+        }
+        fclose(f);
+        if (got != RAM_SIZE) { dc_log("short RAM snapshot (%u bytes)\n", (unsigned)got); return 0; }
     }
-    fclose(f);
-    if (got != RAM_SIZE) { dc_log("short RAM snapshot (%u bytes)\n", (unsigned)got); return 0; }
     if (!gameid_snapshot()) return 0; /* the PAL v1.003 snapshot (gameid.h) */
 
     /* the reason on the same line: the 3DS shows this one under "Boot failed" */
@@ -920,6 +941,83 @@ int dc_boot(const char *content_dir, const char *gdi_path) {
     memset(&g_ft, 0, sizeof(g_ft));
     memset(&g_stats, 0, sizeof(g_stats));
     dc_log("boot: pc=%08X sp=%08X\n", g_cpu.pc, g_cpu.r[15]);
+    return 1;
+}
+
+int dc_boot(const char *content_dir, const char *gdi_path) { return boot_common(content_dir, gdi_path, 0); }
+int dc_boot_ram(const char *gdi_path) { return boot_common(NULL, gdi_path, 1); }
+
+/* The preparation from the disc (coldboot.c): start from the disc alone, as the boot ROM would hand over to
+ * the program (platform/host/coldboot.c, SA_COLDBOOT). The game's start-up
+ * code then programs the hardware itself, so nothing is restored from a
+ * snapshot: no interrupt masks (the game sets them), no video registers (the
+ * game programs its own mode), no video-mode poke (the game makes its 50/60
+ * Hz choice on its own screen) and no sound driver (the game loads it and
+ * releases the ARM7). cable: the cable type PDTRA reports (0 VGA, 2 RGB, 3
+ * composite). pc: where the program starts. dc_boot never comes here. */
+/* The flash's system partition (2: 0x1C000, 16 KiB) as a console that has been set up holds it: a real boot
+ * ROM never hands over an unformatted one, and the game's library retries its read of the settings for ever
+ * without it. The partition is 64-byte blocks: block 0 the header ("KATANA_FLASH____" and the partition
+ * number), data blocks each a 16-bit block id, 60 bytes and a CRC-16 (CCITT, start 0xFFFF, inverted, over the
+ * first 62 bytes, little-endian), and at the end a bitmap of the data blocks in which a 0 bit marks a block
+ * written (most significant bit first). One block, id 5, the system settings: clock 0 (u32 at 2), language 1
+ * English (byte 7), stereo (byte 8), no auto-start (byte 9). SA_COLD_BITMAP overrides the bitmap's first byte
+ * (an experiment's switch). */
+static u16 flash_crc(const u8 *p, u32 n) {
+    u32 c = 0xFFFFu;
+    for (u32 i = 0; i < n; i++) {
+        c ^= (u32)p[i] << 8;
+        for (int k = 0; k < 8; k++) c = (c & 0x8000u) ? ((c << 1) ^ 0x1021u) & 0xFFFFu : (c << 1) & 0xFFFFu;
+    }
+    return (u16)~c;
+}
+
+static void flash_cold_system(void) {
+    u8 *part = g_flash + 0x1C000;
+    memset(part, 0xFF, 0x4000);
+    memcpy(part, "KATANA_FLASH____", 16);
+    part[16] = 2;
+    part[17] = 0;
+    u8 *b = part + 64; /* the first data block */
+    memset(b, 0xFF, 64);
+    b[0] = 5;
+    b[1] = 0;
+    memset(b + 2, 0, 8);
+    b[7] = 1; /* English */
+    u16 crc = flash_crc(b, 62);
+    b[62] = (u8)crc;
+    b[63] = (u8)(crc >> 8);
+    part[0x3FC0] = getenv("SA_COLD_BITMAP") ? (u8)strtoul(getenv("SA_COLD_BITMAP"), NULL, 16) : 0x7Fu;
+}
+
+int g_cold_oom;
+
+int dc_boot_cold(const char *gdi_path, u32 cable, u32 pc, char *boot_name, size_t nmax, u32 *boot_size) {
+    sh4_init_tables();
+    if (!mem_init()) { dc_log("out of memory\n"); g_cold_oom = 1; return 0; }
+    hw_reset_defaults();
+    HREG(SB_IML6NRM) = HREG(SB_IML6ERR) = HREG(SB_IML4NRM) = 0;
+    g_cold_cable = cable & 3;
+    g_cold_maple = 1;
+    static u8 ocram[0x2000 + 4];
+    extern u8 *g_cold_ocram; /* mem.c */
+    memset(ocram, 0, sizeof ocram);
+    g_cold_ocram = ocram;
+    flash_cold_system();
+    recomp_init();
+    if (!gd_open(gdi_path)) { dc_log("could not open disc %s: %s\n", gdi_path, gd_open_error()); return 0; }
+    hle_init();
+    u32 size = boot_cold_ram(boot_name, nmax);
+    if (!size) return 0;
+    *boot_size = size;
+    boot_apply_cold_state(&g_cpu, pc);
+    g_booted = 1;
+    g_line = 0;
+    g_field = 0;
+    memset(&g_ft, 0, sizeof(g_ft));
+    memset(&g_stats, 0, sizeof(g_stats));
+    dc_log("coldboot: %s (%u bytes) at 8C010000, IP.BIN at 8C008000, pc=%08X sp=%08X cable %u\n", boot_name,
+           (unsigned)size, g_cpu.pc, g_cpu.r[15], (unsigned)g_cold_cable);
     return 1;
 }
 
@@ -1047,7 +1145,8 @@ static u32 g_fl_lines, g_fl_cpl, g_fl_vbin, g_fl_vbout, g_fl_hbl;
 
 /* dc_run_frame's prologue (also the untimed mode's field start) */
 static void field_begin(void) {
-    if (UNLIKELY(g_stats.frames == 0)) { /* replays read this line back (platform logs) */
+    if (UNLIKELY(g_stats.frames == 0) && !g_cold_maple) { /* replays read this line back (platform logs); none while
+                                                            * the preparation from the disc runs */
         static const char *const names[3] = {"60 Hz, NTSC 480i", "50 Hz, PAL 576i", "VGA"};
         u32 f = video_flag();
         dc_log("video: mode %d flag %u (the game's choice: %s; snapshot %u)\n", g_video_hz, f, f < 3 ? names[f] : "?",
@@ -1159,6 +1258,46 @@ void dc_run_frame(void) {
         idle_skip_field_end(&g_cpu);
     }
     field_end();
+}
+
+/* The preparation from the disc (coldboot.c): one field of dc_run_frame's plain line loop (the exact engine, no
+ * fast runtime, no profiling), which stops inside the field when the CPU's instruction count reaches stop_at: on
+ * the line where it would pass it, the SH-4 runs only up to that count and the field ends there, unfinished (no
+ * line end, no field end). Returns 1 when it stopped, 0 when the field ran whole (as dc_run_frame). The count is
+ * the same on every host: the run is deterministic, and the stop is where the PC tool found the game's state of
+ * the snapshot (GAMEID_COLD_CYCLES). */
+int dc_cold_run_field(u64 stop_at) {
+    field_begin();
+    for (u32 line = 0; line < g_fl_lines; line++) {
+        line_start(line, g_fl_vbin, g_fl_vbout, g_fl_hbl);
+        if (g_cpu.cycles + g_fl_cpl > stop_at) {
+            if (stop_at > g_cpu.cycles) sh4_run(&g_cpu, (s32)(stop_at - g_cpu.cycles));
+            if (g_cpu.cycles >= stop_at) return 1;
+            /* the slice ended early (an idle loop): the count was not reached on this line */
+            line_end(g_fl_cpl);
+            if (g_line_hook) g_line_hook();
+            continue;
+        }
+        sh4_run(&g_cpu, (s32)g_fl_cpl);
+        line_end(g_fl_cpl);
+        if (g_line_hook) g_line_hook();
+    }
+    idle_skip_field_end(&g_cpu);
+    field_end();
+    return 0;
+}
+
+/* After the preparation: the cold boot's switches off again (dc_boot then starts the machine afresh). */
+void dc_cold_end(void) {
+    extern u8 *g_cold_ocram; /* mem.c */
+    g_cold_cable = 0;
+    g_cold_maple = 0;
+    g_cold_ocram = NULL;
+    g_booted = 0;
+    memset(g_sq, 0, sizeof(g_sq));   /* the store queues (mem.c): a fresh start's zeros */
+    g_render_pending_lines = 0;
+    ta_reset();
+    g_holly_logs = 0; /* the cap of the "GD ATA write" log lines */
 }
 
 void dc_set_input(const DcInput *in) { g_input = *in; }

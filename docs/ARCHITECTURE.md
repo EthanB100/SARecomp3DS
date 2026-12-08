@@ -54,6 +54,10 @@ Hardware state that the snapshot lacks is rebuilt from what the game had program
 registers. VRAM and sound RAM are lost with the snapshot, so the boot loads the sound driver from the disc and starts it
 as the game did.
 
+When the SD card holds no snapshot (or the PC runner's content folder, with `SA_PREPARE=1`), the start first makes it
+from the disc: the game's own start-up code runs on the interpreter up to that screen, and the image is checked against
+its expected hash before it is written ([design/boot-and-hle.md](design/boot-and-hle.md)).
+
 The boot checks that the snapshot and the disc are PAL v1.003 (`source/core/hw/gameid.c`, [MODS.md](MODS.md)); every
 log has a `game:` line that replays compare.
 

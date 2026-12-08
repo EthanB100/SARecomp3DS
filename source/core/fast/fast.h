@@ -11,8 +11,11 @@
  *   movie server, BIOS polls), at an idle loop the idle detector proves, at SLEEP, or at a yield: after
  *   FAST_YIELD_FIELDS fields' cycles of instructions without any time passing (a long load, a movie decoding),
  *   the CPU parks where it is and one field of time passes there (deterministic, the exact engine's
- *   slice mechanism on every engine). Two fields of instructions: a heavy gameplay frame runs its two steps back
- *   to back (about one field of instructions) without reaching it, so gameplay never lags. One field of time:
+ *   slice mechanism on every engine). A yield whose loop idle_skip.c's probe proves to be a wait (a pass that
+ *   changes nothing) arms the proven waits (fast.c): from then on that wait parks as soon as the probe proves it
+ *   again, instead of after the budget, at the same emulated time. Two fields of instructions: a heavy gameplay
+ *   frame runs its two steps back to back (about one field of instructions) without reaching it, so gameplay
+ *   never lags. One field of time:
  *   never two vsyncs without the CPU running in between (a one-field button press reaches the movie player).
  * - Interrupts are taken only (1) by the runtime at those stops and (2) where the code itself unmasks them (an SR
  *   write that clears BL or lowers IMASK: ldc sr, rte), as the hardware does for one that was pending while
@@ -66,6 +69,21 @@ extern int g_fast_switch;     /* set by fast_switch_request until dc_run_frame t
  * line's cycles per line's worth of instructions (the TMU and the video clock do not). Set before fast_init. */
 extern int g_fast_aica_line;
 
+/* Proven waits (fast.c; docs/design/fast-runtime.md "Waits the table does not list"): after a yield, a wait the sync
+ * table does not list parks as soon as idle_skip.c's probe proves its pass changes nothing, instead of after the
+ * yield budget. 1 by default; host SA_FAST_PROVEN=0 turns it off (today's yields, for A/B proofs),
+ * SA_FAST_PROVEN=unsafe proves any pass that comes back (a negative control: its runs must differ). */
+extern int g_fast_proven;
+/* idle_skip.c's probe: 1 if pc is a stop point fast_sync_hit may act on (the probe never crosses one) */
+int fast_probe_head(u32 pc);
+/* host diagnosis (SA_FAST_OVL_OFF=1): without the Chao garden's two listed card waits (heads and guarded ranges), to
+ * see the proven waits take those too */
+#ifdef __3DS__
+#define g_fast_ovl_off 0
+#else
+extern int g_fast_ovl_off;
+#endif
+
 /* The movie clock (fast.c): while a movie plays, time also passes with the CPU's instructions (docs/design/fast-runtime.md
  * "Movies"). 1 by default; 0 (host SA_FAST_MOVIE=off) is for diagnosis only (not for recordings). */
 extern int g_fast_movie_clock;
@@ -104,6 +122,7 @@ typedef struct FastStats {
     u64 takes_runtime, takes_unmask, advances, lines, yields, yields_gameplay, nonwait_ends, nonwait_gameplay;
     u64 watchdog;
     u64 movie_fields, movie_events; /* fields on the movie clock; its event advances */
+    u64 proven_parks, probes;       /* proven waits (fast.c): parks after a proof; probes made */
 } FastStats;
 extern FastStats g_fast_stats;
 void fast_report(void (*out)(const char *line));

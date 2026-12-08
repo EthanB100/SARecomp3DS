@@ -8,15 +8,23 @@
 static struct {
     void (*log)(const char *line);
     void (*fence)(int on);
+    int (*guard)(u32 frame); /* sceneskip_set_guard */
     int live, row_scene, row_movie;
     /* the watch (at the last boundary) */
-    int latch;            /* the story latch: game mode 0x10 seen, not left for boot, title or menus */
+    int latch;            /* the story latch: a story start seen (sceneskip_boundary), not left for boot, title or
+                             menus */
+    u32 pmode;            /* the game mode at the last boundary */
     s32 ev;               /* the event, -1 none */
     u32 handle;           /* the handle at the last boundary */
     int reg;              /* this event's registration was seen (the handle went 0 -> the descriptor) */
     int verdict;          /* the code verdict of this event's row: 1 good, 0 bad, -1 no row */
-    int proven;           /* this event is a proven row for the character playing and its window hashes as listed
-                             (taken at the registration): it may be skipped on an open card */
+    int proven;           /* this event is a proven row for the character playing, its window hashes as listed and
+                             the row's context matches the saved state (taken at the registration): it may be skipped
+                             on an open card */
+    u32 ctx_addr;         /* a proven row whose context did not match (taken at the registration): the first byte
+                             that differs, its value and the row's (ctx_addr 0: none) */
+    u8 ctx_have, ctx_want;
+    int defer;            /* a scene request waits while the scene's start task runs (sceneskip_set_defer) */
     int movie;            /* a story movie plays */
     int movie_done;       /* this movie was skipped */
     u32 ctx;              /* +1 at every new scene or movie (the hint's and SA_SKIP_AUTO's "a new one began") */
@@ -37,6 +45,8 @@ static struct {
     const char *wait_why; /* the last wait's reason (a time-out names it) */
     s32 done_ev;          /* already skipped (event and thread) */
     u32 done_thr;
+    u32 note_n, note_ctx; /* sceneskip_note: the notes so far, the context of the last */
+    int note_kind;
     SkipStats st;
 } S;
 
@@ -61,15 +71,32 @@ void sceneskip_init(void (*log)(const char *line), void (*fence)(int on), int li
     S.neutral_ev = -1;
     S.row_scene = S.row_movie = 1;
     S.verdict = -1;
+    S.defer = 1;
 }
+
+void sceneskip_set_defer(int on) { S.defer = on != 0; }
 
 void sceneskip_set_rows(int cutscenes, int movies) {
     S.row_scene = cutscenes != 0;
     S.row_movie = movies != 0;
 }
 
+void sceneskip_set_guard(int (*guard)(u32 frame)) { S.guard = guard; }
+
+static void drop(u32 frame, const char *why);
+/* an open card: the platform's guard (the card copy) before the first write; 1 go on, 0 dropped */
+static int guard_ok(u32 frame, int closed) {
+    if (closed || !S.guard || S.guard(frame)) return 1;
+    drop(frame, "card-copy");
+    return 0;
+}
+
 const SkipStats *sceneskip_stats(void) { return &S.st; }
 u32 sceneskip_context(void) { return S.ctx; }
+u32 sceneskip_note(int *kind) {
+    if (kind) *kind = S.note_kind;
+    return S.note_n;
+}
 
 u32 sceneskip_fnv(u32 a, u32 n) {
     u32 h = 0x811C9DC5u;
@@ -92,11 +119,38 @@ static int listed(const u16 *l, s32 ev) {
         if ((s32)*l == ev) return 1;
     return 0;
 }
-/* the proven row of this event for the character playing, its window hashing as listed */
+/* a proven row of this event for the character playing, its window hashing as listed and its context matching the
+ * saved state now (at the registration: the scene begins); else the first context byte that differs, of the first
+ * row whose window matched, goes to S.ctx_addr */
 static int proven_now(s32 ev) {
     u32 ch = sa_rd16(SA_V_CHAR);
-    for (const SkipProven *p = g_skip_proven; p->ev != 0xFFFFu; p++)
-        if ((s32)p->ev == ev && p->chr == ch && p->win && sceneskip_fnv(sa_rd32(SK_DESC), p->win) == p->hash) return 1;
+    S.ctx_addr = 0;
+    for (const SkipProven *p = g_skip_proven; p->ev != 0xFFFFu; p++) {
+        if ((s32)p->ev != ev || p->chr != ch || !p->win || sceneskip_fnv(sa_rd32(SK_DESC), p->win) != p->hash) continue;
+        u16 i = 0;
+        while (i < p->nctx && (u8)sa_rd8(p->ctx[i].addr) == p->ctx[i].val) i++;
+        if (i == p->nctx) {
+            S.ctx_addr = 0;
+            return 1;
+        }
+        if (!S.ctx_addr) {
+            S.ctx_addr = p->ctx[i].addr;
+            S.ctx_have = (u8)sa_rd8(p->ctx[i].addr);
+            S.ctx_want = p->ctx[i].val;
+        }
+    }
+    return 0;
+}
+
+/* the scene's start task (SK_STARTTASK) is in one of the task lists */
+static int start_task(void) {
+    for (u32 l = 0; l < 8; l++) {
+        u32 t = sa_rd32(SK_TASKS + l * 4);
+        for (u32 g = 0; t && (t & 0x1C000000u) == 0x0C000000u && g < SK_TASKS_MAX; g++) {
+            if (sa_rd32(t + 16) == SK_STARTTASK) return 1;
+            t = sa_rd32(t);
+        }
+    }
     return 0;
 }
 static const SkipRepair *repair_row(s32 ev) {
@@ -107,8 +161,13 @@ static const SkipRepair *repair_row(s32 ev) {
 
 /* The session allows this kind (and scene) at all: the rows, the closed-card rule, the proven list (an open card:
  * the running event's proven row, character and window checked at its registration) */
+/* the story movie playing now is open on an open card (its file index, g_skip_movies_open) */
+static int movie_open(void) {
+    u32 i = sa_rd32(SK_MV_FILE);
+    return i < 16 && (g_skip_movies_open >> i & 1u);
+}
 static int allowed(int kind, s32 ev, int closed) {
-    if (kind == SKIP_MOVIE) return S.row_movie && (closed || g_skip_movies_open);
+    if (kind == SKIP_MOVIE) return S.row_movie && (closed || movie_open());
     return S.row_scene && (closed || (ev == S.ev && S.proven));
 }
 
@@ -176,6 +235,25 @@ void sceneskip_input(u32 frame, DcInput *in, int select_held, int closed, int pa
         return;
     }
     if (k && !held) S.ctx_up = here; /* seen up since this scene or movie began */
+    /* the note: START pressed in a scene or movie a temporary save could skip, closed on this card; once per scene or
+     * movie, nothing kept from the game */
+    if (pad_presses && !closed && !k && !select_held && (held & ~S.prev & DC_BTN_START) && S.note_ctx != here) {
+        int any = sceneskip_possible(1);
+        if (any) {
+            S.note_ctx = here;
+            S.note_kind = any;
+            S.note_n++;
+            if (any == SKIP_SCENE && S.ctx_addr)
+                out("skip: frame %u not open on the player's own save: scene EV%04X (saved byte %08X is %02X, the "
+                    "proof had %02X)", (unsigned)frame, (unsigned)S.ev, (unsigned)S.ctx_addr, (unsigned)S.ctx_have,
+                    (unsigned)S.ctx_want);
+            else if (any == SKIP_SCENE)
+                out("skip: frame %u not open on the player's own save: scene EV%04X", (unsigned)frame, (unsigned)S.ev);
+            else
+                out("skip: frame %u not open on the player's own save: movie file %d", (unsigned)frame,
+                    (int)sa_rd32(SK_MV_FILE));
+        }
+    }
     if (pad_presses && k && !S.pend && !select_held && (held & ~S.prev) && S.ctx_up == here &&
         !(S.mask && S.mask_ctx == here)) {
         take(frame, k);
@@ -234,6 +312,7 @@ static int try_movie(u32 frame, int closed, int room) {
     if (st >= 2) { drop(frame, "ending"); return 1; }
     if (!room) { S.wait_why = "log"; return 0; }
     if (st == 0) { S.wait_why = "starting"; return 0; }
+    if (!guard_ok(frame, closed)) return 1;
     if (S.fence) S.fence(1); /* every queued picture lands; inline decoding until the movie has gone */
     S.fenced = 1;
     out("skip: frame %u movie", (unsigned)frame);
@@ -255,6 +334,14 @@ static int try_scene(u32 frame, const SkipCpu *c, int closed, int busy, int room
     if (!allowed(SKIP_SCENE, ev, closed)) { drop(frame, "not-listed"); return 1; }
     if (listed(g_skip_denied, ev)) { drop(frame, "not-skippable"); return 1; }
     if (S.verdict == 0) { drop(frame, "other-code"); return 1; }
+    /* a press in the scene's start-up: kept while the scene's start task runs (it would write the event flag 0 after
+     * the end function's 1) or the level is in its start (a cut there puts the stage's exit off by about 200 fields,
+     * and gives the player control meanwhile); the wait does not count towards SKIP_WAIT_MAX */
+    if (S.defer && (sa_rd16(SA_V_LSTATE) == SK_LSTATE_START || start_task())) {
+        S.wait_why = "start";
+        S.pend_frame = frame;
+        return 0;
+    }
     if (busy) { S.wait_why = "warp"; return 0; }
     if (sa_rd32(SA_V_VMS_SAVE)) { S.wait_why = "card"; return 0; }
     if (!room) { S.wait_why = "log"; return 0; }
@@ -294,6 +381,7 @@ static int try_scene(u32 frame, const SkipCpu *c, int closed, int busy, int room
         drop(frame, "bug");
         return 1;
     }
+    if (!guard_ok(frame, closed)) return 1;
     out("skip: frame %u scene EV%04X char %u thread %08X top %08X sp %08X oldsp %08X pokes %d", (unsigned)frame,
         (unsigned)ev, (unsigned)sa_rd16(SA_V_CHAR), (unsigned)t, (unsigned)top, (unsigned)val[n - 1], (unsigned)sp,
         n + (r ? 1 : 0));
@@ -324,8 +412,13 @@ void sceneskip_replay_stop(void) {
 
 void sceneskip_boundary(u32 frame, const SkipCpu *cpu, int closed, int busy, int room) {
     u32 mode = sa_rd32(SA_V_GAMEMODE);
-    if (mode == 0x10) S.latch = 1;
+    /* The story start: its game mode 0x10 or its recap 0x11 at a boundary, or a story's level (4, 5) straight after the
+     * title with no attract demo: on the console 0x10 can pass inside one field (the title's Adventure, then the level
+     * at the next boundary), as it does for the warp machine (warp.c: progress is the game taking the write) */
+    if (mode == 0x10 || mode == 0x11) S.latch = 1;
+    else if ((mode == 4 || mode == 5) && (S.pmode == 0xA || S.pmode == 0xB) && !sa_rd32(SA_V_DEMO)) S.latch = 1;
     else if (mode == 1 || mode == 8 || mode == 0xA || mode == 0xB) S.latch = 0;
+    S.pmode = mode;
     s32 ev = (s32)sa_rd32(SA_V_EVENT);
     u32 h = sa_rd32(SK_HANDLE);
     int mv = sceneskip_movie_on();
@@ -334,6 +427,7 @@ void sceneskip_boundary(u32 frame, const SkipCpu *cpu, int closed, int busy, int
         S.reg = 0;
         S.verdict = -1;
         S.proven = 0;
+        S.ctx_addr = 0;
         S.mctx++; /* a scene began or ended: a mask of the scene before becomes "until released" */
         if (ev >= 0) S.ctx++;
         if (S.done_ev >= 0 && S.done_ev != ev) S.done_ev = -1;

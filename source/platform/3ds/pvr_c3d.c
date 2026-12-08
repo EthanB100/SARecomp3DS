@@ -3375,7 +3375,7 @@ void pvr_c3d_set_hud_gauge(int centre) {
 
 /* Commands one bottom pass can add (64 HUD batches with full state, the
  * fps text and the boss name, the picture and the progress bar, the program
- * switches; plus bottom_c3d_extra_words(), Froggy's draws on Sand Hill while
+ * switches; plus bottom_c3d_extra_words(), Froggy's draws (Sand Hill, Big's stages) while
  * he is shown); the raw top pass only keeps room for C3D_FrameEnd. */
 #define BOTTOM_CMD_WORDS (64u * 160u + 8192u)
 _Static_assert(HUD_MAX_BATCHES <= 64, "BOTTOM_CMD_WORDS assumes at most 64 HUD batches");

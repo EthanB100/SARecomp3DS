@@ -35,6 +35,11 @@ recorded session as `log_vmu.bin` (or `vmu.bin` in a run folder).
 ## Which card a run uses
 
 The app plays on its card; its first warp closes the file for the session (`vmu_sd_freeze`,
-[warp-machine.md](warp-machine.md)). `card=0` runs without a card. The benchmark build without a replay has none
+[warp-machine.md](warp-machine.md)). A save of the player's under way at that warp is written only if it ends with its
+FAT block; one that had already ended gets one write attempt, never a retry; nothing the game saves after the warp
+reaches the file (`vmu_store_close_step` in `vmu_store.h` has the rules, `tests/vmu_close_check.c` the cases).
+Before the first scene or movie skip of a session on the player's own save the file is copied to
+`vmu_a1_before_skip.bin`, the session before's copy kept as `vmu_a1_before_skip_old.bin` (`vmu_store_copy`;
+[scene-skip.md](scene-skip.md) "The card copy"). `card=0` runs without a card. The benchmark build without a replay has none
 (`VMU_SD_BENCH`). The host has none unless `SA_VMU=path` (read-only in replays and state logs unless `SA_VMU_RW=1`),
 `SA_VMU=fresh`, `SA_VMU_RO=1`, `SA_VMU_LOG=1` or `SA_VMU_PLUG_AT=N`; `SA_VMU_FAULT` injects file faults.

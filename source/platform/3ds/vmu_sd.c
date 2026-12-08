@@ -41,7 +41,8 @@
 #include "hw.h"
 #include "vmu_sd.h"
 
-static const char *const k_names[VS_NFILES] = {"vmu_a1.bin", "vmu_a1.tmp", "vmu_a1.bak"};
+static const char *const k_names[VS_NFILES] = {"vmu_a1.bin", "vmu_a1.tmp", "vmu_a1.bak", "vmu_a1_before_skip.bin",
+                                                "vmu_a1_before_skip.tmp", "vmu_a1_before_skip_old.bin"};
 
 static FS_Archive g_arch;
 static int g_arch_open, g_mode, g_off;
@@ -153,13 +154,28 @@ static int io_commit(void) {
     }
     return 1;
 }
+/* the copy before the first skip (vmu_store_copy): `to` deleted if there, then `from` renamed to it */
+static int io_move(int from, int to) {
+    char pf[64], pt[64];
+    Result rd = FSUSER_DeleteFile(g_arch, sd_path(k_names[to], pt, sizeof pt));
+    if (R_FAILED(rd) && !fs_notfound(rd)) {
+        hwlog_printf("vmu: cannot delete %s: rc %08lX\n", k_names[to], (unsigned long)rd);
+        return 0;
+    }
+    Result rr = FSUSER_RenameFile(g_arch, sd_path(k_names[from], pf, sizeof pf), g_arch, sd_path(k_names[to], pt, sizeof pt));
+    if (R_FAILED(rr)) {
+        hwlog_printf("vmu: cannot rename %s to %s: rc %08lX\n", k_names[from], k_names[to], (unsigned long)rr);
+        return 0;
+    }
+    return 1;
+}
 static const char *io_name(int f) { return k_names[f]; }
 static void io_log(int alert, const char *msg) {
     if (!alert) { hwlog_printf("vmu: %s\n", msg); return; }
     if (!g_reason[0]) snprintf(g_reason, sizeof g_reason, "%s", msg);
     dc_log("vmu: WARNING: %s\n", msg); /* the log; in the test builds also the boot console */
 }
-static const VmuStoreIo g_io = {io_read, io_write, io_commit, io_name, io_log};
+static const VmuStoreIo g_io = {io_read, io_write, io_commit, io_name, io_log, io_move};
 
 const char *vmu_sd_reason(void) { return g_reason; }
 
@@ -244,15 +260,27 @@ static int on_main_thread(void) {
 }
 
 static int g_frozen; /* vmu_sd_freeze: the card file is not written any more this session */
+/* vmu_sd_freeze came while the game was still writing a save: the file closes once that save has ended (one write
+ * attempt, vmu_store_close_step), FREEZE_WAIT_MAX frames at most */
+static int g_freeze_wait;
+static u32 g_freeze_at;
+#define FREEZE_WAIT_MAX 600u /* frames from the first warp (the longest real save, a garden's: about 300) */
+static void freeze_now(u32 frame);
+static int close_step(u32 frame);
 
 void vmu_sd_frame(u32 frame) {
-    if (g_frozen || !vmu_store_rw()) return;
+    if (g_frozen) return;
+    if (!vmu_store_rw()) {
+        if (g_freeze_wait) freeze_now(frame); /* (saving went off meanwhile: nothing more is written anyway) */
+        return;
+    }
     u64 t0 = svcGetSystemTick();
     if (vmu_store_frame(frame)) {
         u64 dt = svcGetSystemTick() - t0;
         g_hw_excl += dt;
         hwlog_printf("vmu: frame %lu write took %.1f ms\n", (unsigned long)frame, dt / TICKS_PER_MS);
     }
+    if (g_freeze_wait && close_step(frame) != VS_CLOSE_WAIT) freeze_now(frame);
 }
 
 void vmu_sd_flush(u32 frame, int suspend, int exiting) {
@@ -275,9 +303,40 @@ void vmu_sd_flush(u32 frame, int suspend, int exiting) {
     }
 }
 
+/* The first warp may come at any moment, also while the game is writing a save of the player's own (his Quit's NOW
+ * SAVING, a garden's exit): that save is still his, from before the warp, so the file stays open while it is being
+ * written (not finished, block writes less than 30 frames apart) and closes as soon as it has ended. The rules are the
+ * store's (vmu_store.h vmu_store_close_step): that save is written only when it ends with its FAT block (one ended by
+ * the quiet rule may be cut short and is not written); a save that had ended before the warp gets exactly one write
+ * attempt; a failed attempt is not retried (a retry left open would also write a save the game starts later: the
+ * warp's story start). The machine gives no upgrade before the file is closed (playwarp.c, warp_set_file_open).
+ * The order the store's rules assume: in a field, the freeze (data_boundary) before this field's vmu_sd_frame. */
+static int close_step(u32 frame) {
+    u64 t0 = svcGetSystemTick();
+    int r = vmu_store_close_step(frame, g_freeze_at, FREEZE_WAIT_MAX);
+    if (r == VS_CLOSE_WROTE) {
+        u64 dt = svcGetSystemTick() - t0;
+        g_hw_excl += dt;
+        hwlog_printf("vmu: frame %lu write (close) took %.1f ms\n", (unsigned long)frame, dt / TICKS_PER_MS);
+    }
+    return r;
+}
+
 void vmu_sd_freeze(u32 frame) {
-    if (g_frozen || g_mode != VMU_SD_PLAY) return;
-    vmu_sd_flush(frame, 0, 0); /* the player's own finished save, if one is still pending */
+    if (g_frozen || g_freeze_wait || g_mode != VMU_SD_PLAY) return;
+    if (!vmu_store_rw()) { freeze_now(frame); return; }
+    g_freeze_at = frame;
+    if (close_step(frame) == VS_CLOSE_WAIT) {
+        g_freeze_wait = 1;
+        hwlog_printf("vmu: frame %lu first warp while the game is saving: the save file closes once that save has "
+                     "ended\n", (unsigned long)frame);
+        return;
+    }
+    freeze_now(frame);
+}
+
+static void freeze_now(u32 frame) {
+    g_freeze_wait = 0;
     g_frozen = 1;
     hwlog_printf("vmu: frame %lu first warp: the save file is not written again this session (card image hash %08lX now);"
                  " the game's saves stay in memory until the app closes\n", (unsigned long)frame,
@@ -289,6 +348,21 @@ int vmu_sd_closed(void) {
     return g_frozen || g_mode == VMU_SD_NOCARD || g_mode == VMU_SD_BENCH || g_mode == VMU_SD_REPLAY;
 }
 int vmu_sd_frozen(void) { return g_frozen; }
+
+int vmu_sd_skip_copy(u32 frame) {
+    if (vmu_sd_closed() || g_mode != VMU_SD_PLAY) return 1; /* a temporary save, no card: nothing to keep */
+    if (!on_main_thread()) return 0;
+    u64 t0 = svcGetSystemTick();
+    int r = vmu_store_copy(frame);
+    if (r == VS_COPY_DONE) {
+        u64 dt = svcGetSystemTick() - t0;
+        if (dt > TICKS_PER_MS) { /* a copy made now (a done one costs nothing) */
+            g_hw_excl += dt;
+            hwlog_printf("vmu: frame %lu copy before the first skip took %.1f ms\n", (unsigned long)frame, dt / TICKS_PER_MS);
+        }
+    }
+    return r != VS_COPY_FAILED;
+}
 
 const char *vmu_sd_badge(void) {
     if (g_mode == VMU_SD_NOCARD) return "NO SAVE"; /* card=0 stays visible all session (a leftover test config) */

@@ -48,7 +48,8 @@ The rest of the bottom screen uses the game's own assets and only reads RAM: per
 files from `tools/packaging/mkbottom.py`, or the game's own menu picture in the menus), the progress bar
 (`bottom_progress`, `source/core/game/bottom_info.c`: distance along a route through the act's course, or the race
 path), the field ring counter (`bottom_rings`), the place name (`bottom_names`) and Froggy on Sand Hill
-(`core/game/froggy.c`, read from the disc behind hash checks). `bottom_redraw` (default 3) redraws on change.
+and in Big's stages as Big (`core/game/froggy.c`, read from the disc behind hash checks; in Big's stages over the
+picture, redrawn only when his pose changes, 12 times a second). `bottom_redraw` (default 3) redraws on change.
 
 ## Text windows
 

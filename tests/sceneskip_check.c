@@ -1,9 +1,10 @@
 /* Unit check of the scene skip (source/core/game/sceneskip.c) and its replay (replog.c) on a fake main RAM: the
  * waits and drops of the design's sections 1.2 and 1.3, the press rules (held, released, A+B+X, SELECT, the
  * two-field settle, the masks, the 120-field limit), the neutral pad, the restart frame's 11 words, a repair row, the
- * closed-card rule (an open card: nothing taken, masked, logged or written), attract mode, the movie stop and its
- * fence, and the replay of the record (pass, a failing check, a scene_skip: poke without its record). Host only, no
- * game data; the check has a table of its own (not sceneskip_table.c), so a repair row with a known code window:
+ * closed-card rule (an open card: nothing taken, masked or written; one note a scene), attract mode, the movie stop
+ * and its fence, the movies open on an open card by their file index (2 to 7 and 9, not movie 7's 8, read again at
+ * the stop), the platform's guard (the card copy), and the replay of the record (pass, a failing check, a
+ * scene_skip: poke without its record). Host only, no game data; the check has a table of its own (not sceneskip_table.c), so a repair row with a known code window:
  *   clang -O2 -std=c11 -D_CRT_SECURE_NO_WARNINGS -Isource tests/sceneskip_check.c source/core/game/sceneskip.c
  *     source/core/game/sawarp.c source/core/game/replog.c source/core/game/warp.c source/core/game/scene.c
  *     source/core/game/warp_targets.c source/core/game/warp_doors.c source/core/game/warp_upgrades.c
@@ -30,9 +31,17 @@ const u16 g_skip_denied[] = {0x0053, 0xFFFF};
 /* the window: bytes i * 7 + 1 (scene_setup), FNV-1a 368D1AC5 */
 const SkipRepair g_skip_repair[] = {{0x0042, 0x030, 5, 0, 32, 0x368D1AC5u}, {0x0043, 0x031, 1, 0, 0, 0},
                                     {0xFFFF, 0, 0, 0, 0, 0}};
-/* EV0044 proven for character 0 over the same window; EV0045 proven with a wrong hash */
-const SkipProven g_skip_proven[] = {{0x0044, 0, 32, 0x368D1AC5u}, {0x0045, 0, 32, 0x12345678u}, {0xFFFF, 0, 0, 0}};
-const int g_skip_movies_open = 0;
+/* EV0044 proven for character 0 over the same window, its context two saved bytes at 0; EV0045 proven with a wrong
+ * hash; EV0046 proven with two contexts (the byte CTXB at 1, or at 2) */
+#define CTXA 0x8C799A60u
+#define CTXB 0x8C7998EDu
+static const SkipCtx k_c44[] = {{CTXB, 0x00}, {CTXA, 0x00}};
+static const SkipCtx k_c46a[] = {{CTXB, 0x01}}, k_c46b[] = {{CTXB, 0x02}};
+const SkipProven g_skip_proven[] = {{0x0044, 0, 32, 0x368D1AC5u, 2, k_c44}, {0x0045, 0, 32, 0x12345678u, 0, 0},
+                                    {0x0046, 0, 32, 0x368D1AC5u, 1, k_c46a}, {0x0046, 0, 32, 0x368D1AC5u, 1, k_c46b},
+                                    {0xFFFF, 0, 0, 0, 0, 0}};
+/* the story movies' file indices open on an open card: as sceneskip_table.c (2 to 7 and 9; not 8, movie 7) */
+const u16 g_skip_movies_open = 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6 | 1u << 7 | 1u << 9;
 /* MOVIE.BIN's bytes: 16 zero bytes at each place (FNV-1a 69691905) */
 const struct SkipSig g_skip_movie_sig[2] = {{0x00ECF91Cu, 0x69691905u}, {0x00ECF9FAu, 0x69691905u}};
 
@@ -59,6 +68,8 @@ static int count(const char *s) {
     for (int i = 0; i < g_nlog; i++) n += strstr(g_log[i], s) != NULL;
     return n;
 }
+/* no line but the note's (sceneskip_note: START in a scene closed on the own save) */
+static int only_note(void) { return count("not open on the player's own save") == g_nlog; }
 
 static void w8(u32 a, u32 v) { g_ram[a & (RAM_SIZE - 1)] = (u8)v; }
 static void w32(u32 a, u32 v) { memcpy(g_ram + (a & (RAM_SIZE - 1)), &v, 4); }
@@ -122,6 +133,13 @@ static void press_start(void) {
     input(DC_BTN_START, 0);
 }
 static u32 rd32(u32 a) { return sa_rd32(a); }
+/* the platform's guard (sceneskip_set_guard): its answer and the calls */
+static int g_guard_ok = 1, g_guard_n;
+static int guard_cb(u32 frame) {
+    (void)frame;
+    g_guard_n++;
+    return g_guard_ok;
+}
 
 int main(void) {
     char b[160];
@@ -196,10 +214,10 @@ int main(void) {
     scene_start(0x10);
     u32 h0 = sceneskip_fnv(0x8C000000u, 0x00100000u);
     input(0, 0);
-    check(input(DC_BTN_START, 0) == DC_BTN_START && g_nlog == 0, "open card: START reaches the game, no line");
+    check(input(DC_BTN_START, 0) == DC_BTN_START && only_note(), "open card: START reaches the game, no line but the note's");
     sceneskip_request(g_f, 0);
     for (int i = 0; i < 10; i++) bnd();
-    check(g_nlog == 0 && sceneskip_fnv(0x8C000000u, 0x00100000u) == h0 && sceneskip_possible(0) == SKIP_NONE,
+    check(only_note() && sceneskip_fnv(0x8C000000u, 0x00100000u) == h0 && sceneskip_possible(0) == SKIP_NONE,
           "open card: a script's press is not taken either, RAM unchanged");
     /* the card is read again at the writing boundary */
     fresh();
@@ -231,19 +249,231 @@ int main(void) {
     w32(SK_HANDLE, SK_DESC);
     bnd();
     input(0, 0);
-    check(sceneskip_possible(0) == SKIP_NONE && input(DC_BTN_START, 0) == DC_BTN_START && g_nlog == 0,
-          "open card, a proven scene with another character: START reaches the game, no line");
+    check(sceneskip_possible(0) == SKIP_NONE && input(DC_BTN_START, 0) == DC_BTN_START && only_note(),
+          "open card, a proven scene with another character: START reaches the game, no line but the note's");
     fresh();
     g_closed = 0;
     scene_start(0x45);
     input(0, 0);
-    check(sceneskip_possible(0) == SKIP_NONE && input(DC_BTN_START, 0) == DC_BTN_START && g_nlog == 0,
+    check(sceneskip_possible(0) == SKIP_NONE && input(DC_BTN_START, 0) == DC_BTN_START && only_note(),
           "open card, a proven row whose code window differs: not skippable");
     fresh();
     g_closed = 0;
     scene_start(0x10);
     check(sceneskip_possible(0) == SKIP_NONE && sceneskip_possible(1) == SKIP_SCENE,
           "an unlisted scene: only on a closed card");
+
+    /* 2b2. the note: START in a scene or movie closed on the own save, once per scene, nothing kept from the game */
+    {
+        int kind = 0;
+        fresh();
+        g_closed = 0;
+        scene_start(0x10);
+        u32 n0 = sceneskip_note(&kind);
+        input(0, 0);
+        u16 got = input(DC_BTN_START, 0);
+        check(sceneskip_note(&kind) == n0 + 1 && kind == SKIP_SCENE && got == DC_BTN_START &&
+                  has("skip: frame") && has("not open on the player's own save: scene EV0010") && !has("press"),
+              "the note: START in a scene closed on the own save, START reaches the game, one line");
+        input(0, 0);
+        input(DC_BTN_START, 0);
+        input(DC_BTN_START, 0);
+        check(sceneskip_note(NULL) == n0 + 1 && count("not open") == 1, "the note: once per scene");
+        w32(SA_V_EVENT, 0x11); /* the next scene */
+        w32(SK_HANDLE, 0);
+        bnd();
+        w32(SK_HANDLE, SK_DESC);
+        bnd();
+        input(0, 0);
+        input(DC_BTN_START, 0);
+        check(sceneskip_note(NULL) == n0 + 2 && has("scene EV0011"), "the note: again in the next scene");
+        input(0, 0);
+        input(DC_BTN_A, 0);
+        check(sceneskip_note(NULL) == n0 + 2, "the note: A in a scene says nothing");
+        fresh();
+        scene_start(0x10);
+        u32 n1 = sceneskip_note(NULL);
+        input(0, 0);
+        input(DC_BTN_START, 0);
+        check(sceneskip_note(NULL) == n1 && !has("not open"), "the note: never on a closed card (the press is taken)");
+        fresh();
+        g_closed = 0;
+        sceneskip_set_rows(0, 1);
+        scene_start(0x10);
+        input(0, 0);
+        input(DC_BTN_START, 0);
+        check(sceneskip_note(NULL) == n1 && !has("not open"), "the note: not with the row Skip cutscenes Off");
+        fresh();
+        g_closed = 0;
+        scene_start(0x44);
+        input(0, 0);
+        input(DC_BTN_START, 0);
+        check(sceneskip_note(NULL) == n1 && has("press scene EV0044"), "the note: not for a scene open on the own save");
+        fresh();
+        g_closed = 0;
+        w32(SA_V_VSYNC_CB, 0x8CEB1000u);
+        w32(SK_MV_STATE, 1);
+        w32(SK_MV_FILE, 8);
+        bnd();
+        input(0, 0);
+        got = input(DC_BTN_START, 0);
+        check(sceneskip_note(&kind) == n1 + 1 && kind == SKIP_MOVIE && got == DC_BTN_START &&
+                  has("not open on the player's own save: movie file 8"),
+              "the note: movie 7 on the own save");
+        fresh();
+        g_closed = 0;
+        scene_start(0x10);
+        input(0, 0);
+        input(DC_BTN_START, 1);
+        check(sceneskip_note(NULL) == 0, "the note: not with SELECT held");
+    }
+
+    /* 2c. the platform's guard (the 3DS: the card copy before the first skip on the own save) */
+    fresh();
+    sceneskip_set_guard(guard_cb);
+    g_guard_ok = 0;
+    g_guard_n = 0;
+    scene_start(0x10);
+    press_start();
+    bnd(); bnd(); bnd();
+    check(has("scene EV0010") && g_guard_n == 0, "a closed card: no guard, skipped");
+    fresh();
+    sceneskip_set_guard(guard_cb);
+    g_closed = 0;
+    scene_start(0x44);
+    u32 hg = sceneskip_fnv(0x8C000000u, 0x00100000u);
+    press_start();
+    bnd(); bnd(); bnd();
+    check(g_guard_n == 1 && has("refused card-copy") && !has("scene_skip") &&
+              sceneskip_fnv(0x8C000000u, 0x00100000u) == hg,
+          "open card, a proven scene, the guard says no: not taken, nothing written, asked once");
+    g_guard_ok = 1;
+    input(0, 0);
+    input(DC_BTN_START, 0);
+    bnd(); bnd(); bnd();
+    check(g_guard_n == 2 && has("scene EV0044 char 0"), "a new press: the guard says yes, skipped");
+    fresh();
+    sceneskip_set_guard(guard_cb);
+    g_guard_ok = 0;
+    g_guard_n = 0;
+    g_closed = 0;
+    w32(SA_V_VSYNC_CB, 0x8CEB1000u);
+    w32(SK_MV_STATE, 0);
+    w32(SK_MV_FILE, 5);
+    bnd();
+    press_start();
+    bnd(); bnd(); bnd();
+    check(g_guard_n == 0, "open card, a movie in start-up: the guard waits with the stop");
+    w32(SK_MV_STATE, 1);
+    bnd();
+    check(g_guard_n == 1 && has("refused card-copy") && !has("movie_skip") && rd32(SK_MV_STATE) == 1 && !g_fence[1],
+          "open card, a movie, the guard says no: not stopped, no fence");
+
+    /* 2d. a proven row's context: the saved bytes as the proof had them when the scene begins */
+    fresh();
+    g_closed = 0;
+    scene_setup(0x44);
+    w8(CTXB, 1); /* one byte of the context other than the proof's */
+    w32(SK_HANDLE, 0);
+    bnd();
+    w32(SK_HANDLE, SK_DESC);
+    bnd();
+    input(0, 0);
+    check(sceneskip_possible(0) == SKIP_NONE && input(DC_BTN_START, 0) == DC_BTN_START && only_note() &&
+              has("scene EV0044 (saved byte 8C7998ED is 01, the proof had 00)"),
+          "open card, a proven scene whose context differs: plays, the note's line names the byte");
+    check(sceneskip_possible(1) == SKIP_SCENE, "the same scene on a temporary save: open (no context there)");
+    fresh();
+    g_closed = 0;
+    scene_setup(0x44);
+    w32(SK_HANDLE, 0);
+    bnd();
+    w32(SK_HANDLE, SK_DESC);
+    bnd();
+    w8(CTXB, 1); /* the scene writes it after it began: the context is taken when it begins */
+    check(sceneskip_possible(0) == SKIP_SCENE, "open card, a context byte written after the scene began: open");
+    fresh();
+    g_closed = 0;
+    scene_setup(0x46);
+    w8(CTXB, 2);
+    w32(SK_HANDLE, 0);
+    bnd();
+    w32(SK_HANDLE, SK_DESC);
+    bnd();
+    check(sceneskip_possible(0) == SKIP_SCENE, "open card, a row with two contexts: the second matches, open");
+    fresh();
+    g_closed = 0;
+    scene_setup(0x46);
+    w32(SK_HANDLE, 0);
+    bnd();
+    w32(SK_HANDLE, SK_DESC);
+    bnd();
+    input(0, 0);
+    input(DC_BTN_START, 0);
+    check(sceneskip_possible(0) == SKIP_NONE && has("scene EV0046 (saved byte 8C7998ED is 00, the proof had 01)"),
+          "open card, a row with two contexts, neither matches: plays, the first row's byte named");
+
+    /* 2e. a press in a scene's start-up: kept while the start task runs, the cut after it has gone */
+#define TASK0 0x8C900100u
+#define TASK1 0x8C900200u
+    for (int open = 0; open < 2; open++) {
+        fresh();
+        g_closed = !open;
+        scene_start(open ? 0x44 : 0x10);
+        w32(SK_TASKS, TASK1); /* list 0: another task, then the start task */
+        w32(TASK1, TASK0);
+        w32(TASK1 + 16, 0x8C02E398u);
+        w32(TASK0, 0);
+        w32(TASK0 + 16, SK_STARTTASK);
+        press_start();
+        for (int i = 0; i < 200; i++) bnd(); /* longer than SKIP_WAIT_MAX: the wait for the start task not counted */
+        check(has(open ? "press scene EV0044" : "press scene EV0010") && !has("scene_skip") && !has("refused"),
+              open ? "open card, a press in the start-up: kept, nothing written while the start task runs"
+                   : "a press in the start-up: kept, nothing written while the start task runs, never timed out");
+        w32(TASK1, 0); /* the start task deletes itself */
+        bnd();
+        check(count("scene_skip:frame") == 10 && !has("refused"), open ? "open card: the cut once the start task has gone"
+                                                                        : "the cut once the start task has gone");
+    }
+    fresh();
+    scene_start(0x10);
+    w32(SK_TASKS + 3 * 4, TASK0); /* the start task in another list */
+    w32(TASK0, 0);
+    w32(TASK0 + 16, SK_STARTTASK);
+    press_start();
+    for (int i = 0; i < 5; i++) bnd();
+    check(!has("scene_skip"), "the start task in any list: kept");
+    w32(SA_V_EVENT, 0x11); /* another scene before the start task has gone */
+    bnd();
+    bnd();
+    check(has("refused scene-changed") && !has("scene_skip"), "the scene changed while kept: dropped");
+    fresh();
+    scene_start(0x10);
+    sa_write(SA_V_LSTATE, 2, SK_LSTATE_START); /* no start task, the level in its start */
+    press_start();
+    for (int i = 0; i < 150; i++) bnd();
+    check(has("press scene EV0010") && !has("scene_skip") && !has("refused"),
+          "a press while the level is in its start: kept, never timed out");
+    sa_write(SA_V_LSTATE, 2, 0xF); /* the level runs */
+    bnd();
+    check(count("scene_skip:frame") == 10, "the cut once the level runs");
+    fresh();
+    sceneskip_set_defer(0); /* the proving tool's negative control */
+    scene_start(0x10);
+    w32(SK_TASKS, TASK0);
+    w32(TASK0, 0);
+    w32(TASK0 + 16, SK_STARTTASK);
+    press_start();
+    bnd(); bnd(); bnd();
+    check(count("scene_skip:frame") == 10, "the deferral off (research): taken while the start task runs");
+    fresh();
+    w32(SK_TASKS, TASK0); /* a task list walk that loops on itself stops */
+    w32(TASK0, TASK0);
+    w32(TASK0 + 16, 0x8C02E398u);
+    scene_start(0x10);
+    press_start();
+    bnd(); bnd(); bnd();
+    check(count("scene_skip:frame") == 10, "a looping task list: the walk stops, no start task, the cut");
 
     /* 3. drops */
     fresh();
@@ -304,6 +534,29 @@ int main(void) {
     w32(SA_V_DEMO, 1);
     press_start();
     check(!has("press"), "the demo flag: no press");
+    /* the story start's 0x10 inside one field (the console): the title, then the story's level at the next boundary */
+    memset(g_ram, 0, RAM_SIZE);
+    sceneskip_init(log_cb, fence_cb, 1);
+    g_nlog = 0;
+    w32(SA_V_EVENT, 0xFFFFFFFFu);
+    w32(SA_V_GAMEMODE, 0xB);
+    bnd();
+    w32(SA_V_GAMEMODE, 5);
+    bnd();
+    scene_start(0x10);
+    check(sceneskip_possible(1) == SKIP_SCENE, "no boundary at 0x10: the story's level straight after the title latches");
+    memset(g_ram, 0, RAM_SIZE); /* ... but not a title demo (its flag set from the title on) */
+    sceneskip_init(log_cb, fence_cb, 1);
+    g_nlog = 0;
+    w32(SA_V_EVENT, 0xFFFFFFFFu);
+    w32(SA_V_GAMEMODE, 0xB);
+    bnd();
+    w32(SA_V_DEMO, 1);
+    w32(SA_V_GAMEMODE, 4);
+    bnd();
+    w32(SA_V_DEMO, 0); /* (the level's teardown clears it before the mode leaves) */
+    scene_start(0x10);
+    check(sceneskip_possible(1) == SKIP_NONE, "a title demo's level: no latch");
     fresh();
     sceneskip_set_rows(0, 1);
     scene_start(0x10);
@@ -330,12 +583,51 @@ int main(void) {
     fresh();
     w32(SA_V_VSYNC_CB, 0x8CEB1000u);
     w32(SK_MV_STATE, 0);
+    w32(SK_MV_FILE, 8); /* movie 7 */
     bnd();
     check(sceneskip_possible(1) == SKIP_MOVIE, "a story movie can be skipped");
     g_closed = 0;
     input(0, 0);
     check(sceneskip_possible(0) == SKIP_NONE && input(DC_BTN_A, 0) == DC_BTN_A && g_nlog == 0,
-          "open card, a story movie: not taken (g_skip_movies_open 0)");
+          "open card, movie 7 (file index 8): not taken, nothing masked or logged");
+    {
+        static const u32 idx[] = {0, 1, 8, 10, 15, 16, 0xFFFFFFFFu};
+        int none = 1;
+        for (int i = 0; i < 7; i++) {
+            w32(SK_MV_FILE, idx[i]);
+            none &= sceneskip_possible(0) == SKIP_NONE;
+        }
+        static const u32 open[] = {2, 3, 4, 5, 6, 7, 9};
+        int all = 1;
+        for (int i = 0; i < 7; i++) {
+            w32(SK_MV_FILE, open[i]);
+            all &= sceneskip_possible(0) == SKIP_MOVIE;
+        }
+        check(none && all, "open card: file indices 2 to 7 and 9 open, 0, 1, 8, 10, 15, 16 and -1 not");
+    }
+    w32(SK_MV_FILE, 5); /* movie 4 */
+    input(0, 0);
+    check(input(DC_BTN_START, 0) == 0 && has("press movie"), "open card, movie 4: taken");
+    w32(SK_MV_STATE, 1);
+    bnd(); bnd(); bnd();
+    check(has("w32 8CECF044 00000004 old 00000001 req 0 movie_skip:stop") && rd32(SK_MV_STATE) == 4,
+          "open card, movie 4: the stop");
+    fresh();
+    w32(SA_V_VSYNC_CB, 0x8CEB1000u);
+    w32(SK_MV_STATE, 1);
+    w32(SK_MV_FILE, 5);
+    bnd();
+    g_closed = 0;
+    press_start();
+    w32(SK_MV_FILE, 8); /* another file by the boundary that would stop it */
+    bnd(); bnd(); bnd();
+    check(has("press movie") && has("refused not-listed") && !has("movie_skip") && rd32(SK_MV_STATE) == 1,
+          "open card: a movie whose file index is no longer open at the stop is not stopped");
+    fresh();
+    w32(SA_V_VSYNC_CB, 0x8CEB1000u);
+    w32(SK_MV_STATE, 0);
+    w32(SK_MV_FILE, 8);
+    bnd();
     g_closed = 1;
     input(0, 0);
     check(input(DC_BTN_A, 0) == 0 && has("press movie"), "A ends a story movie too (taken, masked)");

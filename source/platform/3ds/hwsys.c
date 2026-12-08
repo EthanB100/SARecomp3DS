@@ -355,6 +355,7 @@ void hw_config_defaults(void) {
     g_cfg.calllink = 1;
     g_cfg.retlink = 1; /* the return links (hw.h) */
     g_cfg.drawglue = 1; /* the draw glue (hw.h) */
+    g_cfg.proven_waits = 1; /* the proven waits (hw.h) */
     g_cfg.njdraw = NJD_DEFAULT; /* the draw natives' second pass (hw.h) */
     g_cfg.cwindex = 1;
     g_cfg.walkcf = WCF_BUILT; /* the list walks in closed form (hw.h) */
@@ -624,6 +625,7 @@ static void cfg_key(const char *k, const char *v) {
     else if (!strcasecmp(k, "calllink")) g_cfg.calllink = x;
     else if (!strcasecmp(k, "retlink")) g_cfg.retlink = x;
     else if (!strcasecmp(k, "drawglue")) g_cfg.drawglue = x;
+    else if (!strcasecmp(k, "proven_waits")) g_cfg.proven_waits = x;
     else if (!strcasecmp(k, "njdraw")) /* a number is the mask; a word is all or nothing: on = the default bits */
         g_cfg.njdraw = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? NJD_DEFAULT : 0;
     /* lagstep: the key of older builds (its numbers were other rules); keep_speed replaces it. A line of an old
@@ -706,6 +708,7 @@ static void cfg_finish(void) {
     g_cfg.calllink = g_cfg.calllink != 0;
     g_cfg.retlink = g_cfg.retlink != 0;
     g_cfg.drawglue = g_cfg.drawglue != 0;
+    g_cfg.proven_waits = g_cfg.proven_waits != 0;
     if (g_cfg.njdraw < 0) g_cfg.njdraw = 0;
     g_cfg.njdraw &= NJD_BUILT; /* only the changes that are built: the log shows no bit that does nothing */
     g_nj_draw = g_cfg.njdraw; /* in force from here (read at every run of the natives; exact whichever value) */

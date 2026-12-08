@@ -42,7 +42,9 @@ FS(0x8C650F46u, 0x8C650F4Cu, FS_WAIT, "Kamui table wait")
 
 /* the 24 memory-card waits of 1ST_READ, `H: jsr @rX ; mov.l @rY,r4 ; cmp/eq #-1,r0 ; bt H` (the backup library's
  * busy flag, cleared by its Maple server); 13 with r14/r13 (game_native.c gn_vmuwait in the exact engine), 11 with
- * other registers. The runtime checks the shape of each at boot and logs any further one it finds. */
+ * other registers. The runtime checks the shape of each at boot and logs any further one it finds. Card waits elsewhere
+ * (the overlays', any loop on the status call) need no line for speed: a wait that yields is proven and parked at
+ * run time (fast.c, "proven waits"). */
 FS(0x8C010B42u, 0x8C010B48u, FS_WAIT, "card wait")
 FS(0x8C0114A4u, 0x8C0114AAu, FS_WAIT, "card wait")
 FS(0x8C0114D8u, 0x8C0114DEu, FS_WAIT, "card wait")

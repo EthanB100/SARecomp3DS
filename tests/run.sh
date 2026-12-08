@@ -3,7 +3,7 @@
 # OK or FAIL line. They need no disc, no RAM snapshot and no generated code, so a fresh clone can run them.
 # usage: tests/run.sh [CHECK...]    CHECK: audio_limit ftrc ta_strips texpg tex16 yuv_tex warp mpeg_avg mpeg_idct
 #                                   settings padlatch lagpolicy sections njdraw njcw njlt ltclamp sceneskip aica_quiet
-#                                   hudfit froggy arm7_decode (default: all)
+#                                   hudfit froggy arm7_decode vmu_close vmu_copy proven_wait (default: all)
 #        tests/run.sh --help        this text
 # env:   CLANG   the compiler (environment or tools/local.env), else clang on PATH, else Visual Studio's LLVM clang
 #                (named on a printed line), as tools/run_host.sh
@@ -25,7 +25,7 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) LM= ;; *) LM=-lm ;; esac   # Windows
 B=build/tests
 mkdir -p "$B" || exit 1
 ALL="audio_limit ftrc ta_strips texpg tex16 yuv_tex warp mpeg_avg mpeg_idct settings padlatch lagpolicy sections"
-ALL="$ALL njdraw njcw njlt ltclamp sceneskip aica_quiet hudfit froggy arm7_decode"
+ALL="$ALL njdraw njcw njlt ltclamp sceneskip aica_quiet hudfit froggy arm7_decode vmu_close vmu_copy proven_wait"
 FAILS=0
 
 cc() { # NAME FLAGS...: build tests/NAME_check.c (and the files after it) into $B/NAME.exe
@@ -197,11 +197,33 @@ check() {
         done
         detail="$(grep -o '^modes [^;]*' "$B/aica_quiet.txt"); $detail"
         result aica_quiet $bad "$detail; planted faults $planted found" ;;
+    vmu_close)
+        # closing the card file at the first warp (source/core/hw/vmu_store.c vmu_store_close_step) on a fake VMU
+        # and files with write failures, in the 3DS order: the save under way or the one before, never a mixture or a
+        # save the game starts after the close, no write after it, never worse than the old freeze (a sweep)
+        cc vmu_close -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/vmu_close_check.c \
+            source/core/hw/vmu_store.c || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run vmu_close; result $1 $RC "$LAST" ;;
+    vmu_copy)
+        # the card file's copy before the first skip on the player's own save (vmu_store.c vmu_store_copy): once a
+        # session, the file as last seen or written, two generations, a power cut after every file operation
+        cc vmu_copy -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/vmu_copy_check.c \
+            source/core/hw/vmu_store.c || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run vmu_copy; result $1 $RC "$LAST" ;;
+    proven_wait)
+        # the fast runtime's proof of a wait (source/core/idle_skip.c idle_probe_pass): small loops on the whole core
+        # (no generated code: RECOMP_EMPTY), proven or refused by the certificate's reason, every probe rolled back
+        cc proven_wait -std=c11 -w -ffp-contract=off -DRECOMP_EMPTY -D_CRT_SECURE_NO_WARNINGS -Isource \
+            tests/proven_wait_check.c $(ls source/core/*.c source/core/*/*.c) source/platform/host/dnstats.c \
+            source/platform/host/njcheck.c source/platform/host/walkcheck.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run proven_wait; result $1 $RC "$LAST" ;;
     froggy)
-        # Froggy on Sand Hill's bottom screen (source/core/game/froggy.c): the decoder on a model made here, the
+        # Froggy on the bottom screen (source/core/game/froggy.c): the decoder on a model made here, the
         # turn's arithmetic; with the player's disc image (SA_GDI, tools/local.env) also the loader against the
-        # hashes, the counts, the swept box and pictures (the disc part says SKIP without it). The pictures are made
-        # from the game: they go to $B/froggy/ (build/ is ignored), never into a tracked path
+        # hashes, the counts, the swept boxes on Sand Hill and Big's stages and pictures (the disc part says SKIP
+        # without it). The pictures are made from the game: they go to $B/froggy/ (build/ is ignored), never into a
+        # tracked path
         cc froggy -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/froggy_check.c \
             source/core/game/froggy.c source/core/hw/prs.c $LM || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         mkdir -p "$B/froggy"

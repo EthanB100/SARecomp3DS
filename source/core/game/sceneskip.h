@@ -22,11 +22,19 @@
  * (`closed`: the 3DS's vmu_sd_closed(), the PC runner's card unless SA_SKIP_REAL=1), read at the press and again
  * at the boundary that writes; on an open card (the player's own save) only the scenes of the proven list
  * (sceneskip_table.c: event, character and code window, each proven on the PC: docs/design/scene-skip.md) may be
- * skipped, and story movies only when the table opens them. Without a press the module writes nothing and logs
- * nothing.
+ * skipped (its context checked against the player's saved state when the scene begins), and story movies only those
+ * whose file index the table opens (g_skip_movies_open); there a START in a scene or movie that is not open gives the
+ * note (sceneskip_note), once per scene; for a proven scene whose context differs the note's log line names the
+ * first byte that differs. Without a press the module writes
+ * nothing and logs nothing.
  *
- * Field counts: a request waits at most SKIP_WAIT_MAX boundaries; SELECT must stay up SKIP_SETTLE fields after a
- * press (START+SELECT quits the app). */
+ * A press in a scene's start-up (design "A press in a scene's start-up"): while the scene's start task
+ * (SK_STARTTASK) is in a task list or the level is in its start (SA_V_LSTATE == SK_LSTATE_START), a scene request is
+ * kept and waits; the cut is taken at the first parked boundary after both have passed, on every kind of save. A
+ * scene in a running level with no start task is not deferred.
+ *
+ * Field counts: a request waits at most SKIP_WAIT_MAX boundaries (the wait for the start task not counted); SELECT
+ * must stay up SKIP_SETTLE fields after a press (START+SELECT quits the app). */
 #include "core/types.h"
 #include "core/hw/dc_hw.h"
 
@@ -45,7 +53,19 @@
 #define SK_THRLIB_HI 0x8C099D00u
 #define SK_GBR 0x8C8FFE00u       /* the GBR of every measured skip */
 #define SK_MV_STATE 0x8CECF044u  /* MOVIE.BIN's player state: 0 starting, 1 playing, 4 stop requested */
+#define SK_MV_FILE 0x8CECF030u   /* u32 MOVIE.BIN's index of the file it plays: a story movie's number + 1 (the boot's
+                                    playlist 0 and 1, -1 after it) */
 #define SK_FRAME_BYTES 68u       /* the restart frame: 17 words below the stack top */
+#define SK_TASKS 0x8C79EF8Cu     /* the game's eight task lists: word l the first task of list l (task +0 the next,
+                                    +16 its main routine) */
+#define SK_STARTTASK 0x8C0494CAu /* the main routine of a scene's start task: made by the scene's start routine
+                                    0x8C0499C0 with the event flag 0x8C1BDF1C set, it holds that flag at 1 for 16 game
+                                    frames, then writes 0 and deletes itself (docs/design/scene-skip.md, "A press in a
+                                    scene's start-up") */
+#define SK_TASKS_MAX 4096u       /* a walk of one list stops after this many tasks */
+#define SK_LSTATE_START 4u       /* the level state (SA_V_LSTATE) of a level's start (fade-in, title card, about 100
+                                    frames): an exit asked for then is taken only at its end, by another path (a fade
+                                    of about 120 fields after the player had control) */
 
 enum { SKIP_NONE, SKIP_SCENE, SKIP_MOVIE };
 
@@ -60,18 +80,28 @@ typedef struct SkipRepair {
     u16 win;     /* the code window's length at the scene's entry, 0: not measured (the scene is not skippable) */
     u32 hash;    /* FNV-1a of the window */
 } SkipRepair;
-/* A scene proven on the PC for an open card (docs/design/scene-skip.md): allowed there only for this character and
- * while the scene's code window hashes as listed (taken once, at the registration) */
+/* One byte of a proven row's context: a saved byte (the save record, the flags and seen bytes, the lives, the
+ * character) that the scene and the story code after it read before anything wrote it, with the value it had in
+ * the proof */
+typedef struct SkipCtx { u32 addr; u8 val; } SkipCtx;
+/* A scene proven on the PC for an open card (docs/design/scene-skip.md): allowed there only for this character,
+ * while the scene's code window hashes as listed and while every byte of the row's context holds the proof's value
+ * (both taken once, at the registration, when the scene begins). A scene may have several rows (several proven
+ * contexts): it is open when one of them matches. */
 typedef struct SkipProven {
     u16 ev;      /* the event */
     u16 chr;     /* the character the proof ran with (SA_V_CHAR) */
     u16 win;     /* the code window's length at the scene's entry */
     u32 hash;    /* FNV-1a of the window */
+    u16 nctx;    /* the context's bytes */
+    const SkipCtx *ctx;
 } SkipProven;
 extern const u16 g_skip_denied[];       /* the scenes that never register themselves; 0xFFFF ends the list */
 extern const SkipRepair g_skip_repair[]; /* ev 0xFFFF ends the list */
 extern const SkipProven g_skip_proven[]; /* scenes allowed on an open card; ev 0xFFFF ends the list */
-extern const int g_skip_movies_open;     /* 1: story movies may be skipped on an open card too (scene-skip.md) */
+/* The story movies open on an open card, by MOVIE.BIN's file index (SK_MV_FILE): bit i opens index i (0..15), read at
+ * the press and again at the stop (scene-skip.md "Movies on the player's own save") */
+extern const u16 g_skip_movies_open;
 extern const struct SkipSig { u32 off, fnv; } g_skip_movie_sig[2]; /* MOVIE.BIN's bytes (16 at each offset) */
 
 /* log: every skip:/poke: line (no newline); fence(1): a movie stop is about to be written (live or replayed),
@@ -80,6 +110,14 @@ extern const struct SkipSig { u32 off, fnv; } g_skip_movie_sig[2]; /* MOVIE.BIN'
 void sceneskip_init(void (*log)(const char *line), void (*fence)(int on), int live);
 /* The two Settings rows (applied at once) */
 void sceneskip_set_rows(int cutscenes, int movies);
+/* Research only (the proving tool's negative control, SA_SKIP_NODEFER=1 in the PC runner): 0 takes a scene skip
+ * while the scene's start task still runs instead of deferring it (sceneskip_input). Default 1. */
+void sceneskip_set_defer(int on);
+/* The platform's guard before a skip on an open card (the player's own save), after sceneskip_init: called at the
+ * boundary that would write, once every other check has passed, never on a closed card. 0: the skip is not taken
+ * ("skip: frame N refused card-copy", the scene or movie plays on; a new press may try again). The 3DS: the copy of
+ * the card file before the first skip of a session (vmu_sd_skip_copy). NULL (the default): no guard. */
+void sceneskip_set_guard(int (*guard)(u32 frame));
 
 /* Input phase of field `frame` (the pad word the game would see, after the replay's input and the warp machine's
  * neutral pad, before dc_set_input): a new press makes a request; the taken button is masked until released, and
@@ -100,6 +138,12 @@ void sceneskip_replay_stop(void);
 int sceneskip_possible(int closed);
 /* +1 at every new scene or movie (the hint's "from the moment a press would be taken") */
 u32 sceneskip_context(void);
+/* The note for the player (the 3DS's bottom line): on an open card, a new press of START (from the pad) in a story
+ * scene or movie that a temporary save could skip but this card may not (not proven, movie 7). Once per scene or
+ * movie; logged "skip: frame N not open on the player's own save: scene EVxxxx" (or "movie file I"); START still
+ * reaches the game. Returns the number of notes so far (a new one when it changes) and the last one's kind
+ * (SKIP_SCENE or SKIP_MOVIE). */
+u32 sceneskip_note(int *kind);
 /* Counters and the last skip, for the session's end and the crash record */
 typedef struct SkipStats { u32 presses, scenes, movies, refused, last_frame; int last_kind, last_ev; } SkipStats;
 const SkipStats *sceneskip_stats(void);

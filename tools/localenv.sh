@@ -11,6 +11,7 @@ _sa_cr=$(printf '\r')
 # caller's $0 stands in (the callers are in tools/; from elsewhere the git fallback below still finds the file)
 if [ -n "${BASH_VERSION:-}" ]; then eval '_sa_src=${BASH_SOURCE[0]:-$0}'; else _sa_src=$0; fi
 _sa_dir="$(dirname "$_sa_src")"
+_sa_tools=$(cd "$_sa_dir" 2>/dev/null && pwd) # kept for sa_content (the snapshot setup.sh made in build/snapshot)
 _sa_env="${SA_LOCAL_ENV:-$_sa_dir/local.env}"
 if [ ! -f "$_sa_env" ] && [ -z "${SA_LOCAL_ENV:-}" ]; then
   # a git worktree has no ignored files: use the main checkout's tools/local.env
@@ -41,7 +42,8 @@ sa_require() {
 }
 # sa_content: sets CONTENT to the folder with the RAM snapshot (postpal-main-ram.bin): CONTENT if set, else SA_CONTENT
 # (environment or local.env), else the newest content-* folder that the PC installer wrote under
-# %LOCALAPPDATA%/SARecomp/experimental-content, named on a printed line (stderr) so the choice is never silent.
+# %LOCALAPPDATA%/SARecomp/experimental-content, else the checkout's build/snapshot when tools/setup.sh made the snapshot
+# there from the disc; the folder found is named on a printed line (stderr) so the choice is never silent.
 # CONTENT stays empty when there is none: the caller says what is missing.
 sa_content() {
   CONTENT=${CONTENT:-${SA_CONTENT:-}}
@@ -50,6 +52,10 @@ sa_content() {
   if [ -n "$_sa_la" ]; then
     CONTENT=$(ls -d "$_sa_la"/SARecomp/experimental-content/content-* 2>/dev/null | tail -1)
     [ -z "$CONTENT" ] || echo "content: $CONTENT (found in the PC installer's folder; set SA_CONTENT to choose)" >&2
+  fi
+  if [ -z "$CONTENT" ] && [ -n "${_sa_tools:-}" ] && [ -f "$_sa_tools/../build/snapshot/postpal-main-ram.bin" ]; then
+    CONTENT=$(cd "$_sa_tools/../build/snapshot" && pwd)
+    echo "content: $CONTENT (made from your disc by tools/setup.sh; set SA_CONTENT to choose)" >&2
   fi
   unset _sa_la
 }

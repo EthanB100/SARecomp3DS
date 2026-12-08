@@ -21,6 +21,9 @@
  * before VMU support: the controller reports no expansion device. */
 void vmu_plug(int plugged);
 int  vmu_plugged(void);
+/* Back to a fresh process's state: unplugged, no image, the write, clock and screen counters at 0 (coldboot.c, after
+ * the preparation's card made in memory). */
+void vmu_reset(void);
 
 /* A freshly formatted, empty VMU (system block, FAT, empty directory; fixed
  * date, so the image and its hash are always the same). */
@@ -60,6 +63,12 @@ const u8 *vmu_lcd(u32 *gen);
 u32 vmu_maple(u32 cmd, const u32 *in, u32 nin, u32 *out, u32 *nout, u32 rtc);
 /* Log Maple traffic to the VMU (dc_log), for debugging. */
 extern int g_vmu_log;
+/* The 24 bytes GET_MEMORY_INFO answers instead of the system block's 0x40-0x57 (the cold boot's card,
+ * platform/host/coldboot.c, whose system block holds other bytes there). NULL normally. */
+extern const u8 *g_vmu_minfo;
+/* The card answers DEVICE_REQUEST as a storage unit without the LCD and the clock (the cold boot's card).
+ * 0 normally. */
+extern int g_vmu_storage_only;
 
 /* Session logs and replays. A session log records which VMU it started from:
  *   "vmu: a1 none"                 no VMU (also assumed when the line is missing:

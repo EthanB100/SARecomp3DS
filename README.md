@@ -15,11 +15,8 @@ need your own disc to play. The repository itself holds source code only.
 
 - A New 3DS or New 2DS with custom firmware (Luma3DS) and FBI.
 - Your own Sonic Adventure disc, European release PAL v1.003 (MK-5100050), as a `.gdi` with its tracks.
-- For now, the RAM snapshot `postpal-main-ram.bin`, made from your disc on a Windows PC by the installer of the PC
-  project [Sonic Adventure Recompiled](https://github.com/sonicfreak1337/SARecomp). A later release makes it from the
-  disc by itself.
 
-This project cannot help you get the game, a disc image or the snapshot, and closes requests for them.
+This project cannot help you get the game or a disc image, and closes requests for them.
 
 ## Status
 
@@ -42,16 +39,23 @@ Known issues:
 
 ## Install
 
-1. Download `sarecomp3ds.cia` from the [Releases page](https://github.com/EthanB100/sarecomp3ds/releases).
+1. Get `sarecomp3ds.cia`: download it from the [Releases page](https://github.com/EthanB100/sarecomp3ds/releases), or
+   let FBI fetch it (step 4).
 2. Copy your `.gdi` and its track files into `sdmc:/3ds/sarecomp/` on the SD card. Keep the track names the `.gdi`
    lists.
-   For now, also copy `postpal-main-ram.bin` into that folder.
 3. Sound needs `sdmc:/3ds/dspfirm.cdc`, dumped from your own console. If your card doesn't have it, run
    [DSP1](https://github.com/zoogie/DSP1) once from the Homebrew Launcher.
-4. Copy the CIA anywhere on the SD card, select it in FBI and choose "Install CIA".
+4. Copy the CIA anywhere on the SD card, select it in FBI and choose "Install CIA". Or, with the console online, open
+   FBI's "Remote Install", choose "Scan QR Code" and scan this code, which installs version 0.2.0:
+
+   ![QR code that installs sarecomp3ds.cia, version 0.2.0](docs/install-qr.png)
 5. Start "Sonic Adventure" from the HOME Menu.
 
-At the first start the bottom screen asks "Help improve the game?". "No, thanks" keeps no log; you can change it
+The very first start prepares the game from your disc: the bottom screen says "Preparing the game from your disc"
+and counts up until it says "Ready". Leave the console on until then. The result is kept on the SD card as
+`sdmc:/3ds/sarecomp/postpal-main-ram.bin`, so later starts skip this.
+
+At the first start the bottom screen also asks "Help improve the game?". "No, thanks" keeps no log; you can change it
 later in the Menu (Settings, Log). Then the boot movies play.
 
 To build the app yourself, or to change it, follow [docs/BUILDING.md](docs/BUILDING.md): one command,
@@ -63,8 +67,11 @@ To build the app yourself, or to change it, follow [docs/BUILDING.md](docs/BUILD
 |---|---|
 | `No .gdi found in sdmc:/3ds/sarecomp` | Copy your `.gdi` and its tracks into that folder. |
 | `N .gdi files in ...` | Name yours `sa.gdi`, or add `gdi=<file name>` to `sdmc:/3ds/sarecomp/config.txt`. |
-| `Boot failed` and `missing .../postpal-main-ram.bin` | The snapshot is not in `sdmc:/3ds/sarecomp/`. |
-| `Boot failed` and `... is not the Sonic Adventure PAL v1.003 snapshot` or `this app runs only the European Sonic Adventure` | The snapshot or the disc is of another release. Only PAL v1.003 runs. |
+| `The game could not be prepared from this disc` | The disc is not PAL v1.003, or not whole: copy the `.gdi` and every track file again. A modified disc cannot be prepared ([docs/MODS.md](docs/MODS.md)). |
+| `The game could not be prepared on this console` | The disc's boot files passed their checks, but the image made is not the expected one: another file of your copy is damaged, or the console computed something differently. Copy the tracks again and retry; if it stays, open an issue with `log.txt` ([docs/LOGS.md](docs/LOGS.md)): its `prepare:` lines say where. Meanwhile an image made on a PC (`tools/setup.sh`) copied to `sdmc:/3ds/sarecomp/` works. |
+| `Ready. It could not be saved on the SD card` | Usually the card is full or locked. Free some space (16 MB), or every start prepares the game again. |
+| `Not enough memory to prepare the game` | Start the app again; if it repeats, report it with the log ([docs/LOGS.md](docs/LOGS.md)). |
+| `Boot failed` and `... is not the Sonic Adventure PAL v1.003 snapshot` or `this app runs only the European Sonic Adventure` | `postpal-main-ram.bin` or the disc is of another release. Only PAL v1.003 runs. Delete `postpal-main-ram.bin`: the next start makes it again from your disc. |
 | `could not open disc ...` | A track file is missing or misnamed: the names must match the `.gdi`'s lines. |
 | `Not enough memory` ... `Install and launch the CIA` | You started a `.3dsx`. Install the CIA. |
 | `This release needs a New 3DS.` | The Old 3DS is not supported. |
@@ -80,8 +87,10 @@ For anything else, turn the log on and look at [docs/LOGS.md](docs/LOGS.md).
 - Hold SELECT, or press ZL and ZR together, to open the Menu:
   - Warp: any stage, boss or field as any of the six characters, on a temporary save that leaves yours untouched.
   - Settings: picture, HUD and bottom screen, sound, buttons, game options and the log.
-- START skips a story cutscene, START or A a story movie, as in Sonic Adventure DX. On your own save only four
-  cutscenes can be skipped so far (Sonic's and Amy's first two); after a warp almost every scene can.
+- START skips a story cutscene, START or A a story movie, as in Sonic Adventure DX. After a warp almost every scene
+  can be skipped. On your own save START skips the story movies (all but one) and the opening scene of Sonic, Tails,
+  Knuckles, Amy and Big while that story is at its start; the game copies your save file aside before the first
+  skip of a session. Any other scene plays, and the bottom screen says so.
 
 Every setting and `config.txt` key is in [docs/CONFIG.md](docs/CONFIG.md).
 
@@ -102,8 +111,9 @@ everything else is in [docs/](docs/).
   banner's template.
 - [devkitPro](https://devkitpro.org): devkitARM and libctru; [citro3d](https://github.com/fincs/citro3d) by fincs;
   [makerom](https://github.com/3DSGuy/Project_CTR) for CIAs.
-- [Sonic Adventure Recompiled](https://github.com/sonicfreak1337/SARecomp) by SoNiCFReaK: the RAM snapshot its
-  installer writes and the CPU state after the PAL screen. No code was copied from it.
+- [Sonic Adventure Recompiled](https://github.com/sonicfreak1337/SARecomp) by SoNiCFReaK: the CPU state after the
+  PAL screen, first taken from the RAM snapshot its installer writes, and that snapshot, against which the app's own
+  preparation from the disc was checked. No code was copied from it.
 - Flycast, MAME, Highly Theoretical and KallistiOS, whose sources document the Dreamcast's hardware.
 - [Azahar](https://github.com/azahar-emu/azahar), the 3DS emulator the test scripts drive.
 

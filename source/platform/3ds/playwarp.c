@@ -11,11 +11,13 @@
  * The session: the game's own character, or the menu's Character row's (a warp as another character waits for a story
  * start, where the machine writes it: warp_arm_as; no session character is set), the game's own lives
  * (the menu's Lives row turns the refill on), and the first warp's rule. At the boundary where the machine
- * first reports a request (WarpStatus.warped) the save file is closed for the session (vmu_sd_freeze: a
- * finished save still pending is written, then the file is not written again; the game goes on with the card
- * in memory). From the next boundary on the machine gives the character played its upgrades at every level
- * start (WARP_UPG_WARPED). Upgrades are story flags the game saves: none exists in RAM before the file is
- * closed (warp.c sets the latch after its writes of that boundary), so none can reach the player's file.
+ * first reports a request (WarpStatus.warped) the save file is closed for the session (vmu_sd_freeze: a save of
+ * the player's still under way is let end, a pending one gets one write attempt, then the file is not written
+ * again; the game goes on with the card
+ * in memory). From the boundary after the file is closed (warp_set_file_open, told at each change before the
+ * machine's boundary) the machine gives the character played its upgrades at every level start
+ * (WARP_UPG_WARPED). Upgrades are story flags the game saves: none exists in RAM while the file can still be
+ * written, so none can reach the player's file.
  *
  * The tails setting (Settings, Game, "Tails follows Sonic"; config tails_follows, Off by default in the play app):
  * the machine writes the game's "no follower now" word at every level start while Sonic plays (warp.h
@@ -27,6 +29,7 @@
 
 #include "core/hw/dc_hw.h"
 #include "core/game/sawarp.h"
+#include "core/sh4.h" /* g_cpu: where the SH-4 waits at the boundary (warp_set_cpu) */
 #include "playwarp.h"
 #include "hw.h"
 #include "vmu_sd.h"
@@ -47,6 +50,7 @@ const char *data_char_possessive(int ch) {
 }
 
 static int g_on;
+static int g_file_open; /* what the machine was last told (warp_set_file_open; warp_init's default 0) */
 static u32 g_flags;
 static WarpStatus g_st;     /* after the last boundary or command */
 static int g_st_ok;
@@ -80,6 +84,7 @@ static void refresh_status(void) {
 
 void data_session_start(int tails_follows) {
     g_on = 1;
+    g_file_open = 0;
     warp_init(data_poke, data_log, 0);
     warp_set_extras(1);   /* the menu's "Outside the story" (Sonic's extra places the PC played); the story's own
                            * categories keep the combinations of the real game */
@@ -94,6 +99,7 @@ void data_session_start(int tails_follows) {
 
 void data_tails_start(int tails_follows) {
     g_on = 1;
+    g_file_open = 0;
     warp_init(data_poke, data_log, 0);
     warp_set_tails(tails_follows);
     refresh_status();
@@ -115,8 +121,8 @@ static void status_changes(u32 fr) {
     WarpStatus prev = g_st;
     refresh_status();
     const WarpStatus *s = &g_st;
-    /* the boundary of the first request (the latch the upgrades wait for): the save file is closed for the
-     * session (vmu_sd.h) before the machine can write an upgrade flag, at the next boundary */
+    /* the boundary of the first request: the save file is closed for the session (vmu_sd.h; at once, or once a
+     * save of the player's under way has ended); the upgrades wait for that close (data_boundary) */
     if (s->warped && !prev.warped) vmu_sd_freeze(fr);
     if (s->outcome_seq != prev.outcome_seq) { /* a request ended */
         switch (s->outcome) {
@@ -140,6 +146,12 @@ void data_boundary(u32 fr) {
     if (!g_on) return;
     u32 ph = g_hw_phase;
     g_hw_phase = PH_WARP;
+    int open = !vmu_sd_closed(); /* the upgrades wait for the file's close (closed at the previous field's end) */
+    if (open != g_file_open) {
+        g_file_open = open;
+        warp_set_file_open(open);
+    }
+    warp_set_cpu(g_cpu.pc, g_cpu.pr, g_cpu.r[15]); /* the game mode is written only between two game frames */
     warp_boundary(fr); /* the machine: its writes, each a poke: line */
     status_changes(fr);
     g_hw_phase = ph;
@@ -206,9 +218,25 @@ static const char *wait_line(int w) {
     }
 }
 
+/* The loading notice: a warp on its way (armed, requested, or driving to a story start) and no picture from the game
+ * for about a second (a level load, a save, the title's load: the fps count reads 0 there). Decided every field with
+ * the field just run (its own pictures, dc_stats: the line is chosen before the field's present), so it goes down in
+ * the field that draws. Once shown it stays until the game draws steadily again (a picture within half a second of the
+ * one before) or the warp ends: a lone picture inside a long wait does not take it down. One rule for every phase. */
+static int loading_notice(void) {
+    static int on;
+    const WarpStatus *st = data_status();
+    const int pic = dc_stats()->renders != 0;
+    if (st->state == WARP_IDLE || st->hung) on = 0;
+    else if (!pic && g_nopic_ticks >= (u64)SYSCLOCK_ARM11) on = 1;
+    else if (pic && g_nopic_ticks < (u64)SYSCLOCK_ARM11 / 2) on = 0;
+    return on;
+}
+
 const char *data_badge(u32 fr, u32 *rgba) {
     *rgba = 0xFFFFFFFFu;
     if (!g_on) return "";
+    const int loading = loading_notice(); /* (every field, whatever line wins below) */
     if (hwlog_write_failures() || g_log_drops) { /* the log no longer reaches the card in full */
         *rgba = 0xFF7A70FFu;
         return "LOG ERROR";
@@ -221,12 +249,21 @@ const char *data_badge(u32 fr, u32 *rgba) {
         }
     }
     const WarpStatus *st = data_status();
+    /* the loading notice (loading_notice): one word instead of the phase's line, so that the still screen does not
+     * look like a hang; nothing outside a warp */
+    if (loading) {
+        *rgba = 0xFFC34DFFu;
+        return "Loading...";
+    }
     if (st->drive && !st->hung) { /* a warp as another character on its way to that story: one plain line */
         static char line[64];
         const char *n = data_char_name(st->as);
         if (st->drive == WARP_DRIVE_WAIT && st->routing)
             snprintf(line, sizeof line, "Warp as %s: to a Chao garden first", n);
         else if (st->drive == WARP_DRIVE_WAIT) snprintf(line, sizeof line, "Warp as %s at the next free play", n);
+        else if (st->drive == WARP_DRIVE_TITLE)
+            snprintf(line, sizeof line, "Warp as %s waits at the title (Menu)", n);
+        else if (st->drive_free) snprintf(line, sizeof line, "Warp as %s: your buttons work, it goes on", n);
         else if (st->drive == WARP_DRIVE_START)
             snprintf(line, sizeof line, "Starting %s story", data_char_possessive(st->as));
         else snprintf(line, sizeof line, "Warp as %s: on the way to the story", n);
