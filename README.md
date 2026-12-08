@@ -90,6 +90,15 @@ or the slider down it costs nothing measurable. In the Menu, Settings, 3D: **3D*
 the slider's top), **Pop-out** (things nearer than the screen come out of it) and **Screen** (where the screen sits in
 the picture's depth: by scene, fixed, or at your character).
 
+**Screen** has three modes:
+
+- **By scene** (the default): the screen's depth is chosen for each kind of scene. In stages and fields it sits near
+  your character, in boss fights and the Chao gardens nearer still.
+- **Fixed**: the screen sits at one depth, wherever you are.
+- **Character**: the screen follows your character, who then stands at the screen while things nearer than him come
+  out a little. In play this mode keeps a small pop-out of its own, so the Pop-out row then acts only in cutscenes
+  and menus.
+
 The 3D version is newer and less tested than the normal game. [docs/design/stereo-3d.md](docs/design/stereo-3d.md)
 says how it works.
 
