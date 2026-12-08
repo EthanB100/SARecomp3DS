@@ -3,8 +3,8 @@
 # OK or FAIL line. They need no disc, no RAM snapshot and no generated code, so a fresh clone can run them.
 # usage: tests/run.sh [CHECK...]    CHECK: audio_limit ftrc ta_strips texpg tex16 yuv_tex warp mpeg_avg mpeg_idct
 #                                   settings padlatch lagpolicy sections njdraw njcw njlt ltclamp sceneskip aica_quiet
-#                                   hudfit froggy arm7_decode vmu_close vmu_copy proven_wait place_names
-#                                   (default: all)
+#                                   hudfit froggy arm7_decode vmu_close vmu_copy proven_wait place_names settings3d
+#                                   s3d s3d_cut s3d_look s3d_gpu ta_cull s3d_cutloop (default: all)
 #        tests/run.sh --help        this text
 # env:   CLANG   the compiler (environment or tools/local.env), else clang on PATH, else Visual Studio's LLVM clang
 #                (named on a printed line), as tools/run_host.sh
@@ -27,7 +27,7 @@ B=build/tests
 mkdir -p "$B" || exit 1
 ALL="audio_limit ftrc ta_strips texpg tex16 yuv_tex warp mpeg_avg mpeg_idct settings padlatch lagpolicy sections"
 ALL="$ALL njdraw njcw njlt ltclamp sceneskip aica_quiet hudfit froggy arm7_decode vmu_close vmu_copy proven_wait"
-ALL="$ALL place_names"
+ALL="$ALL place_names settings3d s3d s3d_cut s3d_look s3d_gpu ta_cull s3d_cutloop"
 FAILS=0
 
 cc() { # NAME FLAGS...: build tests/NAME_check.c (and the files after it) into $B/NAME.exe
@@ -108,11 +108,50 @@ check() {
         cc settings -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/settings_check.c ||
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run settings; result $1 $RC "$LAST" ;;
+    settings3d)
+        # the same with the 3D build's table (-DSA_3D: its four keys stereo, stereo_depth, stereo_pop, stereo_look)
+        cc settings3d -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -DSA_3D -Isource tests/settings_check.c ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run settings3d; result $1 $RC "$LAST" ;;
     padlatch)
         # the 3DS pad latch and the pad ring's samples (source/platform/3ds/padlatch.h)
         cc padlatch -std=c11 -Wall -Isource tests/padlatch_check.c ||
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run padlatch; result $1 $RC "$LAST" ;;
+    s3d)
+        # the stereo 3D build's flat-layer rule and shifts (source/core/video/pvr_s3d.h), as the 3DS and the host use them
+        cc s3d -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/s3d_check.c $LM || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run s3d; result $1 $RC "$LAST" ;;
+    s3d_cut)
+        # the stereo 3D cut at the pop-out limit (source/core/video/pvr_s3d_cut.h) against a brute check written apart
+        # from it (tests/s3d_brute.h): made and random triangles, shared edges, the flat picture, the budget
+        cc s3d_cut -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/s3d_cut_check.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run s3d_cut; result $1 $RC "$LAST" ;;
+    s3d_look)
+        # stereo 3D's class changes, looks and cutscene focus (source/core/video/pvr_s3d*.h)
+        cc s3d_look -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/s3d_look_check.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run s3d_look; result $1 $RC "$LAST" ;;
+    s3d_gpu)
+        # the 3D build's second eye (the right eye's vectors, the shares of the command list), its two shader programs
+        # (the 3D file without its marked blocks is main's) and the guard against a hang (source/platform/3ds/
+        # s3d_pair.h, s3d_guard.c)
+        cc s3d_gpu -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/s3d_gpu_check.c \
+            source/platform/3ds/s3d_guard.c $LM || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run s3d_gpu source/platform/3ds/pvr_gpu.v.pica source/platform/3ds/pvr_gpu3d.v.pica; result $1 $RC "$LAST" ;;
+    s3d_cutloop)
+        # the 3D build's batch loop with the cut (source/platform/3ds/s3d_cutloop.h, the render job's) against the loop
+        # without it: the one-eye view draws the same triangles, the pair's view the pieces where their parents were
+        cc s3d_cutloop -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/s3d_cutloop_check.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run s3d_cutloop; result $1 $RC "$LAST" ;;
+    ta_cull)
+        # the draw order's off-screen cull with the 3D build's side margin (source/core/video/ta_cull.h): margin 0 is
+        # the cull before the margin bit for bit, margins against a plain float reference
+        cc ta_cull -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/ta_cull_check.c ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run ta_cull; result $1 $RC "$LAST" ;;
     hudfit)
         # the bottom screen's guard: nothing moved from the top picture leaves the 320x240 screen (core pvr_hud.h)
         cc hudfit -std=c11 -Wall -ffp-contract=off -Isource tests/hudfit_check.c $LM ||

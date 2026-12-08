@@ -519,6 +519,11 @@ static void bottom_fps(double fps) {
 
 /* The console back on the bottom screen (end of a hardware-test run). */
 static void console_restore(void) {
+#ifdef SA_3D
+    /* the top screen in 2D first: consoleInit swaps the buffers, and in 3D mode the top would show a stale right
+     * half (stereo 3D) */
+    pvr_c3d_stereo_off();
+#endif /* SA_3D */
     if (g_con_mode == CON_HUD) pvr_c3d_release_bottom_screen(); /* waits for the GPU, clears both framebuffers */
     console_open();
     g_con_mode = CON_BOOT;
@@ -929,6 +934,9 @@ static void apt_cb(APT_HookType hook, void *param) {
          * paused interval (g_apt_excl): neither adds to g_hw_excl while g_hw_paused is set. */
         pvr_c3d_job_join(); /* no render job (a flush on core 2) in flight while the GPU right goes (render_job 1) */
         vmu_sd_flush(g_hw_frame, 1, 0);
+#ifdef SA_3D
+        pvr_c3d_stereo_withdraw(); /* stereo 3D: a power-off from HOME must not leave the guard's "trying" behind */
+#endif /* SA_3D */
         hwlog_flush_all(); /* bench_frames.csv too */
     }
 }
@@ -1364,6 +1372,22 @@ static int write_shot_if_ready(u32 frame, u32 req_frame, const char *suffix) {
     g_hw_excl += dt;
     hwlog_printf("shot: frame %lu file %s src %s captured_at %lu ok %d ms %.1f\n", (unsigned long)req_frame, name,
                  fbp ? "fb" : "rt", (unsigned long)frame, ok, dt / TICKS_PER_MS);
+#ifdef SA_3D
+    { /* stereo 3D: a pair frame's right eye; the file above is the left eye */
+        const u8 *rb;
+        u32 rsize;
+        if (pvr_c3d_take_shot_right(&rb, &rsize)) {
+            u64 tr = svcGetSystemTick();
+            if (suffix) snprintf(name, sizeof name, "shots/f%06lu_%s_r.bmp", (unsigned long)req_frame, suffix);
+            else snprintf(name, sizeof name, "shots/f%06lu_r.bmp", (unsigned long)req_frame);
+            int rok = hwlog_put_file(name, rb, rsize, NULL, 0);
+            u64 dtr = svcGetSystemTick() - tr;
+            g_hw_excl += dtr;
+            hwlog_printf("shot: frame %lu file %s right ok %d ms %.1f\n", (unsigned long)req_frame, name, rok,
+                         dtr / TICKS_PER_MS);
+        }
+    }
+#endif /* SA_3D */
     if (g_cfg.shot_bottom > 0 && bottom_c3d_live()) { /* the bottom target's last picture (= the bottom LCD); config shot_bottom */
         const u8 *bb;
         u32 bsize = 0;
@@ -1996,6 +2020,10 @@ int main(int argc, char **argv) {
         /* The first-start question, before the first field (warpmenu.h). Its time is before the frame timing starts;
          * a HOME visit inside it is left out of the first field too (g_apt_excl is cleared where the timing starts). */
         q_exit = warpmenu_question((u32)dc_stats()->frames) == WM_APT_EXIT;
+#ifdef SA_3D
+        /* stereo 3D: "3D is switched off" when the guard stopped it at this start (a 3D picture never finished) */
+        if (!q_exit) q_exit = warpmenu_s3d_notice((u32)dc_stats()->frames) == WM_APT_EXIT;
+#endif /* SA_3D */
     } else hwlog_printf("sys: warp menu off (no bottom-screen UI)\n");
 #else
     /* The hardware test's test key tails_follows=0 (the console's A/B of "Tails follows Sonic"): the warp machine runs
@@ -2112,6 +2140,9 @@ int main(int argc, char **argv) {
                 WarpMenuCtx mc = {fr0};
                 u64 m0 = svcGetSystemTick(), apt0 = g_apt_excl, x0 = g_hw_excl;
                 int r = warpmenu_run(&mc);
+#ifdef SA_3D
+                pvr_c3d_s3d_menu_closed(); /* stereo 3D: the look that follows the character cuts at the next post */
+#endif /* SA_3D */
                 u64 dt = svcGetSystemTick() - m0, apt = g_apt_excl - apt0;
                 /* The whole menu time (a HOME visit inside it included) is this
                  * field's excluded time, taken out of g_apt_excl again: left there it would be folded
@@ -2866,6 +2897,19 @@ int main(int argc, char **argv) {
 #else
                              "", "");
 #endif
+#ifdef SA_3D
+                if (cs.s3d_presents || cs.s3d_pairs) /* stereo 3D: the second's pair frames, their own GPU time (both
+                                                      * eyes), and the emulation thread's time per eye (us a pair) */
+                    hwlog_printf("gpu3d: frame %lu t %.3f pairs %lu of %lu px %.2f draw_avg %.2f draw_max %.2f "
+                                 "drawn %lu cpu_left_us %.0f cpu_right_us %.0f list %d\n",
+                                 (unsigned long)fr, t, (unsigned long)cs.s3d_presents, (unsigned long)cs.presents,
+                                 (double)cs.s3d_px,
+                                 (double)(cs.s3d_presents ? cs.s3d_ms_sum / cs.s3d_presents : 0.0f),
+                                 (double)cs.s3d_ms_max, (unsigned long)cs.s3d_pairs,
+                                 (double)(cs.s3d_pairs ? cs.s3d_us_left / cs.s3d_pairs : 0.0f),
+                                 (double)(cs.s3d_pairs ? cs.s3d_us_right / cs.s3d_pairs : 0.0f), g_cfg.stereo_list);
+                pvr_c3d_s3d_line((unsigned long)fr, t); /* stereo 3D: the look and the cut (s3d2:) */
+#endif /* SA_3D */
 #ifdef SA_STAMPS
                 if (g_sfield_clock) { /* the logic/draw stamps, per second (the per-field detail is in frames.csv) */
                     const double nf = g_stsec.fields ? (double)g_stsec.fields : 1.0;
@@ -2955,6 +2999,11 @@ int main(int argc, char **argv) {
     g_hw_phase = done ? PH_DONE : PH_EXIT;
     vmu_sd_flush(g_hw_frame, 0, 1); /* a finished save only: one cut short is logged, not written */
     if (shot_pending) { pvr_c3d_present(1); write_shot_if_ready(g_hw_frame, shot_req_frame, shot_req_suffix); }
+#ifdef SA_3D
+    /* stereo 3D: the guard's "trying" taken back (or made "ok") before any screen says it is safe to power off (DONE,
+     * or the memory guard's stop); the exit's call (pvr_c3d_exit) then finds nothing to do */
+    pvr_c3d_stereo_withdraw();
+#endif /* SA_3D */
     u32 fps60_bad = 0; /* a replay: the 60 fps option's switches made elsewhere or not made (host: datarun_close) */
     u32 lag_bad = 0;   /* a replay: the lag step's decision lines made elsewhere or not made */
     {
@@ -3002,6 +3051,9 @@ int main(int argc, char **argv) {
         /* core sh4.h cpu_lost_field; the host runner prints the same line */
         hwlog_printf("cpu: lost fields %lu, illegal instructions outside main RAM %lu\n",
                      (unsigned long)cpu_lost_fields(), (unsigned long)g_illegal_out);
+#ifdef SA_3D
+        pvr_c3d_stereo_end_line(); /* stereo 3D: the run's s3d: end line */
+#endif /* SA_3D */
         /* vmuclock: the VMU's clock reads (core vmu.h: a replay difference across the clock change may come from them) */
         hwlog_printf("end: frame %lu t %.3f work %.3f excl %.3f sleep %.3f avgfps %.2f hashes %lu/%lu bad %lu pokes %lu"
                      " pokesbad %lu arrivals %lu arrivalsbad %lu fps60bad %lu vmuclock %lu reason %s\n",

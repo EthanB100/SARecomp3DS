@@ -1,0 +1,139 @@
+; ---- s3d begin: header
+; The 3D build's second vertex program: pvr_gpu.v.pica with marked blocks added (every line between a
+; "; ---- s3d begin" and its "; ---- s3d end" line; part 4 of tests/s3d_gpu_check.c checks that removing them
+; gives pvr_gpu.v.pica byte for byte). pvr_c3d.c binds it only for the two eyes of a 3D pair; every other picture, and
+; the bottom screen, is drawn with pvr_gpu.v.pica exactly as the 2D app draws it.
+; Its uniforms: those of pvr_gpu.v.pica in the same registers (declared first, in the same order), its constants
+; in the same registers too, then stereo and eye after them (registers no constant of pvr_gpu.v.pica uses).
+; ---- s3d end
+; PowerVR2 vertex shader of the renderer (pvr_c3d.c): the vertices are the
+; TA's own PvrVert records (x, y in DC pixels, z = 1/w, u, v, base ARGB,
+; offset ARGB), read in place from linear memory. Per vertex:
+;   to_clip(): DC pixel -> rotated top-screen clip space, w = 1/z (so the PICA
+;     interpolates with perspective), depth = clamp((z - zmin) * zscale, 0, 1)
+;   put_col(): ARGB bytes (loaded as B, G, R, A) -> RGBA 0..1 (the use_alpha
+;     rule is applied in TexEnv stage 0)
+;   offset brightness (R + G + B) / 765 -> texcoord1.x
+;   fog_vis(): table fog visibility of 1/w -> texcoord1.y. The table index is
+;     the octave e of z * density (1..255.9999) and the top 4 mantissa bits,
+;     the lerp weight the rest: t = z * density * 16 / 2^e - 16 in [0, 16),
+;     index 16 e + floor(t), weight frac(t). The octave comes from compares
+;     and 16 / 2^e from a table, so both are exact; an octave off by one at a
+;     power of two still lands on the same entry (t = 16 or t just below 0).
+; Constants that are not exact in float24 come in as float uniforms (citro3d
+; sends those as float32).
+
+; uniforms, set by pvr_c3d.c
+.fvec xform       ; (-(w / 200) / W, -2 / H, zscale, -zmin), per frame; w = the picture's width on the 400-wide
+                  ; screen (config aspect: 400 stretched, 320 in 4:3 -> -1.6 / W)
+.fvec kpos        ; (1, 1 - x0 / 200, 1e-6, 1 / 765): z >= 1e-6 (w <= 1e6); x0 = the picture's left
+                  ; edge (0 stretched, 40 in 4:3 -> 0.8)
+.fvec fogp        ; (FOG_DENSITY, 1, 255.9999, 0), per frame
+.fvec octv[8]     ; octave e: (16 / 2^e, 16 e, 0, 0)
+.fvec fogt[65]    ; entry r: (vis[r], step[r], vis[r + 64], step[r + 64]), per frame;
+                  ; vis[128] = end of entry 127, step[128] = 0: reached only if
+                  ; 255.9999 rounds up to 256 (float24 uniforms on hardware)
+
+.constf kc(0.00392156862745098, 2.0, 0.0, 1.0)
+.constf kt(128.0, -64.0, -16.0, 63.5)
+.constf p2a(2.0, 4.0, 8.0, 16.0)
+.constf p2b(32.0, 64.0, 128.0, 1e30)
+; Position clamps. The real PICA200 never finishes a command list with a vertex whose clip-space position is
+; NaN or infinite (Azahar's rasterizer drops such triangles): the first New 3DS run froze at field 18381 of
+; play3b on render 9921, one of only two renders in that replay with such vertices (an opaque model in
+; Emerald Coast, a few vertices at x = y = NaN, z = 1). ndc is clamped to +-1e6 (NaN -> -1e6; the game's far
+; off-screen vertices reach about 62,400 in movie1 and attract1) and z' to 1e6 (w >= 1e-6: z = +inf made w
+; 0), so every output is finite: |ndc w| <= 1e12, well inside float24.
+; A vertex with x or y NaN is not drawn at its clamped place either: clamped to -1e6, it made the triangle a
+; huge wedge from its two good vertices (Azahar showed a blue one over part of the sky in both fields render
+; 9921 is on screen; attract1 has 116 renders like it, fields 42986-60926). It goes to (0, 0, 1e6 w, w)
+; instead: behind the far plane (z <= 0), so the clipper keeps of its triangles only slivers about 1e-6 of
+; their distance from the centre wide (no pixel). Every other vertex is unchanged.
+.constf klim(1000000.0, -1000000.0, 1000000.0, 0.0)
+; ---- s3d begin: uniforms
+.fvec stereo      ; stereo 3D, per class of polygon (x, y, z, 0): t = max(1 + y z', z), ndc_y += eye.x x t
+                  ; (core/video/pvr_s3d.h). The world (a, -Zc, -P', 0), the front plane (-F P' a, 0, 0, 0), at
+                  ; infinity (a, 0, 0, 0); a = -S / 200, the RIGHT eye's (pvr_s3d_vectors(S, +1, ...)): the same
+                  ; vectors for both eyes, so the right eye's batch words are a copy of the left eye's.
+                  ; citro3d's copy is always (0, 0, 0, 0): no shift (t = 1, + 0).
+.fvec eye         ; (e, 0, 0, 0): e = +1 right eye, -1 left eye (a sign: x e is exact in float24); 0 = no shift
+; ---- s3d end
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+.out outtc1 texcoord1
+
+.alias inpos v0
+.alias intc  v1
+.alias inclr v2
+.alias inofs v3
+
+.proc main
+	; ---- position (to_clip) ----
+	mov r7, kpos
+	mov r15, klim                    ; (src2 of max/min cannot be a uniform)
+	max r0, inpos.zzzz, r7.zzzz      ; z' = max(z, 1e-6); NaN -> 1e-6 (src2 wins)
+	min r0, r0, r15.zzzz             ; z' <= 1e6 (see klim)
+	rcp r1, r0.x                     ; w0 ~ 1 / z'
+	mad r2, -r0, r1, kc.yyyy         ; 2 - z' w0
+	mul r1, r1, r2                   ; w = w0 (2 - z' w0), one Newton step
+	add r3, xform.wwww, r0           ; z' - zmin
+	mul r3, xform.zzzz, r3           ; * zscale
+	max r3, kc.zzzz, r3              ; clamp to [0, 1]
+	min r3, kc.wwww, r3
+	mul r4.xy, xform.yxxx, inpos.yxxx ; (y * -2/H, x * -(w/200)/W)
+	add r4.xy, r7.xyyy, r4.xyyy      ; ndc: (1 - sy/120, 1 - sx/200)
+; ---- s3d begin: the shift
+	; stereo: the horizontal shift (ndc_y is the screen's horizontal, decreasing to the right), before the NaN
+	; test and the clamps below, so a bad value is parked or clamped like any position (see klim)
+	mov r2, stereo                   ; r2 is free here (a uniform cannot be src2 of max, nor a second one in mad)
+	mul r2.x, eye.xxxx, r2.xxxx      ; the eye's sign
+	mad r2.y, r2.yyyy, r0.xxxx, kc.wwww ; t = 1 + y z'
+	max r2.y, r2.yyyy, r2.zzzz       ; t >= z: the pop-out clamp
+	mad r4.y, r2.xxxx, r2.yyyy, r4.yyyy ; ndc_y += e x t
+; ---- s3d end
+	sge r9.xy, r4.xyyy, r4.xyyy      ; 1 where ndc is a number, 0 where it is NaN
+	min r9.x, r9.xxxx, r9.yyyy       ; n = 0: x or y NaN (see klim)
+	max r4.xy, r4.xyyy, r15.yyyy     ; ndc >= -1e6; NaN -> -1e6 (src2 wins); see klim
+	min r4.xy, r4.xyyy, r15.xxxx     ; ndc <= 1e6
+	mov r4.z, -r3.x                  ; -depth
+	mov r4.w, kc.w                   ; 1
+	mul r4.xyz, r4.xyzz, r9.xxxx     ; n = 0: x = y = z = 0 (r4 is finite here)
+	add r9.y, kc.wwww, -r9.xxxx      ; 1 - n
+	mad r4.z, r9.yyyy, r15.zzzz, r4.zzzz ; n = 0: z = 1e6, behind the far plane (see klim)
+	mul outpos, r1.xxxx, r4          ; (ndc_x w, ndc_y w, -depth w, w)
+
+	; ---- colour and texture coordinates ----
+	mul outclr, kc.xxxx, inclr.zyxw  ; B, G, R, A bytes -> R, G, B, A
+	mov outtc0, intc
+
+	; ---- texcoord1: offset brightness, fog visibility ----
+	dp3 r5.x, r7.wwww, inofs.xyzz    ; (B + G + R) / 765
+	mov r8, fogp
+	mul r6, r8.xxxx, inpos.zzzz      ; zz = z * density
+	max r6, r6, r8.yyyy              ; >= 1 (NaN -> 1)
+	min r6, r6, r8.zzzz              ; <= 255.9999
+	slt r9, p2a, r6.xxxx             ; octave: number of powers of two below zz
+	slt r10, p2b, r6.xxxx
+	add r9, r9, r10
+	dp4 r9.x, kc.wwww, r9            ; e (0..7)
+	mova a0.x, r9.x
+	mov r10, octv[a0.x]              ; (16 / 2^e, 16 e)
+	mad r11.x, r6.x, r10.x, kt.z     ; t = zz 16 / 2^e - 16
+	flr r12.x, r11.x                 ; floor(t)
+	add r12.y, r11.x, -r12.x         ; frac(t)
+	add r12.x, r12.x, r10.y          ; i = 16 e + floor(t)
+	max r12.x, kc.zzzz, r12.xxxx     ; clamp to [0, 128]
+	min r12.x, kt.xxxx, r12.xxxx
+	slt r12.z, kt.wwww, r12.xxxx     ; s = i >= 64
+	mad r12.w, r12.z, kt.yyyy, r12.x ; i - 64 s
+	mova a0.x, r12.w
+	mov r13, fogt[a0.x]              ; (vis lo, step lo, vis hi, step hi)
+	add r14.xy, r13.zwww, -r13.xyyy
+	mad r14.xy, r14.xyyy, r12.zzzz, r13.xyyy ; (vis, step) of entry i
+	mad r5.y, r14.y, r12.y, r14.x    ; vis + step * frac
+	mov r5.zw, kc.zzzw               ; (0, 1)
+	mov outtc1, r5
+	end
+.end

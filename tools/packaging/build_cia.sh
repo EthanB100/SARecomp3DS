@@ -4,8 +4,8 @@
 # only lets the CIA install there and say that it needs a New 3DS.
 #
 # usage: ./build.sh -j2                              (or ./build.sh --hwtest -j2)
-#        tools/packaging/build_cia.sh [--hwtest] [--o3ds-mode 80|96] [--test-build] [out.cia]   (--help: this text)
-#            default out: dist/sarecomp3ds[-hwtest][-test][-96mb].cia
+#        tools/packaging/build_cia.sh [--3d] [--hwtest] [--o3ds-mode 80|96] [--test-build] [out.cia]   (--help: this text)
+#            default out: dist/sarecomp3ds[-3d][-hwtest][-test][-96mb].cia
 #            no option: the app (./build.sh): sarecomp3ds.elf/.smdh, "Sonic Adventure", title ID
 #            000400000FF35E00, dist/sarecomp3ds.cia. --hwtest: the hardware test (./build.sh --hwtest):
 #            sarecomp3ds-hwtest.elf/.smdh, "SA 3DS hardware test", title ID 000400000FF35F00, dist/sarecomp3ds-hwtest.cia.
@@ -14,6 +14,11 @@
 #            cia/icon-hwtest.png (tools/packaging/mkicon.py),
 #            so the HOME Menu tells them apart. The app's banner shows your own picture instead when there is one
 #            (SA_BANNER_IMAGE or assets/banner.png, below).
+#            --3d: the 3D builds (./build.sh --3d [--hwtest]; docs/design/stereo-3d.md): sarecomp3ds-3d.elf/.smdh,
+#            "Sonic Adventure 3D", title ID 000400000FF35D00, dist/sarecomp3ds-3d.cia, the banner and icon as the
+#            app's (the drawn fallback is teal, "SONIC ADVENTURE 3D"); with --hwtest sarecomp3ds-3d-hwtest.elf/.smdh,
+#            "SA 3DS hardware test (3D)", title ID 000400000FF36000, dist/sarecomp3ds-3d-hwtest.cia, a teal text
+#            banner. They install beside the two apps above, never over them.
 #            --o3ds-mode 96: Old 3DS 96 MB mode (Dev1) instead of the RSF's 80 MB (Dev2), for a manual Old 3DS
 #            table build only. On a real Old 3DS the 96 MB mode crashed HOME Menu while switching modes (only
 #            12 MiB SYSTEM memory).
@@ -22,7 +27,7 @@
 #            and its banner says TEST BUILD or TEST DEBUG (the title ID stays the app's: it installs over that
 #            app's CIA).
 # Title IDs (UniqueId; keep this list complete, a new one must differ from all): the app FF35E, the hardware test
-# FF35F; FF35A-FF35C and FF36100-FF36900 are reserved: do not use them.
+# FF35F, the 3D game FF35D, the 3D hardware test FF360; FF35A-FF35C and FF36100-FF36900 are reserved: do not use them.
 # env:   MAKEROM=path/to/makerom.exe (environment or tools/local.env; Project_CTR makerom v0.19.0 tested), else
 #        makerom on PATH; only then, with a printed line, devkitPro's tools/bin or %LOCALAPPDATA%/SARecomp/tools.
 #        The SHA-256 of the makerom that runs is printed.
@@ -45,11 +50,13 @@ PY="${PYTHON:-python}"
 MODE=80
 OUT=
 HW=
+S3D=
 TEST=
 while [ $# -gt 0 ]; do
   case "$1" in
     --o3ds-mode) MODE="$2"; shift 2 ;;
     --hwtest) HW=1; shift ;;
+    --3d) S3D=1; shift ;;
     --fast|--fast-hwtest) echo "$1 is gone: build_cia.sh packages the app, build_cia.sh --hwtest the hardware test"; exit 1 ;;
     --test-build) TEST=1; shift ;;
     -h|--help) sed -n '2,/^cd /p' tools/packaging/build_cia.sh | sed '$d'; exit 0 ;;
@@ -98,6 +105,21 @@ else
   KIND=play; WHAT="the app"; FHINT=; FDIR=build/3ds-fast; NAME=sarecomp3ds
   TEXT="SONIC|ADVENTURE"; THEME=play
 fi
+# The 3D builds: their own ELF, build directory, title ID (R_TITLE, R_PRODUCT and R_UID go into the RSF: process
+# name, at most 8 characters, product code, at most 16, UniqueId) and HOME Menu title (APPT, checked in the .smdh).
+R_UID=
+if [ -n "$S3D" ]; then
+  FHINT=" --3d$FHINT"; FDIR=build/3ds-3d${HW:+-hwtest}; NAME=sarecomp3ds-3d${HW:+-hwtest}; THEME=stereo
+  if [ -n "$HW" ]; then
+    WHAT="the 3D hardware test"; TEXT="SONIC|ADVENTURE|3D TEST"
+    R_TITLE=SA3D3Dhw; R_PRODUCT=CTR-H-SA3D3DHW; R_UID=0xFF360; APPT="SA 3DS hardware test (3D)"
+  else
+    WHAT="the 3D game"; TEXT="SONIC|ADVENTURE|3D"
+    R_TITLE=SA3D3D; R_PRODUCT=CTR-H-SA3D3D; R_UID=0xFF35D; APPT="Sonic Adventure 3D"
+  fi
+elif [ -n "$HW" ]; then
+  R_TITLE=SA3DShw; R_PRODUCT=CTR-H-SA3DSHW; R_UID=0xFF35F
+fi
 # Their build directories keep their own flags (build.sh); build_id.h is shared by the two and describes whichever
 # was built last: it describes this app only if it is a build of the fast engine with (hwtest) or without (play)
 # SA_HWTEST.
@@ -105,6 +127,7 @@ OWN=0
 case "$FLAGS" in
   *SA_FAST_BUILD*) case "$FLAGS" in *SA_HWTEST*) [ "$KIND" = hwtest ] && OWN=1 ;; *) [ "$KIND" = play ] && OWN=1 ;; esac ;;
 esac
+case "$FLAGS" in *-DSA_3D*) [ -n "$S3D" ] || OWN=0 ;; *) [ -z "$S3D" ] || OWN=0 ;; esac
 if [ "$OWN" = 0 ]; then
   echo "note: build_id.h is from another build ('$FLAGS'); the ELF's own id is in its boot log"
   BID=
@@ -115,8 +138,12 @@ case "$FLAGS" in
   *) echo "no build of $WHAT found ($FDIR/cflags.txt): run ./build.sh$FHINT first"; exit 1 ;;
 esac
 case "$FLAGS" in
-  *SA_HWTEST*) [ "$KIND" = hwtest ] || { echo "the app's flags have SA_HWTEST ('$FLAGS'): rebuild with ./build.sh"; exit 1; } ;;
-  *) [ "$KIND" = play ] || { echo "the hardware test's flags lack SA_HWTEST ('$FLAGS'): rebuild with ./build.sh --hwtest"; exit 1; } ;;
+  *SA_HWTEST*) [ "$KIND" = hwtest ] || { echo "the app's flags have SA_HWTEST ('$FLAGS'): rebuild with ./build.sh$FHINT"; exit 1; } ;;
+  *) [ "$KIND" = play ] || { echo "the hardware test's flags lack SA_HWTEST ('$FLAGS'): rebuild with ./build.sh$FHINT"; exit 1; } ;;
+esac
+case "$FLAGS" in
+  *-DSA_3D*) [ -n "$S3D" ] || { echo "the flags have SA_3D ('$FLAGS'): this is a 3D build (build_cia.sh --3d)"; exit 1; } ;;
+  *) [ -z "$S3D" ] || { echo "the flags lack SA_3D ('$FLAGS'): rebuild with ./build.sh$FHINT"; exit 1; } ;;
 esac
 # Test switches: everything in the flags but the switches build.sh sets. A benchmark or debug build packaged
 # under the app's name would replace that CIA, so it needs --test-build.
@@ -124,7 +151,7 @@ SWITCHES=
 for f in $FLAGS; do
   # -DSA_NO_FIXED_TABLES: the fallback layout of the fixed tables (mem.h), the same build and title: name its CIA by hand
   # (tools/packaging/build_cia.sh --hwtest dist/sarecomp3ds-hwtest-nofixed.cia)
-  case "$f" in -DSA_HWTEST|-DSA_FAST_BUILD|-DSA_FAST_UNTIMED|-DSA_FAST_SLICES|-DSA_FAST_LINKS|-DSA_FAST_CLINKS|-DSA_NO_FIXED_TABLES) ;; *) SWITCHES="$SWITCHES $f" ;; esac
+  case "$f" in -DSA_HWTEST|-DSA_3D|-DSA_FAST_BUILD|-DSA_FAST_UNTIMED|-DSA_FAST_SLICES|-DSA_FAST_LINKS|-DSA_FAST_CLINKS|-DSA_NO_FIXED_TABLES) ;; *) SWITCHES="$SWITCHES $f" ;; esac
 done
 if [ -n "$SWITCHES" ] && [ -z "$TEST" ]; then
   echo "the build's flags have test switches:$SWITCHES (SA_AUTOSTART, SA_STATELOG, SA_FULLBRIGHT and the like are"
@@ -141,6 +168,11 @@ if [ -n "$TEST" ]; then
 fi
 [ -f $NAME.elf ] || { echo "$NAME.elf missing: run ./build.sh$FHINT first"; exit 1; }
 [ -f $NAME.smdh ] || { echo "$NAME.smdh missing: run ./build.sh$FHINT first"; exit 1; }
+# a 3D CIA's HOME Menu name comes from its .smdh: it must be the 3D app's (English short title, UTF-16LE at 0x208)
+if [ -n "$S3D" ]; then
+  SMDH_T=$("$PY" -I -c "import sys; d = open(sys.argv[1], 'rb').read(); sys.stdout.write(d[0x208:0x288].decode('utf-16-le', 'replace').split(chr(0))[0])" $NAME.smdh)
+  [ "$SMDH_T" = "$APPT" ] || { echo "refused: $NAME.smdh has the title '$SMDH_T', not '$APPT': run ./build.sh$FHINT"; exit 1; }
+fi
 if [ -z "$OUT" ]; then
   OUT="dist/$NAME$SUFFIX"
   [ "$MODE" = 96 ] && OUT="$OUT-96mb"
@@ -150,14 +182,13 @@ mkdir -p dist build/elf "$(dirname "$OUT")"
 echo "build id: ${BID:-unknown} (${KIND}${TEST:+, test build}, flags '${FLAGS}'), Old 3DS mode ${MODE} MB, makerom $MAKEROM"
 
 RSF=cia/sarecomp3ds.rsf
-if [ "$KIND" = hwtest ]; then
-  # The hardware test's RSF: cia/sarecomp3ds.rsf with its own process name, product code and title ID (each field
-  # padded to the app's column, so the inline comments stay where they are; a 15-character value moves its
-  # comment one column right).
-  R_TITLE=SA3DShw; R_PRODUCT=CTR-H-SA3DSHW; R_UID=0xFF35F
+if [ -n "$R_UID" ]; then
+  # The hardware test's and the 3D builds' RSF: cia/sarecomp3ds.rsf with its own process name, product code and
+  # title ID (each field padded to the app's column, so the inline comments stay where they are; a 15-character
+  # value moves its comment one column right).
   RSF=dist/$NAME.rsf
   TID=000400000$(echo "$R_UID" | sed 's/^0x//')00
-  { echo "# GENERATED by tools/packaging/build_cia.sh --hwtest from cia/sarecomp3ds.rsf for the hardware test: title ID $TID. Do not edit."
+  { echo "# GENERATED by tools/packaging/build_cia.sh$FHINT from cia/sarecomp3ds.rsf for $WHAT: title ID $TID. Do not edit."
     sed -e "s/^\(  Title  *: \)\"SA3DS\"        /\1$(printf '%-14s ' "\"$R_TITLE\"")/" \
         -e "s/^\(  ProductCode  *: \)\"CTR-H-SA3DS\"  /\1$(printf '%-14s ' "\"$R_PRODUCT\"")/" \
         -e "s/^\(  UniqueId  *: \)0xFF35E        /\1$(printf '%-14s ' "$R_UID")/" \

@@ -9,3 +9,4 @@ The PowerVR2 side of the Dreamcast up to a captured frame. The renderers that dr
 | `pvr_tex.c` | the texture decoder: twiddled, scan-order and VQ textures in every PowerVR2 format, read from VRAM |
 | `render_job.h`, `job_part.h` | the render job's interface (the worker that turns a captured frame into a picture off the emulation thread) and the markers of the code that runs on it |
 | `drawglue.c/h` | the fused model draw (config `drawglue`) |
+| `pvr_s3d.h` | the 3D build's rule: which polygons are flat layers at screen depth or in front, and how far each vertex moves in each eye; `static inline`, no state, used by the 3DS renderer, the PC reference (`stereo_soft.c`, `pvr_soft.c`) and `tests/s3d_check.c`; nothing the gates hash includes it |

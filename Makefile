@@ -39,6 +39,25 @@ APP_DESCRIPTION	:=	Sonic Adventure
 # assets/icon.png (git-ignored, your own 48x48 app picture) replaces the app's committed icon
 ICON		:=	$(or $(wildcard assets/icon.png),cia/icon.png)
 endif
+# The 3D builds (./build.sh --3d, ./build.sh --3d --hwtest: -DSA_3D; docs/design/stereo-3d.md) are two more apps
+# with names, build directories, icons and titles of their own, so they install beside the two above. The 3D game
+# takes assets/icon-3d.png, else assets/icon.png, else the drawn cia/icon-3d.png.
+S3D		:=	$(findstring -DSA_3D,$(EXTRA_CFLAGS))
+ifneq ($(S3D),)
+ifneq ($(findstring SA_HWTEST,$(EXTRA_CFLAGS)),)
+TARGET		:=	sarecomp3ds-3d-hwtest
+BUILD		:=	build/3ds-3d-hwtest
+APP_TITLE	:=	SA 3DS hardware test (3D)
+APP_DESCRIPTION	:=	Sonic Adventure 3DS in 3D: hardware test and replays
+ICON		:=	cia/icon-3d-hwtest.png
+else
+TARGET		:=	sarecomp3ds-3d
+BUILD		:=	build/3ds-3d
+APP_TITLE	:=	Sonic Adventure 3D
+APP_DESCRIPTION	:=	Sonic Adventure 3D
+ICON		:=	$(or $(wildcard assets/icon-3d.png),$(wildcard assets/icon.png),cia/icon-3d.png)
+endif
+endif
 # The generated tables: the fast set source/recomp_fast when build.sh found it and passed -DSA_FAST_UNTIMED, else
 # the exact set source/recomp (F1; without either: RECOMP_EMPTY below). arm7_static.inc stays in source/recomp:
 # arm7.c includes it by path.
@@ -143,6 +162,11 @@ CFILES		:=	$(sort $(foreach dir,$(CORE_DIRS),$(notdir $(wildcard $(dir)/*.c)))) 
 CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 PICAFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.v.pica)))
+# the 3D builds' own files: left out of the two other apps, so that their programs are the ones without 3D
+ifeq ($(S3D),)
+CFILES		:=	$(filter-out s3d_guard.c,$(CFILES))
+PICAFILES	:=	$(filter-out pvr_gpu3d.v.pica,$(PICAFILES))
+endif
 
 export LD	:=	$(CC)
 

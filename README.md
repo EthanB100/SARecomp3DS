@@ -48,6 +48,7 @@ Beyond running the Dreamcast game, the 3DS version has:
 - **Game options:** Keep game speed, Tails follows Sonic, and the game's 50 Hz mode.
 - **Saves on the SD card**, in the game's own memory-card format.
 - **No network, and no log** unless you turn one on.
+- **A 3D version**, a separate release: the top screen in stereoscopic 3D ([below](#the-3d-version)).
 
 ## Install
 
@@ -72,6 +73,25 @@ later in the Menu (Settings, Log). Then the boot movies play.
 
 To build the app yourself, or to change it, follow [docs/BUILDING.md](docs/BUILDING.md): one command,
 `tools/setup.sh`, on a Windows PC.
+
+## The 3D version
+
+"Sonic Adventure 3D" is the same game with the top screen in stereoscopic 3D; the 3D slider sets how deep it looks.
+It is a separate release, [v0.2.0-3d](https://github.com/EthanB100/sarecomp3ds/releases/tag/v0.2.0-3d), with its own
+file, `sarecomp3ds-3d.cia`. Install it as above (download it, or scan this code in FBI's "Scan QR Code"):
+
+![QR code that installs sarecomp3ds-3d.cia, the 3D version 0.2.0](docs/install-qr-3d.png)
+
+It installs beside the normal game under the name "Sonic Adventure 3D", needs the same files in `sdmc:/3ds/sarecomp/`
+and shares that folder's save and settings with it.
+
+With 3D on, the game runs about 5% slower on the console and the graphics chip has about twice the work; with 3D off
+or the slider down it costs nothing measurable. In the Menu, Settings, 3D: **3D** on or off, **Depth** (how deep at
+the slider's top), **Pop-out** (things nearer than the screen come out of it) and **Screen** (where the screen sits in
+the picture's depth: by scene, fixed, or at your character).
+
+The 3D version is newer and less tested than the normal game. [docs/design/stereo-3d.md](docs/design/stereo-3d.md)
+says how it works.
 
 ## Troubleshooting
 

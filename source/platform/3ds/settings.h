@@ -1,16 +1,17 @@
-/* The play app's settings file, sdmc:/3ds/sarecomp/settings.txt (settings.c): the keys the Menu's
- * Settings pages and the first-start question set, read at boot after config.txt (hwsys.c hw_config_load) so
- * that they win over it. Only the 22 keys of the table below are taken from the file; any other key is ignored
+/* The play app's settings file, sdmc:/3ds/sarecomp/settings.txt (settings.c): the keys the Menu's Settings pages
+ * and the first-start question set, read at boot after config.txt (hwsys.c hw_config_load) so that they win over
+ * it. Only the keys of the table below (22; 26 in the 3D game) are taken from the file; any other key is ignored
  * and named in the log. The file is written whole, from the main thread, inside the paused menu: settings.tmp,
- * read back, settings.txt deleted, settings.tmp renamed. Its last line is "# end"; a file without it is
- * ignored (and kept as settings.old by the next save). config.txt is never written.
+ * read back, settings.txt deleted, settings.tmp renamed. Its last line is "# end"; a file without it is ignored
+ * (and kept as settings.old by the next save). config.txt is never written.
  *
  * Two halves. The table, the "set here" model, the parse of a file held in memory and the writer of its text
  * need no 3DS call (tests/settings_check.c compiles settings.c with -DSETTINGS_NO_3DS). The SD card, the
  * HwConfig fields and the boot log line sit in the 3DS half. On the 3DS the file is compiled only where
  * SETTINGS_ON (hw.h): the play app, not its benchmark builds.
  * Values are the HwConfig encodings (hw.h): hud 0 bottom 1 top 2 off, aspect 1 stretch 0 4:3, audio_clock
- * 1 real 0 emulated (-1: config.txt has no line), ssaa -1 auto, and so on. */
+ * 1 real 0 emulated (-1: config.txt has no line), ssaa -1 auto, stereo_depth 1..4, stereo_pop 0, 25 or 50, and
+ * so on. */
 #pragma once
 
 enum {
@@ -35,6 +36,14 @@ enum {
     SK_TAILS_FOLLOWS, /* the 19th: "Tails follows Sonic" (hw.h tails_follows) */
     SK_SKIP_CUTSCENES, SK_SKIP_MOVIES, /* the 20th and 21st: "Skip cutscenes", "Skip movies" (core/game/sceneskip.h) */
     SK_VIDEO, /* the 22nd: "Video mode" (hw.h video: 0 = 60, 1 = 50 here; the file's words are 60 and 50) */
+#ifdef SA_3D
+    /* the 3D build's four (docs/design/stereo-3d.md): main's table plus these, so that its keys
+     * follow main's */
+    SK_STEREO,
+    SK_STEREO_DEPTH,
+    SK_STEREO_POP,
+    SK_STEREO_LOOK, /* where the glass sits: 0 fixed, 1 by the kind of scene, 2 following the character */
+#endif /* SA_3D */
     SK_COUNT
 };
 
@@ -53,8 +62,11 @@ int settings_key_id(const char *key);        /* the id of a key name (any case),
 const char *settings_key_name(int id);       /* "hud", ...; NULL for a bad id */
 int settings_min(int id);                    /* the values a key takes in the file: min..max */
 int settings_max(int id);
-int settings_step(int id);                   /* the menu's step: 10 for bottom_dim, else 1 */
-int settings_valid(int id, int v);           /* 1 if min <= v <= max */
+/* the menu's step for a row without options (10 for bottom_dim, else 1); stereo_pop's 25 is its grid for
+ * settings_valid (its row lists the three values) */
+int settings_step(int id);
+/* 1 if min <= v <= max; for stereo_pop also on its steps (0, 25, 50: the only values it takes) */
+int settings_valid(int id, int v);
 /* The value in the parser's own words (hud=top, aspect=4:3, hud_gauge=center, bottom_dim=60, ...), for the file
  * and for the ui: lines. Returns buf. */
 const char *settings_word(int id, int v, char *buf, int cap);

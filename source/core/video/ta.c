@@ -7,6 +7,9 @@
  * resolved colours in draw order plus a snapshot of the PVR registers) and
  * hands it to the platform renderer through g_pvr_render_hook. */
 #include "core/video/ta.h"
+#ifdef SA_3D
+#include "core/video/ta_cull.h"
+#endif /* SA_3D */
 #include "core/hw/dc_hw.h"
 #include "core/hw/mem.h"
 #include "core/video/render_job.h"
@@ -93,7 +96,12 @@ typedef struct TaSortParams {
     int local;          /* the local-pair pass runs for this frame (local_wanted(): it reads the game's event variable) */
     int sum_only;       /* host SA_PVR_SORT_SUM */
     f32 w, h;           /* the render area (GLOB_TILE_CLIP) */
+#ifndef SA_3D
     u32 cull_wb, cull_hb; /* the cull rectangle's edges as float bits: max(W, 640), max(H, 480) */
+#else /* SA_3D */
+    TaCull cull;        /* the cull rectangle's edges as float bits (ta_cull.h): max(W, 640) and max(H, 480), the
+                         * sides widened by g_ta_cull_xpad's margin in a frame the 3D build draws as a pair */
+#endif /* SA_3D */
 } TaSortParams;
 typedef struct TaSlot {
     PvrFrame f;
@@ -1167,6 +1175,9 @@ static PvrVert *g_sh_verts; /* the host check's decode target */
 /* 0-3: see above (ta.h). Read once per frame. */
 int g_ta_tsort = 2;
 int g_ta_tlocal = 2; /* the local-pair pass: 0 off, 1 on (it costs 4.4% of the 3DS's work time, see "local pairs"), 2 (default) while a story event plays: gameplay costs nothing */
+#ifdef SA_3D
+f32 (*g_ta_cull_xpad)(f32 w); /* the 3D build's: the cull's side margin of a frame drawn as a pair (ta.h) */
+#endif /* SA_3D */
 #define SORT_CULL(m) ((m) != 0)
 #define SORT_CENTRE_KEY(m) ((m) & 1)
 #define SORT_REFINE(m) ((m) >= 2)
@@ -1362,11 +1373,16 @@ static void frame_complete(TaSlot *s) {
 /* The render area (GLOB_TILE_CLIP, pixels) of the frame being ordered. */
 static f32 g_sort_w = 640.0f, g_sort_h = 480.0f;
 /* The frame's mode (g_ta_tsort clamped to 0..3) and the cull rectangle's
- * edges as float bits: max(W, 640), max(H, 480). */
+ * edges as float bits: max(W, 640), max(H, 480), and the sides' margin
+ * (ta_cull.h; 0 but in a frame the 3D build draws as a pair). */
 static int g_sort_mode = 2;
 /* The local-pair pass runs for this frame (TaSortParams.local). */
 static int g_sort_local;
+#ifndef SA_3D
 static u32 g_cull_wb = 0x44200000u, g_cull_hb = 0x43F00000u;
+#else /* SA_3D */
+static TaCull g_cull = {0x80000000u, 0x44200000u, 0x43F00000u};
+#endif /* SA_3D */
 /* Host SA_PVR_SORT_SUM=1: sort by the plain corner sum (the order before the
  * clamp), for comparisons. Never set on the 3DS. */
 static int g_sort_sum_only;
@@ -1382,6 +1398,7 @@ static inline int tri_inside(const PvrVert *v) {
            f2u(v[1].y) <= hb && f2u(v[2].y) <= hb;
 }
 
+#ifndef SA_3D
 /* Float bits b < 0 (negative and finite, or -inf; not -0, not NaN), and
  * lim < b <= +inf for lim the bits of a positive float (not NaN). */
 static inline int below0_bits(u32 b) { return b - 0x80000001u <= 0x7F7FFFFFu; }
@@ -1397,6 +1414,11 @@ static inline int tri_offscreen(const PvrVert *v) {
            (below0_bits(y0) && below0_bits(y1) && below0_bits(y2)) ||
            (above_bits(y0, hb) && above_bits(y1, hb) && above_bits(y2, hb));
 }
+#else /* SA_3D */
+/* The cull test (see above): all corners beyond one edge of [-m, Wc + m] x [0, Hc] (ta_cull.h; m = 0 but in a 3D
+ * pair, and then the test is the one before the margin existed, bit for bit). */
+static inline int tri_offscreen(const PvrVert *v) { return ta_cull_offscreen(v, &g_cull); }
+#endif /* SA_3D */
 
 /* The depth of triangle v (corner sum `sum`), which reaches outside the
  * render area, from its visible part (see above); `sum` itself if no part is
@@ -2635,8 +2657,12 @@ static void sort_apply(const TaSortParams *p) {
     g_sort_sum_only = p->sum_only;
     g_sort_w = p->w;
     g_sort_h = p->h;
+#ifndef SA_3D
     g_cull_wb = p->cull_wb;
     g_cull_hb = p->cull_hb;
+#else /* SA_3D */
+    g_cull = p->cull;
+#endif /* SA_3D */
 }
 
 /* The draw order of a context into out (room for c->ntris): counts of the
@@ -2893,8 +2919,13 @@ static void sort_params(const u32 *regs, TaSortParams *p) {
     p->local = local_wanted();
     p->w = (f32)(((tc & 0x3Fu) + 1u) * 32u);
     p->h = (f32)((((tc >> 16) & 0xFu) + 1u) * 32u);
+#ifndef SA_3D
     p->cull_wb = f2u(p->w > 640.0f ? p->w : 640.0f);
     p->cull_hb = f2u(p->h > 480.0f ? p->h : 480.0f);
+#else /* SA_3D */
+    /* the sides' margin of a frame the 3D build will draw as a pair (ta.h g_ta_cull_xpad; NULL or 0: none) */
+    p->cull = ta_cull_make(p->w, p->h, g_ta_cull_xpad ? g_ta_cull_xpad(p->w) : 0.0f);
+#endif /* SA_3D */
     p->sum_only = 0;
 #ifndef __3DS__
     static int once, sum_only;

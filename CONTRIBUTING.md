@@ -81,6 +81,7 @@ every check and its expected lines. Run the checks for your change, with no exce
 | A new generated set | the default gates, the rounding check (`EXTRA_CFLAGS=-frounding-math tools/gates.sh`), 3DS builds of both apps, then the link order |
 | The fast runtime, the fast set, links, `ta_defer`, the render job, the draw glue | the default gates (exact mode must not move) and `g5600-fast`, `fast-replay`, `fast-probe`, `lag-replay`, `sound-driver`, the yardstick (`tools/yardstick.sh`); 3DS builds of both apps |
 | Display only: the bottom screen, HUD drawing, renderer output, audio output | `tools/gates.sh g5600`, a 3DS build, and a screenshot of the result. No replay campaigns |
+| The 3D game: `SA_3D` code, `source/core/video/pvr_s3d*.h`, the 3D tests | `tests/run.sh`, `tools/gates.sh g5600 g5600-fast`; the normal app's program compared before and after (equal but for the build label); both 3D apps (`./build.sh --3d`, `./build.sh --3d --hwtest`) and a screenshot of both eyes |
 | Comments only | equal preprocessed source before and after (`clang -E -P`, or `arm-none-eabi-gcc -fpreprocessed -dD -E -P`) |
 | Docs, PC tools | their own checks |
 

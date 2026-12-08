@@ -23,11 +23,14 @@ static const char *const w_clock[] = {"emulated", "real"};
 static const char *const w_video[] = {"60", "50"}; /* the game's 60 Hz and 50 Hz modes (hw.h video) */
 
 /* words NULL: a number min..max. The words are ones config.txt's value parser takes (hwsys.c cfg_key), value = min +
- * the word's index. */
+ * the word's index. grid 1: only min + a multiple of step is a value (cfg_key takes no other either). */
 typedef struct SKey {
     const char *name;
     short min, max, step;
     const char *const *words;
+#ifdef SA_3D
+    short grid;
+#endif /* SA_3D */
 } SKey;
 static const SKey k_keys[SK_COUNT] = {
     [SK_ASPECT] = {"aspect", 0, 1, 1, w_aspect},
@@ -52,6 +55,13 @@ static const SKey k_keys[SK_COUNT] = {
     [SK_SKIP_CUTSCENES] = {"skip_cutscenes", 0, 1, 1, w_bool},
     [SK_SKIP_MOVIES] = {"skip_movies", 0, 1, 1, w_bool},
     [SK_VIDEO] = {"video", 0, 1, 1, w_video},
+#ifdef SA_3D
+    /* the 3D build's keys (hw.h): 3D on or off, the depth step, the pop-out in percent (Off, Low, High), the look */
+    [SK_STEREO] = {"stereo", 0, 1, 1, w_bool},
+    [SK_STEREO_DEPTH] = {"stereo_depth", 1, 4, 1, NULL},
+    [SK_STEREO_POP] = {"stereo_pop", 0, 50, 25, NULL, 1},
+    [SK_STEREO_LOOK] = {"stereo_look", 0, 2, 1, NULL},
+#endif /* SA_3D */
 };
 
 static int ok_id(int id) { return id >= 0 && id < SK_COUNT; }
@@ -76,7 +86,14 @@ const char *settings_key_name(int id) { return ok_id(id) ? k_keys[id].name : NUL
 int settings_min(int id) { return ok_id(id) ? k_keys[id].min : 0; }
 int settings_max(int id) { return ok_id(id) ? k_keys[id].max : 0; }
 int settings_step(int id) { return ok_id(id) ? k_keys[id].step : 1; }
+#ifndef SA_3D
 int settings_valid(int id, int v) { return ok_id(id) && v >= k_keys[id].min && v <= k_keys[id].max; }
+#else /* SA_3D */
+int settings_valid(int id, int v) {
+    return ok_id(id) && v >= k_keys[id].min && v <= k_keys[id].max &&
+           (!k_keys[id].grid || (v - k_keys[id].min) % k_keys[id].step == 0);
+}
+#endif /* SA_3D */
 
 const char *settings_word(int id, int v, char *buf, int cap) {
     if (cap <= 0) return buf;
@@ -299,6 +316,12 @@ int settings_cfg_get(const HwConfig *c, int id) {
     case SK_SKIP_CUTSCENES: return c->skip_cutscenes;
     case SK_SKIP_MOVIES: return c->skip_movies;
     case SK_VIDEO: return c->video == 50;
+#ifdef SA_3D
+    case SK_STEREO: return c->stereo;
+    case SK_STEREO_DEPTH: return c->stereo_depth;
+    case SK_STEREO_POP: return c->stereo_pop;
+    case SK_STEREO_LOOK: return c->stereo_look;
+#endif /* SA_3D */
     }
     return 0;
 }
@@ -406,7 +429,11 @@ void settings_boot_done(int log_src, int record_line) {
 void settings_boot_log(void) {
     static const char *const src[3] = {"none", "config.txt", "settings.txt"};
     const char *ls = src[s_log_src >= 0 && s_log_src <= 2 ? s_log_src : 0];
+#ifndef SA_3D
     char line[640];
+#else /* SA_3D */
+    char line[768]; /* 26 keys, each with its config.txt value (the log cuts a line at HWLOG_LINE_MAX) */
+#endif /* SA_3D */
     int n = 0;
     switch (s_state) {
     case ST_READ:

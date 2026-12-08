@@ -979,6 +979,10 @@ booted:
     if (env_on("SA_BATCH_STATS")) { g_bs_draw = g_pvr_render_hook != NULL; g_pvr_render_hook = batch_stats_hook; }
     /* SA_HUD_SPLIT=N: N is the dump interval (0 = no periodic dumps), so any value turns it on */
     if (getenv("SA_HUD_SPLIT")) { void hud_split_hook(const PvrFrame *f); g_pvr_render_hook = hud_split_hook; } /* hud_split.c */
+    /* SA_S3D_TABLE / SA_S3D_SHOTS (stereo_soft.c, research): polygon tables and left/right-eye pictures of chosen renders */
+    { int s3d_init(void (**hook)(const PvrFrame *f)); s3d_init(&g_pvr_render_hook); }
+    /* SA_S3D_CENSUS=dir (s3d_census.c, research): every picture's flat candidates and kept full frames */
+    { int s3d_census_init(void (**hook)(const PvrFrame *f)); s3d_census_init(&g_pvr_render_hook); }
     if (getenv("SA_PVRHASH")) { /* SA_PVRHASH=path: a whole-frame hash per render (pvrhash_hook) */
         if (!(g_pvrhash = fopen(getenv("SA_PVRHASH"), "w"))) { fprintf(stderr, "cannot write %s\n", getenv("SA_PVRHASH")); return 1; }
         g_pvrhash_next = g_pvr_render_hook;

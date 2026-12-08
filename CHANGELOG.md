@@ -1,5 +1,12 @@
 # Changelog
 
+## 3D version, v0.2.0-3d - 2026-12-08
+
+A separate release of 0.2.0 with the top screen in stereoscopic 3D: `sarecomp3ds-3d.cia`, "Sonic Adventure 3D",
+installs beside the normal game and shares its save and settings. The 3D slider sets the depth; the Menu has a 3D
+group (3D, Depth, Pop-out, Screen); a guard turns 3D off if a 3D picture ever fails to finish. It is the same game as
+0.2.0; with 3D on it runs about 5% slower. Built with `./build.sh --3d`; the normal app is built without it.
+
 ## 0.2.0 - 2026-12-08
 
 The first public release. Its release page has a ready-to-install `sarecomp3ds.cia`, which FBI can also fetch by

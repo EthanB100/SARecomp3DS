@@ -368,6 +368,28 @@ void hw_config_defaults(void) {
     g_cfg.buttons = 1;
     g_cfg.aspect = 1;
     g_cfg.disc_check = 1;
+#ifdef SA_3D
+    g_cfg.stereo = 1; /* stereo 3D (hw.h): the slider decides */
+    g_cfg.stereo_depth = 2;
+    g_cfg.stereo_force = 0;
+    g_cfg.stereo_edge = 0;
+    g_cfg.stereo_zc = 50;
+    g_cfg.stereo_pop = 0; /* Off: nothing comes out of the screen */
+    g_cfg.stereo_flat = 100;
+    g_cfg.stereo_glow = 1; /* additive near layers (the sun, its glow, the lens flare's rings) at the sky's depth */
+    g_cfg.stereo_list = 1; /* the right eye's batch words: a copy of the left eye's */
+    g_cfg.stereo_redraw = 1;
+    g_cfg.stereo_drill = 0;
+    g_cfg.stereo_retry = 0;
+    g_cfg.stereo_look = PVR_S3D_LOOK_DEFAULT_3DS; /* by the kind of scene */
+    g_cfg.stereo_split = 1;
+    g_cfg.stereo_split_eps = 12; /* PVR_S3D_CUT_EPS, 0.12 px */
+    g_cfg.stereo_focus = 0;
+    g_cfg.stereo_cursor = 1;
+    g_cfg.stereo_window = 100;
+    g_cfg.stereo_cullpad = 1;
+    pvr_s3d_look_defaults(&g_cfg.stereo_lk);
+#endif /* SA_3D */
 }
 
 static void cfg_ignored(const char *k) {
@@ -678,6 +700,78 @@ static void cfg_key(const char *k, const char *v) {
         if (x >= 50 && x <= 5000) g_cfg.fast_audio_hold_ms = x;
         else cfg_unknown(k, v);
     }
+#ifdef SA_3D
+    /* stereo 3D (hw.h): stereo, stereo_depth and stereo_pop (also settings.txt's), and five test keys; a value out of
+     * range keeps the default */
+    else if (!strcasecmp(k, "stereo")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_depth")) {
+        if (v[0] >= '1' && v[0] <= '4' && !v[1]) g_cfg.stereo_depth = x; /* exactly 1 to 4, no words */
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_force")) {
+        if (x >= 0 && x <= 12) g_cfg.stereo_force = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_edge")) {
+        if (x >= 0 && x <= 16) g_cfg.stereo_edge = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_zc")) {
+        if (x >= 5 && x <= 200) g_cfg.stereo_zc = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_pop")) { /* the Settings row's three steps exactly: Off, Low, High */
+        if (!strcmp(v, "0") || !strcmp(v, "25") || !strcmp(v, "50")) g_cfg.stereo_pop = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_flat")) {
+        if (x >= 0 && x <= 100) g_cfg.stereo_flat = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_glow")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1") || !strcmp(v, "2")) g_cfg.stereo_glow = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_list")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1") || !strcmp(v, "2")) g_cfg.stereo_list = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_redraw")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_redraw = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_drill")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_drill = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_retry")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_retry = x;
+        else cfg_unknown(k, v);
+    }
+    /* the look (also settings.txt's), the cut, the focus, the cursor, the frame in front, the cull's margin;
+     * and the looks' table values (stereo_k_<kind>, stereo_e_<name>: pvr_s3d_look_key's words) */
+    else if (!strcasecmp(k, "stereo_look")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1") || !strcmp(v, "2")) g_cfg.stereo_look = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_split")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_split = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_split_eps")) {
+        if (v[0] >= '0' && v[0] <= '9' && x >= 0 && x <= 800) g_cfg.stereo_split_eps = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_focus")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_focus = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_cursor")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_cursor = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_window")) {
+        if (((v[0] >= '0' && v[0] <= '9') || v[0] == '-') && x >= -100 && x <= 100) g_cfg.stereo_window = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "stereo_cullpad")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_cullpad = x;
+        else cfg_unknown(k, v);
+    } else if (!strncasecmp(k, "stereo_k_", 9) || !strncasecmp(k, "stereo_e_", 9)) {
+        char lk[40];
+        size_t n = strlen(k);
+        if (n >= sizeof lk) n = sizeof lk - 1;
+        for (size_t i = 0; i < n; i++) lk[i] = (char)(k[i] >= 'A' && k[i] <= 'Z' ? k[i] - 'A' + 'a' : k[i]);
+        lk[n] = 0;
+        if (!pvr_s3d_look_key(&g_cfg.stereo_lk, lk, v)) cfg_unknown(k, v);
+    }
+#endif /* SA_3D */
 #if HWTEST
     else if (!strcasecmp(k, "ndsp_core")) { /* 0, 2 or 3 exactly (audio.c); the app does not know the key */
         if (!strcmp(v, "0") || !strcmp(v, "2") || !strcmp(v, "3")) g_cfg.ndsp_core = x;
@@ -697,6 +791,16 @@ static void cfg_finish(void) {
      * game's own cadence and is taken (docs/design/video-timing.md); the two exclude each other anyway (fps60.c). */
     if (g_cfg.fps60) { cfg_ignored("fps60"); g_cfg.fps60 = 0; }
     if (g_cfg.video != 50) g_cfg.video = 60;
+#ifdef SA_3D
+    /* A forced 3D strength is a test key: the apps share config.txt, and one left there after a test would follow the
+     * player. The play app refuses it. */
+    if (!LOG_ALWAYS && g_cfg.stereo_force) { cfg_ignored("stereo_force"); g_cfg.stereo_force = 0; }
+    /* the guard's drill turns 3D off at the next start of either app: the hardware test's only */
+    if (!LOG_ALWAYS && g_cfg.stereo_drill) { cfg_ignored("stereo_drill"); g_cfg.stereo_drill = 0; }
+    /* the guard's retry key deletes its file at every start: left in the shared config.txt it would bring 3D back
+     * after every hang. The play app has the Settings row ("Stopped", A tries again) instead */
+    if (!LOG_ALWAYS && g_cfg.stereo_retry) { cfg_ignored("stereo_retry"); g_cfg.stereo_retry = 0; }
+#endif /* SA_3D */
     if (g_cfg.core1_limit < 5) g_cfg.core1_limit = 5;
     if (g_cfg.core1_limit > 89) g_cfg.core1_limit = 89;
     if (g_cfg.render_job < 0) g_cfg.render_job = 0;
@@ -872,6 +976,28 @@ void hw_config_log(void) {
      * list (which may be cut there) is written whole on a line of its own. */
     if (g_cfg_unknown[0]) hwlog_printf("config: unknown keys:%s\n", g_cfg_unknown);
     hwlog_printf("sys: bottom fps %d\n", g_cfg.bottom_fps);
+#ifdef SA_3D
+    hwlog_printf("sys: stereo %d depth %d force %d edge %d zc %d pop %d flat %d glow %d list %d redraw %d drill %d "
+                 "retry %d\n", g_cfg.stereo, g_cfg.stereo_depth, g_cfg.stereo_force, g_cfg.stereo_edge, g_cfg.stereo_zc,
+                 g_cfg.stereo_pop, g_cfg.stereo_flat, g_cfg.stereo_glow, g_cfg.stereo_list, g_cfg.stereo_redraw,
+                 g_cfg.stereo_drill, g_cfg.stereo_retry);
+    {   /* the look and its table (Zc per kind: stage field boss garden subgame sandhill pause results menus),
+         * E's values, the cut, the focus, the cursor, the frame in front, the cull's margin */
+        const PvrS3dLookCfg *l = &g_cfg.stereo_lk;
+        hwlog_printf("sys: stereo2 look %d split %d eps %d focus %d cursor %d window %d cullpad %d k %g %g %g %g %g %g "
+                     "%g %g %g e frac %g pop %g min %g max %g ms %g slew %g band %g cut %g dtcap %g move %g %g dmax %g\n",
+                     g_cfg.stereo_look, g_cfg.stereo_split, g_cfg.stereo_split_eps, g_cfg.stereo_focus,
+                     g_cfg.stereo_cursor, g_cfg.stereo_window, g_cfg.stereo_cullpad,
+                     (double)l->k_zc[PVR_S3D_KIND_STAGE], (double)l->k_zc[PVR_S3D_KIND_FIELD],
+                     (double)l->k_zc[PVR_S3D_KIND_BOSS], (double)l->k_zc[PVR_S3D_KIND_GARDEN],
+                     (double)l->k_zc[PVR_S3D_KIND_SUBGAME], (double)l->k_zc[PVR_S3D_KIND_SANDHILL],
+                     (double)l->k_zc[PVR_S3D_KIND_PAUSE], (double)l->k_zc[PVR_S3D_KIND_RESULTS],
+                     (double)l->k_zc[PVR_S3D_KIND_MENUS], (double)l->e_frac, (double)l->e_pop, (double)l->e_min,
+                     (double)l->e_max, (double)(l->e_tc * 1000.0f), (double)l->e_slew, (double)l->e_band,
+                     (double)l->e_cut_ratio, (double)(l->e_dt_cap * 1000.0f), (double)l->e_cut_move,
+                     (double)l->e_cut_movek, (double)l->e_dmax);
+    }
+#endif /* SA_3D */
     hwlog_printf("sys: keep game speed %d rule %s\n", g_cfg.keep_speed,
                  g_cfg.keep_speed_rule == 1 ? "always" : g_cfg.keep_speed_rule == 2 ? "selective" : "behind");
     hwlog_printf("sys: tails follows %d\n", g_cfg.tails_follows);
@@ -928,6 +1054,10 @@ void hw_config_log(void) {
 /* ---- system information -------------------------------------------------------- */
 
 int g_is_new3ds, g_is_emu, g_is_luma;
+#ifdef SA_3D
+u8 g_sys_model = 0xFF;
+Result g_sys_model_rc;
+#endif /* SA_3D */
 static Result g_env_rc;
 static s64 g_env_out;
 
@@ -942,6 +1072,15 @@ void hw_sys_detect(void) {
     g_env_rc = svcGetSystemInfo(&g_env_out, 0x20000, 0);
     g_is_luma = g_env_rc == 1;
     g_is_emu = g_env_rc == 0 && g_env_out != 0;
+#ifdef SA_3D
+    /* the console model (stereo 3D: the 2DS family has no 3D screen); its own cfgu session, as the boot header's was */
+    g_sys_model = 0xFF;
+    g_sys_model_rc = cfguInit();
+    if (R_SUCCEEDED(g_sys_model_rc)) {
+        if (R_FAILED(CFGU_GetSystemModel(&g_sys_model))) g_sys_model = 0xFF;
+        cfguExit();
+    }
+#endif /* SA_3D */
 }
 
 void hw_luma_clock(s64 *mhz, s64 *l2) {
@@ -975,11 +1114,17 @@ void hw_sys_header(void) {
         fast_engine_line(el, sizeof el);
         hwlog_write(el, (u32)strlen(el));
     }
+#ifndef SA_3D
     u8 model = 0xFF;
     Result rc = cfguInit();
     if (R_SUCCEEDED(rc)) { CFGU_GetSystemModel(&model); cfguExit(); }
+#endif /* ! SA_3D */
     hwlog_printf("sys: model %s cfg_model %u (rc %08lX) running_hw %u unit_info %u env_info %u\n",
+#ifndef SA_3D
                  g_is_new3ds ? "New3DS" : "Old3DS", model, (unsigned long)rc, OS_SharedConfig->running_hw,
+#else /* SA_3D */
+                 g_is_new3ds ? "New3DS" : "Old3DS", g_sys_model, (unsigned long)g_sys_model_rc, OS_SharedConfig->running_hw,
+#endif /* SA_3D */
                  OS_KernelConfig->unit_info, OS_KernelConfig->env_info);
     {
         s64 lv = 0, cm = 0, mhz = 0, mmax = 0, l2 = 0;

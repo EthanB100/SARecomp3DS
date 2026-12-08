@@ -186,7 +186,12 @@ static int count_targets(int ch, int cat) {
 
 /* ---- pages ---------------------------------------------------------------------------------- */
 
+#ifndef SA_3D
 enum { P_MAIN, P_WARP, P_LEVELS, P_ACTS, P_CONFIRM, P_WARN, P_SETTINGS, P_SET_GROUP, P_SET_RESET, P_QUESTION };
+#else /* SA_3D */
+enum { P_MAIN, P_WARP, P_LEVELS, P_ACTS, P_CONFIRM, P_WARN, P_SETTINGS, P_SET_GROUP, P_SET_RESET, P_QUESTION,
+       P_S3D_NOTICE };
+#endif /* SA_3D */
 enum {
     IT_CANCEL, IT_CHAR, IT_CAT, IT_LIVES, IT_LEVEL, IT_ACT, IT_WARP, IT_WARP_YES, IT_BACK,
     IT_SETTINGS, IT_GROUP, IT_RESET, IT_SET, IT_INFO, IT_RESET_YES, IT_ANSWER, IT_WARPS
@@ -451,8 +456,15 @@ static int main_state(const WarpStatus *st, int top) {
 /* The groups in page order. G_GAME holds the options that change how the game itself plays (its rows apply live,
  * at the next stage start or, Video mode, at the next start; each is logged so that a bug-report recording
  * replays). */
+#ifndef SA_3D
 enum { G_PICTURE, G_HUD, G_SOUND, G_GAME, G_LOG, G_N };
 static const char *const k_group[G_N] = {"Picture", "HUD and bottom screen", "Sound and buttons", "Game", "Log"};
+#else /* SA_3D */
+/* G_3D: the 3D build's group (docs/design/stereo-3d.md) */
+enum { G_PICTURE, G_3D, G_HUD, G_SOUND, G_GAME, G_LOG, G_N };
+static const char *const k_group[G_N] = {"Picture", "3D", "HUD and bottom screen", "Sound and buttons", "Game",
+                                         "Log"};
+#endif /* SA_3D */
 
 /* when a change applies: at once; when the menu closes (after the render job is joined); at the next start; at
  * once if what On needs was made at boot, else at the next start (Off always at once) */
@@ -466,6 +478,11 @@ static const SOpt o_mips[] = {{1, "Smooth"}, {0, "Sharp"}};
 static const SOpt o_hud[] = {{0, "Bottom screen"}, {1, "Top screen"}, {2, "Off"}};
 static const SOpt o_gauge[] = {{0, "Corner"}, {1, "Centre"}};
 static const SOpt o_buttons[] = {{1, NULL}, {0, "By name"}}; /* NULL: "A,B jump · X,Y action", with the font's dot */
+#ifdef SA_3D
+static const SOpt o_depth[] = {{1, "Low"}, {2, "Medium"}, {3, "High"}, {4, "Highest"}};
+static const SOpt o_pop[] = {{0, "Off"}, {25, "Low"}, {50, "High"}};
+static const SOpt o_look[] = {{1, "By scene"}, {0, "Fixed"}, {2, "Character"}}; /* hw.h stereo_look */
+#endif /* SA_3D */
 static const SOpt o_video[] = {{0, "60 Hz"}, {1, "50 Hz"}}; /* settings.c SK_VIDEO: 0 = video=60, 1 = video=50 */
 
 #define KEY_INFO (-1) /* the Log file row: information only */
@@ -482,11 +499,30 @@ static const SRow k_rows[] = {
     {G_PICTURE, SK_ASPECT, W_NEXT, "Shape", OPT(o_aspect),
      "Stretched fills the top screen; 4:3 keeps the Dreamcast's shape between black bars. Applies at the next start."},
     {G_PICTURE, SK_SSAA, W_NEXT, "Supersampling", OPT(o_off_on),
+#ifndef SA_3D
      "Smoother edges on the top screen; busy scenes run slower. Applies at the next start."},
+#else /* SA_3D */
+     "Smoother edges on the top screen; busy scenes run slower. No 3D while it is on. Applies at the next start."},
+#endif /* SA_3D */
     {G_PICTURE, SK_TEXT_FILTER, W_LIVE, "Smooth text", OPT(o_on_off),
      "Subtitles and hint windows drawn smooth, or with sharp pixels. Shows when you resume."},
     {G_PICTURE, SK_MIPS, W_NEXT, "Distant textures", OPT(o_mips),
      "Smooth: far away, the game's own smaller textures. Sharp: always the full texture. Applies at the next start."},
+#ifdef SA_3D
+    /* the 3D build's rows (pvr_c3d.c reads all four at every frame): greyed while 3D cannot be shown (row_blocked) */
+    {G_3D, SK_STEREO, W_LIVE, "3D", OPT(o_on_off),
+     "The top screen in 3D; the 3D slider sets how deep it looks. Busy scenes may run slower. Shows when you resume."},
+    {G_3D, SK_STEREO_DEPTH, W_LIVE, "Depth", OPT(o_depth),
+     "How deep the picture looks with the 3D slider all the way up. Highest is strong. Shows when you resume."},
+    {G_3D, SK_STEREO_POP, W_LIVE, "Pop-out", OPT(o_pop),
+     "Things nearer than the screen come out of it, and the HUD and text float in front of the picture. Characters "
+     "can then seem to float over large floors. Off: nothing comes out of the screen, unless Screen is on Character. "
+     "Shows when you resume."},
+    {G_3D, SK_STEREO_LOOK, W_LIVE, "Screen", OPT(o_look),
+     "Where the screen sits in the picture's depth. By scene: chosen for each kind of scene. Fixed: always at one "
+     "distance. Character: at your character as it moves; near things then come out a little, even with Pop-out Off. "
+     "Shows when you resume."},
+#endif /* SA_3D */
     /* this page has 8 rows: under a help band of two lines they fit, under three the list scrolls (the band's
      * sizes below); the Pictures help is the longest, keep the others short */
     {G_HUD, SK_HUD, W_LIVE, "HUD", OPT(o_hud), "Where the HUD is drawn. Shows when you resume."},
@@ -583,6 +619,71 @@ static int can_on(int key) {
     return 1;
 }
 
+#ifdef SA_3D
+/* Why a row cannot be changed now (its value text, the row greyed), or NULL. The 3D rows: while 3D cannot be shown
+ * this session (pvr_c3d_stereo_state, decided at the start); Depth, Pop-out and Screen while 3D is Off. The rule: a row
+ * that has no effect in the present state is greyed, and its help line says why (blocked_help). Pop-out under Screen =
+ * Character is not greyed: that look uses its own pop-out in play (core/video/pvr_s3d_look.h e_pop) but this row's in
+ * cutscenes and menus, so the row says "not in play" (s3d_pop_note) instead. */
+/* 3D was stopped by the guard (a 3D picture never finished) or its file could not be written on the SD card: the 3D row
+ * says so and A (or Right) tries again */
+static int s3d_retryable(void) {
+    const int s = pvr_c3d_stereo_state();
+    return s == S3D_STOPPED || s == S3D_NOWRITE;
+}
+
+static const char *row_blocked(const SRow *r) {
+    if (r->key == SK_RECORD) return log_wanted() ? NULL : "needs the log";
+    /* this session runs 50 Hz (config/settings video=, read once at boot): main.c never arms the lag step */
+    if (r->key == SK_KEEP_SPEED) return g_cfg.video != 60 ? "needs 60 Hz" : NULL;
+    if (r->key != SK_STEREO && r->key != SK_STEREO_DEPTH && r->key != SK_STEREO_POP && r->key != SK_STEREO_LOOK)
+        return NULL;
+    switch (pvr_c3d_stereo_state()) {
+    case S3D_OK: break;
+    case S3D_STOPPED: return r->key == SK_STEREO ? NULL : "3D stopped"; /* the 3D row: "Stopped", A tries again */
+    case S3D_NOWRITE: return r->key == SK_STEREO ? NULL : "needs the SD card"; /* the 3D row: A tries again */
+    case S3D_NO_SCREEN: return "needs a 3D screen";
+    /* Supersampling On at this start: Off in the Settings already, it applies at the next start */
+    case S3D_SSAA: return ssaa_eff(settings_value(SK_SSAA)) ? "needs Supersampling off" : "from the next start";
+    default: return "not available";
+    }
+    return r->key != SK_STEREO && !settings_value(SK_STEREO) ? "needs 3D on" : NULL;
+}
+
+/* Pop-out while Screen is on Character: in play the look's own pop-out is used, this row only in cutscenes and menus */
+static int s3d_pop_note(const SRow *r) {
+    return r->key == SK_STEREO_POP && settings_value(SK_STEREO) && settings_value(SK_STEREO_LOOK) == PVR_S3D_LOOK_E;
+}
+
+/* The help of a greyed 3D row (row_blocked), or of Pop-out under Character (s3d_pop_note): the reason and what to do,
+ * instead of the row's own help. NULL otherwise. */
+static const char *blocked_help(const SRow *r) {
+    if (r->key != SK_STEREO && r->key != SK_STEREO_DEPTH && r->key != SK_STEREO_POP && r->key != SK_STEREO_LOOK)
+        return NULL;
+    switch (pvr_c3d_stereo_state()) {
+    case S3D_OK:
+        if (r->key != SK_STEREO && !settings_value(SK_STEREO))
+            return "3D is Off: turn it on in the row above to use this.";
+        if (s3d_pop_note(r))
+            return "Screen is on Character: in play it uses its own small pop-out, so this row only acts in cutscenes "
+                   "and menus. Choose By scene or Fixed to set it for play.";
+        return NULL;
+    case S3D_STOPPED:
+        return "3D was switched off because the game stopped the last time it showed 3D. Press A on the 3D row to try "
+               "3D again. If it stops again, leave it off and tell us about it.";
+    case S3D_NOWRITE:
+        return "3D is off: before its first 3D picture the game writes a small file to the SD card, and it could not. "
+               "Check that the card is in and not full or locked, then press A on the 3D row to try again.";
+    case S3D_NO_SCREEN: return "This console has no 3D screen: the top screen stays flat.";
+    case S3D_SSAA:
+        return ssaa_eff(settings_value(SK_SSAA))
+                   ? "3D needs Supersampling off: turn it off on the Picture page; 3D then works from the next start."
+                   : "Supersampling is off from the next start; 3D works from then on.";
+    default: return "3D could not be set up at this start: the top screen stays flat.";
+    }
+}
+
+#endif /* SA_3D */
 static int opt_index(const SRow *r, int v) {
     for (int i = 0; i < r->nopt; i++)
         if (r->opt[i].v == v) return i;
@@ -657,6 +758,14 @@ static void live_apply(int key, int v) {
     case SK_BOTTOM_FPS: bottom_c3d_set_fps(v); break;     /* sets g_cfg.bottom_fps and redraws the bottom screen */
     case SK_AUDIO_GAIN_DB: audio_set_gain_db(v); break;   /* one atomic store of the limiter's gain */
     case SK_BUTTONS: g_cfg.buttons = v; break;            /* map_buttons reads it every field */
+#ifdef SA_3D
+    /* the 3D rows: read on this thread at each post and present (pvr_c3d.c); a pair shown while paused goes 2D at once
+     * when 3D turns Off (the bottom screen's next redraw) */
+    case SK_STEREO: g_cfg.stereo = v; break;
+    case SK_STEREO_DEPTH: g_cfg.stereo_depth = v; break;
+    case SK_STEREO_POP: g_cfg.stereo_pop = v; break;
+    case SK_STEREO_LOOK: g_cfg.stereo_look = v; break; /* the next post clears the look's state (pvr_c3d.c s3d_post) */
+#endif /* SA_3D */
     case SK_KEEP_SPEED: g_cfg.keep_speed = v; break;      /* main.c gives it to the lag step's policy every field */
     case SK_SKIP_CUTSCENES: g_cfg.skip_cutscenes = v; break; /* main.c gives both to the scene skip every field */
     case SK_SKIP_MOVIES: g_cfg.skip_movies = v; break;
@@ -806,18 +915,35 @@ static void build_group(Item *it, int *n, int g) {
                 snprintf(x->value, sizeof x->value, "%s", log_wanted() ? "log.txt" : "none");
             continue;
         }
+#ifndef SA_3D
         int needs_log = r->key == SK_RECORD && !log_wanted();
         /* this session runs 50 Hz (config/settings video=, read once at boot): main.c never arms the lag step */
         int needs_60 = r->key == SK_KEEP_SPEED && g_cfg.video != 60;
         if (!(x = add(it, n, IT_SET, i, !needs_log && !needs_60, r->label))) return;
         if (needs_log || needs_60) {
             snprintf(x->value, sizeof x->value, "%s", needs_log ? "needs the log" : "needs 60 Hz");
+#else /* SA_3D */
+        const char *why = row_blocked(r);
+        if (!(x = add(it, n, IT_SET, i, !why, r->label))) return;
+        if (why) {
+            snprintf(x->value, sizeof x->value, "%s", why);
+            continue;
+        }
+        if (r->key == SK_STEREO && s3d_retryable()) { /* the guard stopped 3D, or its file: A tries again */
+            snprintf(x->value, sizeof x->value, "%s",
+                     pvr_c3d_stereo_state() == S3D_NOWRITE ? "Needs the SD card" : "Stopped");
+            x->vcol = C_WARN;
+            x->adj = ADJ_ON | ADJ_R;
+#endif /* SA_3D */
             continue;
         }
         int v = row_cur(r);
         row_word(r, v, x->value, sizeof x->value);
         if (row_changed(r)) x->vcol = C_ACCENT;
         if (row_tag(r, v)) snprintf(x->tag, sizeof x->tag, "%s next start", g_sym.mid);
+#ifdef SA_3D
+        if (s3d_pop_note(r)) snprintf(x->tag, sizeof x->tag, "%s not in play", g_sym.mid);
+#endif
         x->adj = ADJ_ON;
         if (row_next(r, -1, 0) != v) x->adj |= ADJ_L;
         if (row_next(r, 1, 0) != v) x->adj |= ADJ_R;
@@ -849,6 +975,13 @@ static void settings_help(const Item *x, char *s, size_t n, int all_cfg) {
     s[0] = 0;
     if (!x || x->id != IT_SET) return;
     const SRow *r = &k_rows[x->arg];
+#ifdef SA_3D
+    const char *why = blocked_help(r);
+    if (why) {
+        snprintf(s, n, "%s", why);
+        return;
+    }
+#endif /* SA_3D */
     const char *when = "";
     if (r->key == SK_BOTTOM_BG) /* Off always works at once; the menu picture is shown by the game's next menu */
         when = can_on(r->key) ? " Shows when you resume." : " Your own pictures: at the next start.";
@@ -872,6 +1005,14 @@ static const char k_q2[] = "Nothing else is logged or saved. A log only helps if
 static const char k_q3[] = "Your choice takes effect the next time you start the game. You can change it in Settings "
                            "(hold SELECT while playing).";
 static const char k_qfail[] = "Could not save the answer (SD card). You will be asked again.";
+#ifdef SA_3D
+/* The 3D notice (warpmenu_s3d_notice): the start after a 3D picture never finished (s3d_guard.h) */
+static const char k_s3d_title[] = "3D is switched off";
+static const char k_s3d1[] = "The last time the game showed a 3D picture, it stopped. 3D is off now so that this cannot "
+                             "happen again. Everything else is as before.";
+static const char k_s3d2[] = "To try 3D again: the Menu (hold SELECT), Settings, 3D.";
+static const char k_s3d3[] = "If it stops again, leave 3D off and tell us about it.";
+#endif /* SA_3D */
 #endif
 
 static int build_items(Item *it) {
@@ -971,6 +1112,9 @@ static int build_items(Item *it) {
         add(it, &n, IT_ANSWER, 0, 1, "No, thanks");
         add(it, &n, IT_ANSWER, 1, 1, "Yes, keep a session log");
         break;
+#ifdef SA_3D
+    case P_S3D_NOTICE: add(it, &n, IT_ANSWER, 0, 1, "OK"); break;
+#endif /* SA_3D */
 #endif
     }
     return n;
@@ -1238,6 +1382,10 @@ static void draw_page(const Item *it, int n) {
         text_wrap(14.0f, yb, SW - 28.0f, t, sc, C_DIM);
         draw_items(it, n, yb + hmax - 6.0f, LIST_Y1);
         if (p->kind == P_SETTINGS) draw_hints("Choose", "Back", NULL);
+#ifdef SA_3D
+        else if (n <= 0 || !it[first_enabled(it, n, 0, 1)].enabled)
+            draw_hints(NULL, "Back", NULL); /* only when every row of the page is greyed (the 3D page, 3D unshown) */
+#endif /* SA_3D */
         else {
             char adj[24];
             snprintf(adj, sizeof adj, "%s%s adjust", g_sym.lt, g_sym.rt);
@@ -1269,6 +1417,14 @@ static void draw_page(const Item *it, int n) {
         draw_items(it, n, LIST_Y1 - 2.0f * ROW_H, LIST_Y1);
         draw_hints(M.qfail ? "Go on" : "Choose", NULL, NULL);
         break;
+#ifdef SA_3D
+    case P_S3D_NOTICE:
+        draw_chrome(k_s3d_title, NULL, 0);
+        draw_paras(k_s3d1, k_s3d2, k_s3d3, 1);
+        draw_items(it, n, LIST_Y1 - ROW_H, LIST_Y1);
+        draw_hints("Go on", NULL, NULL);
+        break;
+#endif /* SA_3D */
 #endif
     }
     bottom_ui_end();
@@ -1403,6 +1559,12 @@ static int activate(const Item *x) {
         break;
     case IT_SET: { /* A: a list goes to its next value (round), a stepper one step up (it stops at its maximum) */
         const SRow *r = &k_rows[x->arg];
+#ifdef SA_3D
+        if (r->key == SK_STEREO && s3d_retryable()) { /* "Stopped" or "Needs the SD card": try 3D again */
+            pvr_c3d_stereo_retry();
+            break;
+        }
+#endif /* SA_3D */
         row_apply(r, row_next(r, 1, r->opt != NULL));
         break;
     }
@@ -1438,6 +1600,12 @@ static int menu_input(u32 down, u32 rep, u32 held) {
         const Item *x = &it[p->sel];
         if (p->kind == P_SET_GROUP && x->id == IT_SET && x->enabled && (rep & (KEY_DLEFT | KEY_DRIGHT))) {
             const SRow *r = &k_rows[x->arg];
+#ifdef SA_3D
+            if (r->key == SK_STEREO && s3d_retryable()) { /* "Stopped" or "Needs the SD card": Right tries again */
+                if (rep & KEY_DRIGHT) pvr_c3d_stereo_retry();
+                return -1;
+            }
+#endif /* SA_3D */
             row_apply(r, row_next(r, (rep & KEY_DLEFT) ? -1 : 1, 0));
             return -1;
         }
@@ -1736,6 +1904,59 @@ int warpmenu_question(u32 frame) {
     return -1;
 #endif
 }
+#ifdef SA_3D
+
+int warpmenu_s3d_notice(u32 frame) {
+#if SETTINGS_ON
+    static int shown_once; /* once a session */
+    if (shown_once || !g_ok || !bottom_ui_system_font() || !pvr_c3d_stereo_notice_due()) return -1;
+    shown_once = 1;
+    u32 ph = g_hw_phase;
+    memset(&M, 0, sizeof M);
+    M.frame = frame;
+    M.st[0].kind = P_S3D_NOTICE;
+    g_hw_menu = 1; /* the watchdog's menu rule, as in the paused menu */
+    g_hw_phase = PH_MENU;
+    hidSetRepeatParameters(18, 5);
+    bottom_ui_show(1);
+    hidScanInput(); /* the first scan sees every held key as newly pressed: swallowed */
+    int ret = WM_RESUME, shown = 0, armed = 0, waited = 0;
+    for (;;) {
+        g_hw_beat++;
+        u64 t_apt = svcGetSystemTick();
+        if (!aptMainLoop()) {
+            ret = WM_APT_EXIT;
+            break;
+        }
+        if (svcGetSystemTick() - t_apt > SYSCLOCK_ARM11 / 4) armed = shown = waited = 0; /* as warpmenu_question */
+        hidScanInput();
+        /* the question's rule: A counts once the page has been on screen Q_SHOWN_MIN vblanks and A was seen released;
+         * a key that never reads released ends the page after Q_GIVE_UP (the notice is then shown again next time) */
+        if (!armed) {
+            if (shown >= Q_SHOWN_MIN && !(hidKeysHeld() & Q_KEYS)) armed = 1;
+            else if (shown >= Q_SHOWN_MIN && ++waited >= Q_GIVE_UP) break;
+        } else if (hidKeysDown() & KEY_A) {
+            pvr_c3d_stereo_notice_seen(); /* the file's notice flag goes to 0: not shown again */
+            break;
+        }
+        Item it[MAX_ITEMS];
+        int n = build_items(it);
+        draw_page(it, n);
+        pvr_c3d_present(0);
+        gspWaitForVBlank();
+        if (shown < Q_SHOWN_MIN) shown++;
+    }
+    bottom_ui_show(0);
+    close_masks(); /* the A stays away from the game until released */
+    g_hw_menu = 0;
+    g_hw_phase = ph;
+    return ret;
+#else
+    (void)frame;
+    return -1;
+#endif
+}
+#endif /* SA_3D */
 
 /* The scene skip's hint (core/game/sceneskip.h): "START: skip" for 4 s from the moment a press would be taken (a new
  * scene or movie that can be skipped in this session), and for 3 s after any other button; never with the

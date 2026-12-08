@@ -35,6 +35,13 @@ int warpmenu_run(const WarpMenuCtx *ctx);
  * again at the next start. -1: not asked; else WM_RESUME, or WM_APT_EXIT when the app is closing (the caller then
  * takes its own exit path). Nothing in the hardware test or the benchmark builds. */
 int warpmenu_question(u32 frame);
+#ifdef SA_3D
+/* Stereo 3D's notice (the 3D build): "3D is switched off", once, at the start after a 3D picture never finished (the
+ * guard: pvr_c3d_stereo_notice_due). After warpmenu_question, before the first field; its own paused loop with the
+ * same key rules, one row (OK). -1: not shown; else WM_RESUME or WM_APT_EXIT. Nothing in the hardware test (its log
+ * says it: "s3d: ... guard"). */
+int warpmenu_s3d_notice(u32 frame);
+#endif /* SA_3D */
 /* After a close, for the game's input: every 3DS key held at the close stays
  * masked until it is released, the circle pad until it is back near the
  * centre. The masked values are what input: logs, so a replay sees exactly

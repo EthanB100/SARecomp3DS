@@ -9,11 +9,14 @@
 #        ./build.sh                              (the app: sarecomp3ds.3dsx, .elf and .smdh, objects in build/3ds-fast)
 #        ./build.sh --hwtest                     (the hardware test: sarecomp3ds-hwtest.3dsx, .elf and .smdh, objects in
 #                                                 build/3ds-fast-hwtest; docs/CONSOLE_TESTING.md)
+#        ./build.sh --3d [--hwtest]              (the 3D game: sarecomp3ds-3d.3dsx, objects in build/3ds-3d; with
+#                                                 --hwtest its hardware test, sarecomp3ds-3d-hwtest, build/3ds-3d-hwtest;
+#                                                 docs/design/stereo-3d.md)
 #        EXTRA_CFLAGS="-DSA_AUTOSTART -DPVR_NO_FOG" ./build.sh   (test switches)
 #        ./build.sh EXTRA_CFLAGS=-DSA_AUTOSTART  (the same as the environment form: recorded in build_id.h)
 #        ./build.sh --help                       (this text)
 # Both apps run the fast engine (-DSA_FAST_BUILD; docs/design/fast-apps.md); --hwtest adds -DSA_HWTEST. build.sh
-# sets those two itself: EXTRA_CFLAGS may not contain them. When source/recomp_fast/ (the fast set) exists it also
+# sets those two itself: EXTRA_CFLAGS may not contain them; --3d adds -DSA_3D (likewise not in EXTRA_CFLAGS). When source/recomp_fast/ (the fast set) exists it also
 # adds -DSA_FAST_UNTIMED and the set's -DSA_FAST_SLICES, -DSA_FAST_LINKS and -DSA_FAST_CLINKS; without it the apps
 # link the exact set source/recomp, or no generated code at all (interpreter only). SA_FAST_TABLES=exact keeps the
 # exact set, SA_NO_LINKS=1 leaves out the direct links, SA_FAST_NOSLICE=1 builds a set without slices (a test only).
@@ -41,12 +44,14 @@ DKP="${DEVKITPRO_WIN:-C:/devkitPro}"
 # Arguments: --hwtest anywhere; EXTRA_CFLAGS=... as a make argument goes into the variable (so
 # build_id.h and the flags stamp record it, as for the environment form); the rest goes to make, unchanged.
 HW=
+S3D=
 JOBS=
 n=$#
 for a in "$@"; do
     case "$a" in
         -h|--help) sed -n '2,/^HERE=/p' "$0" | sed '$d'; exit 0 ;;
         --hwtest) HW=1 ;;
+        --3d) S3D=1 ;;
         --fast|--fast-hwtest)
             echo "build.sh: $a is gone: ./build.sh builds the app, ./build.sh --hwtest the hardware test" >&2
             exit 1 ;;
@@ -63,8 +68,8 @@ case "$EXTRA_CFLAGS" in
         exit 1 ;;
 esac
 case "$EXTRA_CFLAGS" in
-    *SA_HWTEST*|*SA_FAST_BUILD*)
-        echo "build.sh: EXTRA_CFLAGS may not contain -DSA_HWTEST or -DSA_FAST_BUILD (build.sh sets them): ./build.sh builds the app, ./build.sh --hwtest the hardware test" >&2
+    *SA_HWTEST*|*SA_FAST_BUILD*|*SA_3D*)
+        echo "build.sh: EXTRA_CFLAGS may not contain -DSA_HWTEST, -DSA_FAST_BUILD or -DSA_3D (build.sh sets them): ./build.sh builds the app, ./build.sh --hwtest the hardware test, --3d the 3D builds" >&2
         exit 1 ;;
 esac
 # The fast set (F2, tools/regen_tables.sh --untimed) is linked when it exists; -DSA_FAST_UNTIMED is in
@@ -93,7 +98,8 @@ if [ -n "$FASTTAB" ] && [ "${SA_NO_LINKS:-}" != 1 ] && grep -q '^#define SH4GEN_
     if grep -q '^#define SH4GEN_CLINKS 1$' "$HERE/source/recomp_fast/recomp_table.c"; then FASTTAB="$FASTTAB -DSA_FAST_CLINKS"; fi
 fi
 # The switches in this order (keep it: the objects then compare equal to earlier builds): -DSA_FAST_BUILD, the set's,
-# -DSA_HWTEST, the caller's.
+# -DSA_HWTEST, -DSA_3D, the caller's.
+if [ -n "$S3D" ]; then EXTRA_CFLAGS="-DSA_3D${EXTRA_CFLAGS:+ $EXTRA_CFLAGS}"; fi
 if [ -n "$HW" ]; then EXTRA_CFLAGS="-DSA_HWTEST${EXTRA_CFLAGS:+ $EXTRA_CFLAGS}"; fi
 EXTRA_CFLAGS="-DSA_FAST_BUILD${FASTTAB}${EXTRA_CFLAGS:+ $EXTRA_CFLAGS}"
 
@@ -180,6 +186,7 @@ echo "build id: $BID"
 
 # The flags stamp of this app's build directory (the Makefile's choice of BUILD).
 if [ -n "$HW" ]; then BDIR=build/3ds-fast-hwtest; else BDIR=build/3ds-fast; fi
+if [ -n "$S3D" ]; then BDIR=build/3ds-3d${HW:+-hwtest}; fi
 stamp_flags() {
     B="$HERE/$BDIR"
     S="$B/cflags.txt"

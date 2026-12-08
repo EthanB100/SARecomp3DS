@@ -164,10 +164,48 @@ For unattended runs, on a console or in the Azahar drivers (`tools/azahar/`). Th
 | `draw_skip` | 0 | Test only, a measuring key. Leaves out part of the model drawing (`1` lighting, `2` strips, `3` both) to time it. The picture is wrong; use it only in a yardstick replay. See [CONSOLE_TESTING.md](CONSOLE_TESTING.md), "The measuring key draw_skip" |
 | `ndsp_core` | 0 | Test only. `2` or `3` moves libctru's sound thread off core 0, to measure what it costs |
 
+## 3D (the 3D game only)
+
+The 3D apps ("Sonic Adventure 3D" and its hardware test, [design/stereo-3d.md](design/stereo-3d.md)) read these
+keys; the normal apps don't know them. `stereo`, `stereo_depth`, `stereo_pop` and `stereo_look` are also Settings rows
+(below); the rest are test keys in `config.txt`, `test_config.txt` or a run file. A value out of range keeps the default.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `stereo` | 1 | `0`: the top screen is always flat |
+| `stereo_depth` | 2 | The shift at infinity with the slider all the way up: `1` to `4` = 3, 6, 9, 12 pixels |
+| `stereo_pop` | 0 | How far things may come out of the screen: `0` Off, `25` Low, `50` High (with `stereo_look=2`, play uses `stereo_e_pop` instead; cutscenes and menus still use this row) |
+| `stereo_look` | 1 | Where the screen sits in depth: `0` fixed (`stereo_zc`), `1` by the kind of scene, `2` at the character |
+| `stereo_force` | 0 | Test and hardware test only: this strength in pixels (0 to 12) whatever the slider says (on a console while the slider is above 0.1) |
+| `stereo_zc` | 50 | The screen's distance for `stereo_look=0`, and in scenes the other looks don't set (5 to 200) |
+| `stereo_k_<kind>` | see below | The screen's distance for `stereo_look=1` per kind of scene: `stage` 30, `field` 30, `boss` 20, `garden` 20, `subgame` 45, `sandhill` 30, `pause` 20, `results` 20, `menus` 40, `cutscene` and `other` 0 (= `stereo_zc`) |
+| `stereo_e_<name>` | see below | `stereo_look=2`: `frac` 70 (percent of the character's depth), `pop` 25, `min` 10, `max` 100, `ms` 500 (time constant), `slew` 140 (hundredths of a natural-log unit a second), `band` 30 (thousandths), `cut` 160 (percent, at least 100), `dtcap` 250 (ms), `cutmove` 40, `cutmovek` 60 (percent), `dmax` 100000. `frac`, `min`, `max`, `slew`, `dtcap` and `dmax` must be above 0, the others 0 or more |
+| `stereo_split` | 1 | `0` turns off the cut of world triangles at the pop-out limit (large floors then float in front of the character) |
+| `stereo_split_eps` | 12 | The error the cut leaves, in hundredths of a pixel per eye (0 to 800) |
+| `stereo_focus` | 0 | `1`: in cutscenes, results and menus the screen moves in to the nearest large thing |
+| `stereo_glow` | 1 | `1`: glows and the lens flare's rings at infinity; `2`: only the sun's own light at infinity, where it lies over the sky; `0`: all on the screen plane |
+| `stereo_cursor` | 1 | `0`: the Sky Chase cursor may jump to the screen plane when it rests |
+| `stereo_window` | 100 | With Pop-out on, or Screen at the character (`stereo_look=2`, whose own pop-out is `stereo_e_pop`), the frame in front: each eye loses 2 x pop-out pixels on its own side (percent of that; `0` off; negative swaps the sides, to check the direction) |
+| `stereo_edge` | 0 | Black bars of this many pixels on both sides of both eyes (0 to 16) |
+| `stereo_cullpad` | 1 | `0`: the draw order's off-screen cull of translucent triangles is not widened in 3D pictures |
+| `stereo_flat` | 100 | HUD and text at this percent of the front plane (only with Pop-out on, or Screen at the character) |
+| `stereo_list` | 1 | How the right eye's commands are made: `1` a copy of the left eye's, `0` its own loop, `2` its own loop compared with the copy (a check) |
+| `stereo_redraw` | 1 | `0`: a 3D picture taken back to 2D while nothing new is drawn keeps the left eye's picture |
+| `stereo_drill` | 0 | Hardware test only: acts out a freeze for the guard (below); 3D is off at the next start of either 3D app |
+| `stereo_retry` | 0 | Hardware test only: deletes the guard's file at the start |
+
+**The guard.** Before the first 3D picture of a build (and again when a key that changes the GPU's commands changes:
+`stereo_pop`, `stereo_flat`, `stereo_glow`, the bars and the frame in front, `stereo_list`, `stereo_look`,
+`stereo_split`) the 3D apps write `sdmc:/3ds/sarecomp/3d_check.txt` with `state=trying`, and `state=ok` after four 3D
+pictures finished. A start that finds `trying` (the console froze or lost power in between), or a 3D picture that stays
+on the GPU for 2 seconds, turns 3D off and says so: the play app shows a page once, and its Settings row 3D reads
+"Stopped"; A on it tries again. Both 3D apps share the file; the normal apps ignore it. Deleting it also tries again.
+
 ## The Menu's Settings
 
 In the app, hold SELECT or press ZL+ZR to open the Menu. It has two rows, Warp and Settings. Settings has five groups
-and a reset row. A value you changed this session shows in gold, and a row that applies at the next start says so.
+(six in the 3D game) and a reset row. A value you changed this session shows in gold, and a row that applies at the
+next start says so.
 
 | Group | Row | Key | Applies |
 |---|---|---|---|
@@ -175,6 +213,10 @@ and a reset row. A value you changed this session shows in gold, and a row that 
 | | Supersampling | `ssaa` | next start |
 | | Smooth text | `text_filter` | at once |
 | | Distant textures | `mips` | next start |
+| 3D (3D game only) | 3D | `stereo` | at once |
+| | Depth | `stereo_depth` | at once |
+| | Pop-out | `stereo_pop` | at once |
+| | Screen: By scene, Fixed, Character | `stereo_look` (1, 0, 2) | at once |
 | HUD and bottom screen | HUD | `hud` | at once |
 | | Boss gauge | `hud_gauge` | when the Menu closes |
 | | Pictures | `bottom_bg` | at once; your own pictures may need a restart |
@@ -197,8 +239,8 @@ Up and Down pick a row, A or Left and Right change it, B goes back. The last row
 defaults" without a `config.txt`), puts every row except the Session log back.
 
 The choices are saved to `settings.txt` when you leave Settings, if anything changed. The file holds only these 22 keys
-(the 20 rows plus `record` and `audio_clock`), in the same words `config.txt` uses, and wins over `config.txt` for
-them. It must end with a `# end` line; a file without it is not used, and the app keeps it as `settings.old` when it
+(the 20 rows plus `record` and `audio_clock`; the 3D app adds its four 3D rows, 26 in all), in the same words
+`config.txt` uses, and wins over `config.txt` for them. The normal app drops the 3D app's four keys at its next save. It must end with a `# end` line; a file without it is not used, and the app keeps it as `settings.old` when it
 next saves. To start over, use the reset row or delete `settings.txt`.
 
 ### Log and record

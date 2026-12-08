@@ -253,7 +253,9 @@ times makes make link stale objects (duplicate `B_` symbols).
 
 ## What `build.sh` does
 
-- It builds the app, or the hardware test with `--hwtest`, and sets their defines itself. Test switches go in
+- It builds the app, or the hardware test with `--hwtest`, and sets their defines itself. `--3d` builds the 3D
+  game instead (`sarecomp3ds-3d`, objects in `build/3ds-3d`), `--3d --hwtest` its hardware test
+  ([design/stereo-3d.md](design/stereo-3d.md)); the normal apps are built without any 3D code. Test switches go in
   `EXTRA_CFLAGS` (for example `EXTRA_CFLAGS=-DSA_AUTOSTART ./build.sh` for the Azahar benchmark build). Plain `make`
   stops: the defines come from `build.sh`.
 - It keeps each build folder's flags (`build/3ds-fast/cflags.txt`) and deletes only the objects a flag change reaches.
@@ -267,7 +269,9 @@ enforce this; a console does.
 
 ## CIAs
 
-`build_cia.sh` runs `ciainfo.py` and `ciacheck.py` on every CIA and keeps the ELF as `build/elf/<build id>.elf` for
+`build_cia.sh` packages the app, `--hwtest` the hardware test, `--3d` the 3D game (`dist/sarecomp3ds-3d.cia`, with
+the app's banner and icon from `assets/`; `assets/icon-3d.png`, when present, is its own icon) and `--3d --hwtest`
+the 3D hardware test. It runs `ciainfo.py` and `ciacheck.py` on every CIA and keeps the ELF as `build/elf/<build id>.elf` for
 crash reports. It refuses a build with test switches unless you pass `--test-build`. **CIAs are never compressed**
 (`EnableCompress: false` in `cia/sarecomp3ds.rsf`): compressed code past 16 MiB overflows the format's length field
 and the console runs garbage. Azahar runs only the `.3dsx`, so a CIA that works there proves nothing about the CIA.

@@ -23,12 +23,12 @@ bannertool source/3ds/data.h, used under the MIT License:
     DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-usage: python -I mkbanner.py out.bnr [image.rgba | --text "LINE1|LINE2|LINE3"] [--theme play|hwtest] [--sound FILE.wav]
+usage: python -I mkbanner.py out.bnr [image.rgba | --text "LINE1|LINE2|LINE3"] [--theme play|hwtest|stereo] [--sound FILE.wav]
        python -I mkbanner.py out.bnr --image FILE [--sound FILE.wav] [--plate X0,X1,Y0,Y1]
        image.rgba = raw 256x128 RGBA8888 (131072 bytes). Without an image a simple banner is drawn:
-       a gradient (crimson "play", the app's and the default, or purple "hwtest", the hardware test's, so the
-       HOME Menu tells the two apps apart; tools/packaging/build_cia.sh picks it) with up to three lines of text
-       (A-Z, 0-9, '-', '.', space).
+       a gradient (crimson "play", the app's and the default, purple "hwtest", the hardware test's, or teal
+       "stereo", the two 3D apps', so the HOME Menu tells the apps apart; tools/packaging/build_cia.sh picks it)
+       with up to three lines of text (A-Z, 0-9, '-', '.', space).
        --image FILE = a PNG or JPEG of any size (needs Pillow: tools/requirements.txt). It is fitted inside
        256x128 keeping its shape and centred (a 2:1 picture fills the banner, a square one is 128 pixels high);
        the rest is see-through. The texture has 16 levels per channel, so the colours are dithered. Not with
@@ -152,6 +152,7 @@ FONT = {
 THEMES = {
     "play": lambda t: (int(0xC0 - 0x40 * t), int(0x20 - 0x10 * t), int(0x28 - 0x10 * t)),       # crimson
     "hwtest": lambda t: (int(0x70 - 0x28 * t), int(0x20 - 0x08 * t), int(0xB0 - 0x40 * t)),     # purple
+    "stereo": lambda t: (int(0x10 - 0x08 * t), int(0x80 - 0x38 * t), int(0x88 - 0x30 * t)),     # teal
 }
 
 

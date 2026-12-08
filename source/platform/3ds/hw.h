@@ -21,6 +21,9 @@
 #include "core/types.h"
 #include "core/hw/dc_hw.h" /* EW_* (g_emu_where) */
 #include "core/sh4.h"   /* g_cpu, where.h (the hardware-test profiling marker) */
+#ifdef SA_3D
+#include "core/video/pvr_s3d_look.h" /* PvrS3dLookCfg (the 3D build's looks, HwConfig.stereo_lk) */
+#endif /* SA_3D */
 
 /* The one folder of both apps (the game files, config.txt, the memory card, settings.txt, the logs, the test
  * files): APP_DIR for raw FS calls, DATA_DIR for stdio. */
@@ -70,10 +73,16 @@
 #else
 #define SA_FLAVOUR_BASE "play-fast"
 #endif
-#if defined(SA_AUTOSTART) || defined(SA_STATELOG)
-#define SA_FLAVOUR SA_FLAVOUR_BASE "-bench"
+/* The 3D builds (./build.sh --3d, -DSA_3D) end the name in "-3d": play-fast-3d, hwtest-fast-bench-3d. */
+#ifdef SA_3D
+#define SA_FLAVOUR_3D "-3d"
 #else
-#define SA_FLAVOUR SA_FLAVOUR_BASE
+#define SA_FLAVOUR_3D
+#endif
+#if defined(SA_AUTOSTART) || defined(SA_STATELOG)
+#define SA_FLAVOUR SA_FLAVOUR_BASE "-bench" SA_FLAVOUR_3D
+#else
+#define SA_FLAVOUR SA_FLAVOUR_BASE SA_FLAVOUR_3D
 #endif
 /* The test builds always log and record (config log and record, below, are ignored there): the hardware test,
  * which a tester installs to make exactly these files, and the benchmark builds (-DSA_AUTOSTART, -DSA_STATELOG),
@@ -84,7 +93,11 @@
 #define LOG_ALWAYS 0
 #endif
 /* The boot screen's first line (main.c). */
+#ifdef SA_3D
+#define SA_FLAVOUR_TITLE (HWTEST ? "Sonic Adventure 3DS in 3D (HARDWARE TEST)" : "Sonic Adventure 3D")
+#else
 #define SA_FLAVOUR_TITLE (HWTEST ? "Sonic Adventure 3DS (HARDWARE TEST)" : "Sonic Adventure")
+#endif
 
 /* ---- configuration (sdmc:/3ds/sarecomp/config.txt, all keys optional; the hardware test reads test_config.txt
  * instead when that file exists: hwsys.c hw_config_path) ---- */
@@ -289,6 +302,57 @@ typedef struct HwConfig {
                               replay always uses the emulated clock */
     int fast_audio_hold_ms; /* audio_hold_ms=: real clock: the sound holds (fades out) after the game has not gone on
                               for this long (a disc load); 0 (default): 250 */
+#ifdef SA_3D
+    /* Stereo 3D (the top screen's depth with the 3D slider; pvr_c3d.c, core/video/pvr_s3d.h). stereo, stereo_depth
+     * and stereo_pop are also settings.txt's keys (the Settings group "3D"); the others are test keys (cfg_key): */
+    int stereo;          /* 1 (default): the slider gives depth; 0: the top screen is always 2D */
+    int stereo_depth;    /* 1..4: the shift at infinity with the slider all the way up, 3, 6 (default 2), 9, 12 px */
+    int stereo_pop;      /* 0 (default), 25 or 50 (Off, Low, High): the pop-out clamp P in percent of the shift at
+                            infinity (P * S is held to 6 px); at 0 nothing comes out of the screen and the HUD and text
+                            sit at screen depth */
+    int stereo_force;    /* test key, 0..12 (default 0): this strength in px whatever stereo, stereo_depth and (in an
+                            emulator) the slider say; on a console only while the slider reads above 0.1. The hardware
+                            test and the benchmark build only: the play app refuses it */
+    int stereo_edge;     /* test key, 0..16 px (default 0): the scissor of both eyes that much narrower on each side in
+                            pair frames */
+    int stereo_zc;       /* test key, 5..200 (default 50): the view distance (1/w's units) at screen depth, outside the
+                            game's menus (there 40) */
+    int stereo_flat;     /* test key, 0..100 (default 100): near flat layers (HUD, subtitles) at this percent of the
+                            front plane (0: at screen depth) */
+    int stereo_glow;     /* test key, 0, 1 (default) or 2: 1 additive near layers (the sun's glow, the lens flare's
+                            rings, light glare) at infinity instead of screen depth; 2 only the sun's own light at
+                            infinity, in the levels where it lies over the sky (core/video/pvr_s3d.h
+                            PVR_S3D_SUN_LEVELS), the rest on the glass; 0 all of them on the glass */
+    int stereo_list;     /* test key, 0..2 (default 1): how the right eye's batch words are made. 1 a copy of the left
+                            eye's; 0 the right eye's own loop over the batches, everything else as 1 (the 3D program
+                            switch, the eye uniform, the right eye's class vectors: NOT the first version's path; that
+                            own build is the fallback for comparing a hang); 2 the own loop, compared word for word
+                            with the left eye's (the s3d: cmp line; a check, not for play) */
+    int stereo_redraw;   /* test key, 0 or 1 (default): a pair taken back to 2D while nothing new is rendered (the
+                            slider pulled down, or 3D turned off, with the Menu open) is shown again with one eye: the
+                            render held for the game's flip, or else the pair's frame drawn again; 0 shows the left
+                            eye's picture, a few pixels aside */
+    int stereo_drill;    /* test key, 0 (default) or 1, the hardware test only: the guard's "trying" is written before
+                            the first 3D picture and left on the card, as a freeze would leave it; no 3D this run, the
+                            next start comes up with 3D stopped */
+    int stereo_retry;    /* test key, 0 (default) or 1, the hardware test only (the play app refuses it): the guard's
+                            file is deleted at the start (a measuring run is
+                            never blocked by an old drill) */
+    /* docs/design/stereo-3d.md: where the glass sits, the cut at the pop-out limit, the edges */
+    int stereo_look;     /* 0 the glass fixed (stereo_zc), 1 (default) fixed per kind of scene, 2 following the
+                            character (core/video/pvr_s3d_look.h: A, K, E); also settings.txt's (the 3D row "Screen") */
+    int stereo_split;    /* test key, 0 or 1 (default): world triangles cut at the pop-out limit (pvr_s3d_cut.h) */
+    int stereo_split_eps; /* test key, 0..800 (default 12): the error the cut leaves, in hundredths of a px per eye at
+                            the Depth step's full strength (0: every crossing edge is cut) */
+    int stereo_focus;    /* test key, 0 (default) or 1: the cutscene focus (pvr_s3d_focus.h) */
+    int stereo_cursor;   /* test key, 0 or 1 (default): the Sky Chase cursor always at its own depth; 0 the basic rule */
+    int stereo_window;   /* test key, -100..100 (default 100): the frame in front while Pop-out is on, in percent of
+                            2 P' S; 0 off; negative: the eyes' sides swapped (only to check the direction) */
+    int stereo_cullpad;  /* test key, 0 or 1 (default): in a frame drawn as a pair the draw order's off-screen cull of
+                            translucent triangles is widened by the largest shift (core/video/ta_cull.h) */
+    PvrS3dLookCfg stereo_lk; /* the looks' table values: the test keys stereo_k_<kind> and stereo_e_<name>
+                            (pvr_s3d_look_key); look, zc and pop are set from stereo_look, stereo_zc, stereo_pop */
+#endif /* SA_3D */
 #if HWTEST
     int ndsp_core;         /* ndsp_core= (a test key, the hardware test only; docs/CONFIG.md "Test keys"): the core
                               libctru's sound (ndsp) thread is made on: 0 (default) libctru's own choice, the
@@ -405,6 +469,11 @@ void hw_watchdog_stop(void);
 
 /* ---- system information, probes, performance counters (hwsys.c) ---- */
 extern int g_is_new3ds, g_is_emu, g_is_luma;
+#ifdef SA_3D
+/* CFGU_GetSystemModel, read by hw_sys_detect (0xFF: the read failed; 3 Old 2DS, 5 New 2DS XL: no 3D screen) */
+extern u8 g_sys_model;
+extern Result g_sys_model_rc;
+#endif /* SA_3D */
 void hw_sys_detect(void);
 void hw_sys_header(void);
 void hw_probes_cpu(void);    /* before dc_boot (uses an 8 MB temporary malloc) */
@@ -475,8 +544,44 @@ typedef struct C3dStats {
     u32 lat_sum, lat_n;       /* fields from a render's STARTRENDER to its present (0: the end of its own field) */
     u32 vert_kb, vert_kb_max, vert_leaks; /* GPU path: linear memory of the TA vertex arrays (in use + pooled + deferred) */
     float cmdbuf_max, draw_ms_max, draw_ms_sum;
+#ifdef SA_3D
+    /* stereo 3D, since the last reset: GPU samples of pair frames (both eyes; taken by the next top present or by a
+     * bottom-only redraw, so a sample may fall in the second after its pair's), their GPU time, and the strength of
+     * the last pair (px per eye at infinity) */
+    u32 s3d_presents;
+    float s3d_ms_sum, s3d_ms_max, s3d_px;
+    /* stereo 3D: pairs drawn, the emulation thread's time in each eye's block (target, scissor, preamble and
+     * batch words; the right eye's words a copy of the left's with stereo_list 1), in microseconds summed */
+    u32 s3d_pairs;
+    float s3d_us_left, s3d_us_right;
+#endif /* SA_3D */
 } C3dStats;
 void pvr_c3d_stats(C3dStats *s, int reset);
+#ifdef SA_3D
+/* Stereo 3D (pvr_c3d.c): whether this session can show it, decided once at init (the Settings rows say why not). */
+enum { S3D_OK, S3D_NO_SCREEN, S3D_SSAA, S3D_NO_TARGET,
+       S3D_STOPPED,  /* the guard (s3d_guard.h): a 3D picture never finished at this start or an earlier one */
+       S3D_NOWRITE   /* the guard's file could not be written: 3D off for this session */ };
+int pvr_c3d_stereo_state(void);
+/* The top screen back to 2D before the console takes it (console_restore) and at exit: the LCD mode, the pair flag
+ * and the right-eye shot. */
+void pvr_c3d_stereo_off(void);
+/* The guard (s3d_guard.h; its file is read in pvr_c3d_init): whether the player is to be told that 3D was switched
+ * off (the notice page), that they were told, their "try 3D again" (Settings), and HOME, sleep or the exit (a
+ * "trying" on the card is taken back, or made "ok"). */
+int pvr_c3d_stereo_notice_due(void);
+void pvr_c3d_stereo_notice_seen(void);
+void pvr_c3d_stereo_retry(void);
+void pvr_c3d_stereo_withdraw(void);
+/* The run's "s3d: end" line (main.c, before "end:"). */
+void pvr_c3d_stereo_end_line(void);
+/* Stereo 3D: the app's Menu closed (the look that follows the character cuts at the next post), and the s3d2:
+ * line of the second (the look, the cut's counts, the job's time for them; nothing while 3D is not stepped). */
+void pvr_c3d_s3d_menu_closed(void);
+void pvr_c3d_s3d_line(unsigned long fr, double t);
+/* A right-eye shot of the last shot's frame (a pair frame), as pvr_c3d_take_shot; 0: none (a one-eye frame). */
+int pvr_c3d_take_shot_right(const u8 **bmp, u32 *size);
+#endif /* SA_3D */
 int pvr_c3d_last_fb_path(void);
 /* Screenshot of the top screen: the framebuffer shown after the last present
  * is captured (as a 320x240 BMP) right after the next C3D_FrameBegin, when

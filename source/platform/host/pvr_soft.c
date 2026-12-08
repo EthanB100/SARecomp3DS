@@ -10,6 +10,8 @@
  * ta.c's per-triangle order; SA_PVR_PIXSORT=1 sorts them per pixel instead,
  * as the PVR does (a reference picture, see frags_resolve). */
 #include "core/video/ta.h"
+#include "core/video/pvr_s3d.h"
+#include "core/video/pvr_s3d_cut.h"
 #include "core/hw/mem.h"
 #include "host_env.h"
 
@@ -23,6 +25,10 @@
 static u32 g_col[MAX_W * MAX_H];
 static f32 g_depth[MAX_W * MAX_H];
 static int g_w, g_h;
+/* Stereo research (stereo_soft.c, SA_S3D_*): when set, every colour write also stores 1 + the polygon index of the
+ * triangle that made it (the per-pixel translucent sort excepted). NULL (default): nothing is stored. */
+u32 *g_pvr_soft_owner;
+static u32 g_owner_val;
 /* 640x480 picture that replaces the background plane of 640x480 renders
  * while set (hud_split.c: the 3DS bottom screen's picture and progress bar
  * under the HUD); NULL = the frame's own background. */
@@ -327,6 +333,7 @@ static void draw_tri(const PvrFrame *f, const PvrPoly *pp, const PvrVert *v, int
                 c = blend(tsp, c, g_col[idx]);
             }
             g_col[idx] = c;
+            if (g_pvr_soft_owner) g_pvr_soft_owner[idx] = g_owner_val;
             if (zwrite) g_depth[idx] = z;
         }
     }
@@ -456,6 +463,7 @@ void pvr_soft_render(const PvrFrame *f) {
             g_col[y * g_w + x] = ul ? ul[y * 640 + x] | 0xFF000000u : f->has_bg ? bg_color(f, x + 0.5f, y + 0.5f) : 0xFF000000u;
             g_depth[y * g_w + x] = bgd;
         }
+    if (g_pvr_soft_owner) memset(g_pvr_soft_owner, 0, (size_t)g_w * g_h * 4);
 
     if (getenv("SA_PVR_PICK")) pick_print(f, getenv("SA_PVR_PICK"));
     /* SA_PVR_SKIP_TSP=hex (debugging): leave out the polygons with this TSP word */
@@ -467,6 +475,7 @@ void pvr_soft_render(const PvrFrame *f) {
         u32 t = f->order[i];
         if (skip_tsp && f->polys[f->tri_poly[t]].tsp == skip_tsp) continue;
         g_frag_seq = t;
+        g_owner_val = f->tri_poly[t] + 1;
         draw_tri(f, &f->polys[f->tri_poly[t]], &f->verts[t * 3], 0, 0, g_w, g_h);
     }
     if (g_pixsort_frame) frags_resolve();
@@ -524,6 +533,113 @@ void pvr_soft_print_fog(const PvrFrame *f) {
            PVR_REG(f, 0x005F80B0u), PVR_REG(f, 0x005F80B4u), PVR_REG(f, 0x005F80BCu), PVR_REG(f, 0x005F80C0u));
     for (int i = 0; i < 128; i++) printf("%04X%c", PVR_REG(f, 0x005F8200u + i * 4) & 0xFFFF, (i % 16) == 15 ? '\n' : ' ');
 }
+
+/* ---- stereo pictures (stereo_soft.c, SA_S3D_*; research and the 3D build's reference, never called otherwise) ----
+ *
+ * pvr_soft_draw_eye draws the frame of the last pvr_soft_render again into the accumulation buffer, every vertex
+ * moved horizontally by what the 3DS vertex shader adds for its polygon's class (core/video/pvr_s3d.h): the class
+ * cls[poly] (polygons at or past ncls: WORLD) picks the eye's vector vec[class], the shift is pvr_s3d_eval(vec, z)
+ * in ndc, -200 * px_scale frame pixels per unit (px_scale = the frame's width / the picture's width on the 400-pixel
+ * screen: 1.6 stretched). If vz > 0, WORLD vertices with z >= vz do not move (the per-vertex test of the research).
+ * The background plane is not moved. VRAM is not touched; pvr_soft_save / pvr_soft_restore keep the normal picture
+ * and its depth around it. */
+void pvr_soft_draw_eye_cut(const PvrFrame *f, const f32 (*vec)[4], const u8 *cls, u32 ncls, f32 px_scale, f32 vz,
+                           const PvrS3dCutParams *cp, PvrS3dCut *ctx);
+void pvr_soft_draw_eye(const PvrFrame *f, const f32 (*vec)[4], const u8 *cls, u32 ncls, f32 px_scale, f32 vz) {
+    pvr_soft_draw_eye_cut(f, vec, cls, ncls, px_scale, vz, NULL, NULL);
+}
+
+/* The same with the cut at the pop-out limit (core/video/pvr_s3d_cut.h): when cp is not NULL and on, every
+ * WORLD triangle the cutter selects is drawn as its pieces, in its own place in the draw order (the host draws
+ * opaque pieces in place too: the 3DS may put them after their batch, which differs only where two triangles of
+ * one batch tie in depth), each piece's vertices moved like any vertex. ctx: the cutter's buffers (the caller's);
+ * pvr_s3d_cut_begin, the counting pass and pvr_s3d_cut_plan_end run here, so its counts after the call are this
+ * eye's (both eyes cut alike). With cp NULL
+ * the picture is the basic one, bit for bit. */
+void pvr_soft_draw_eye_cut(const PvrFrame *f, const f32 (*vec)[4], const u8 *cls, u32 ncls, f32 px_scale, f32 vz,
+                           const PvrS3dCutParams *cp, PvrS3dCut *ctx) {
+    f32 bgd = u2f(PVR_REG(f, 0x005F8088u));
+    const u32 *ul = g_w == 640 && g_h == 480 ? g_pvr_soft_underlay : NULL;
+    for (int y = 0; y < g_h; y++)
+        for (int x = 0; x < g_w; x++) {
+            g_col[y * g_w + x] = ul ? ul[y * 640 + x] | 0xFF000000u : f->has_bg ? bg_color(f, x + 0.5f, y + 0.5f) : 0xFF000000u;
+            g_depth[y * g_w + x] = bgd;
+        }
+    u32 skip_tsp = getenv("SA_PVR_SKIP_TSP") ? (u32)strtoul(getenv("SA_PVR_SKIP_TSP"), NULL, 16) : 0;
+    u32 n = f->n_opaque + f->n_punch + f->n_trans;
+    u32 *owner = g_pvr_soft_owner;
+    g_pvr_soft_owner = NULL;
+    int cutting = cp && ctx && cp->on;
+    u32 batch = 0, lw[4] = {0, 0, 0, 0};
+    int lc = -1;
+    if (cutting) { /* the counting pass: the same triangles, batches and places as the drawing loop below */
+        pvr_s3d_cut_begin(ctx, cp);
+        for (u32 i = 0; i < n && !(vz > 0.0f); i++) {
+            u32 t = f->order[i], pi = f->tri_poly[t];
+            if (skip_tsp && f->polys[pi].tsp == skip_tsp) continue;
+            int c = pi < ncls ? cls[pi] : PVR_S3D_WORLD;
+            if (c >= PVR_S3D_NCLASS) c = PVR_S3D_WORLD;
+            const PvrPoly *pp = &f->polys[pi];
+            if (pp->isp != lw[0] || pp->tsp != lw[1] || pp->tcw != lw[2] || pp->list != lw[3] || c != lc)
+                batch++, lw[0] = pp->isp, lw[1] = pp->tsp, lw[2] = pp->tcw, lw[3] = pp->list, lc = c;
+            if (c != PVR_S3D_WORLD) continue;
+            PvrS3dCutWhere wh = {batch, i, pvr_s3d_cut_inplace(pp->list, pp->isp, 0)};
+            pvr_s3d_cut_plan(ctx, &f->verts[t * 3], &wh);
+        }
+        pvr_s3d_cut_plan_end(ctx);
+        batch = 0, lw[0] = lw[1] = lw[2] = lw[3] = 0, lc = -1;
+    }
+    for (u32 i = 0; i < n; i++) {
+        u32 t = f->order[i], pi = f->tri_poly[t];
+        if (skip_tsp && f->polys[pi].tsp == skip_tsp) continue;
+        PvrVert v[3];
+        int c = pi < ncls ? cls[pi] : PVR_S3D_WORLD;
+        if (c >= PVR_S3D_NCLASS) c = PVR_S3D_WORLD;
+        g_frag_seq = t;
+        if (cutting) {
+            const PvrPoly *pp = &f->polys[pi];
+            if (pp->isp != lw[0] || pp->tsp != lw[1] || pp->tcw != lw[2] || pp->list != lw[3] || c != lc)
+                batch++, lw[0] = pp->isp, lw[1] = pp->tsp, lw[2] = pp->tcw, lw[3] = pp->list, lc = c;
+            int m = c == PVR_S3D_WORLD && !(vz > 0.0f) ? pvr_s3d_cut_mask(&ctx->p, &f->verts[t * 3]) : 0;
+            PvrS3dCutOut co;
+            PvrS3dCutWhere wh = {batch, i, pvr_s3d_cut_inplace(pp->list, pp->isp, 0)};
+            int np = m ? pvr_s3d_cut_tri(ctx, &f->verts[t * 3], m, &wh, &co) : 0;
+            for (int k = 0; k < np; k++) {
+                for (int j = 0; j < 3; j++) {
+                    v[j] = ctx->v[co.vfirst + ctx->idx[co.ifirst + k * 3 + j]];
+                    v[j].x += -200.0f * px_scale * pvr_s3d_eval(vec[c], v[j].z);
+                }
+                draw_tri(f, pp, v, 0, 0, g_w, g_h);
+            }
+            if (np) continue;
+        }
+        for (int k = 0; k < 3; k++) {
+            v[k] = f->verts[t * 3 + k];
+            if (c == PVR_S3D_WORLD && vz > 0.0f && v[k].z >= vz) continue;
+            v[k].x += -200.0f * px_scale * pvr_s3d_eval(vec[c], v[k].z);
+        }
+        draw_tri(f, &f->polys[pi], v, 0, 0, g_w, g_h);
+    }
+    if (g_pixsort_frame) frags_resolve();
+    g_pvr_soft_owner = owner;
+}
+
+static u32 *g_save_col;
+static f32 *g_save_depth;
+void pvr_soft_save(void) {
+    size_t n = (size_t)g_w * g_h;
+    if (!g_save_col) { g_save_col = (u32 *)malloc(sizeof g_col); g_save_depth = (f32 *)malloc(sizeof g_depth); }
+    if (!g_save_col || !g_save_depth) return;
+    memcpy(g_save_col, g_col, n * 4);
+    memcpy(g_save_depth, g_depth, n * 4);
+}
+void pvr_soft_restore(void) {
+    size_t n = (size_t)g_w * g_h;
+    if (!g_save_col || !g_save_depth) return;
+    memcpy(g_col, g_save_col, n * 4);
+    memcpy(g_depth, g_save_depth, n * 4);
+}
+const f32 *pvr_soft_depth(void) { return g_depth; }
 
 /* The last render's accumulation buffer (ARGB, g_w x g_h), for host-side composites (hud_split.c). */
 const u32 *pvr_soft_pixels(int *w, int *h) {

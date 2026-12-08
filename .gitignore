@@ -60,7 +60,7 @@ __pycache__/
 *.dci
 *.nvmem
 vmu_*.bin
-# pictures and other media (the bottom-screen pictures and screenshots may be copyrighted); the two committed
+# pictures and other media (the bottom-screen pictures and screenshots may be copyrighted); the four committed
 # CIA icons are the only exceptions
 *.png
 *.jpg
@@ -76,7 +76,10 @@ vmu_*.bin
 *.[aA][dD][xX]
 !cia/icon.png
 !cia/icon-hwtest.png
+!cia/icon-3d.png
+!cia/icon-3d-hwtest.png
 !docs/install-qr.png
+!docs/install-qr-3d.png
 # run logs, replay logs and local session folders outside build/ (a log is a recording of someone's play)
 *.log
 log.txt

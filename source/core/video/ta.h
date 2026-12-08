@@ -206,6 +206,14 @@ extern int g_ta_tsort;
  * (Sonic's iris and pupil over the white of the eye). 0 (default) off, 1 on, 2 on while a story event (a cutscene) plays
  * and off in the levels. 3DS config tlocal, host SA_TLOCAL; read at every STARTRENDER. Renderer input only. */
 extern int g_ta_tlocal;
+#ifdef SA_3D
+/* Stereo 3D (the 3D builds only; NULL everywhere else): asked at every STARTRENDER on the emulation thread, with the
+ * render area's width in pixels, for the extra margin in frame pixels by which the off-screen cull of translucent
+ * triangles (ta.c "The cull", ta_cull.h) is widened on the left and right; 0 for a frame that is not drawn as a pair.
+ * In a pair an eye shifts a vertex sideways by up to that much, so a triangle just beyond a side edge comes into
+ * view. With NULL or 0 the order is the one without it, bit for bit. Renderer input only. */
+extern f32 (*g_ta_cull_xpad)(f32 w);
+#endif /* SA_3D */
 #ifndef __3DS__
 /* Host tools (tools/research/tsort_acc.c): the draw order of a captured frame again
  * with the current g_ta_tsort into out (room for f->ntris); counts =

@@ -2,7 +2,10 @@
 # Game data is never listed here. Add a line only for a file you wrote or a licensed third-party file.
 bin    cia/icon.png                 # drawn by tools/packaging/mkicon.py (the words SA 3DS on a gradient), no game art
 bin    cia/icon-hwtest.png          # drawn by tools/packaging/mkicon.py (the words SA TEST on a gradient), no game art
+bin    cia/icon-3d.png              # drawn by tools/packaging/mkicon.py (the words SA 3D on a gradient), no game art
+bin    cia/icon-3d-hwtest.png       # drawn by tools/packaging/mkicon.py (the words 3D TEST on a gradient), no game art
 bin    docs/install-qr.png          # a QR code of the release CIA's download address on GitHub, for FBI's "Scan QR Code"; any QR tool makes it, no game art
+bin    docs/install-qr-3d.png       # a QR code of the 3D release CIA's download address on GitHub, for FBI's "Scan QR Code"; any QR tool makes it, no game art
 hex    source/core/natives/pl_mpeg_sa.h     # pl_mpeg's MPEG-1 code tables (MIT), generated from third_party/pl_mpeg by tools/packaging/pl_mpeg_sa_gen.py
 numrun source/core/natives/pl_mpeg_sa.h     # the same tables
 hex    third_party/pl_mpeg/pl_mpeg.h  # pl_mpeg's MPEG-1 code tables (MIT, third party)

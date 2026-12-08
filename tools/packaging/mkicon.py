@@ -3,11 +3,15 @@
 at a glance.
 
 usage: python -I tools/packaging/mkicon.py [outdir]      (default: cia/, next to cia/sarecomp3ds.rsf)
-  icon.png         "SA" over "3DS"   on a crimson gradient (the app, "Sonic Adventure")
-  icon-hwtest.png  "SA" over "TEST"  on a purple gradient (the hardware test, "SA 3DS hardware test")
+  icon.png            "SA" over "3DS"   on a crimson gradient (the app, "Sonic Adventure")
+  icon-hwtest.png     "SA" over "TEST"  on a purple gradient (the hardware test, "SA 3DS hardware test")
+  icon-3d.png         "SA" over "3D"    on a teal gradient (the 3D app, "Sonic Adventure 3D")
+  icon-3d-hwtest.png  "3D" over "TEST"  on a teal gradient (the 3D hardware test, "SA 3DS hardware test (3D)")
 
-The Makefile's ICON picks them (assets/icon.png, your own picture, replaces the app's). No dependencies: the glyphs and gradients are those of tools/packaging/mkbanner.py (the
-same crimson and purple as the CIA banners), the PNG is written with zlib. The icons are committed (a few
+The Makefile's ICON picks them. The app takes assets/icon.png when present, else icon.png; the 3D app takes
+assets/icon-3d.png, else assets/icon.png, else icon-3d.png; the two hardware tests always take their own. No
+dependencies: the glyphs and gradients are those of tools/packaging/mkbanner.py (the
+same crimson, purple and teal as the CIA banners), the PNG is written with zlib. The icons are committed (a few
 hundred bytes each): a clean checkout builds without running this.
 """
 import importlib.util, os, struct, sys, zlib
@@ -20,7 +24,8 @@ spec.loader.exec_module(mb)
 N = 48
 
 
-def make(theme, word):
+def make(theme, word, top="SA"):
+    """The icon: the word top (large, yellow) over word (white) on the theme's gradient."""
     px = [[(0, 0, 0, 0)] * N for _ in range(N)]
     grad = mb.THEMES[theme]
     # rounded square with a light frame and the theme's gradient inside
@@ -58,8 +63,8 @@ def make(theme, word):
                                     else:
                                         put(X, Y, (0xFF, 0xE0, 0x30, 0xFF) if scale > 2 else (0xFF, 0xFF, 0xFF, 0xFF))
 
-    text("SA", 3, 6)           # "SA" on top (33 px wide, 21 px tall)
-    text(word, 2, 31)          # 3DS / TEST below (34 / 46 px wide, 14 px tall)
+    text(top, 3, 6)            # SA / 3D on top (33 px wide, 21 px tall)
+    text(word, 2, 31)          # 3DS / TEST / 3D below (34 / 46 / 22 px wide, 14 px tall)
     return px
 
 
@@ -82,6 +87,8 @@ def main():
     os.makedirs(out, exist_ok=True)
     write_png(os.path.join(out, "icon.png"), make("play", "3DS"))
     write_png(os.path.join(out, "icon-hwtest.png"), make("hwtest", "TEST"))
+    write_png(os.path.join(out, "icon-3d.png"), make("stereo", "3D"))
+    write_png(os.path.join(out, "icon-3d-hwtest.png"), make("stereo", "TEST", top="3D"))
 
 
 if __name__ == "__main__":

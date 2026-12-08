@@ -3,7 +3,8 @@
  *
  * Between the two inclusions the names of what only the emulation thread may touch are macros that expand to an
  * undeclared identifier, so using one is a compile error that names it: the texture cache and its lookups, the
- * renderer's E-owned state (the pending frame, the use counters, the HUD mode and the bottom renderer's state),
+ * renderer's E-owned state (the pending frame, the use counters, the HUD mode and the bottom renderer's state, the
+ * stereo state: the strength, the eye, the right target, the LCD mode),
  * citro3d and the GPU, the log, the statistics, and the buffers the job writes through RjTarget / RjResult only
  * (not by their globals). core/video/job_part.h's list (the guest's memory, the registers, the settings E snapshots)
  * is switched on and off with it.
@@ -87,6 +88,50 @@
 #pragma push_macro("g_cfg")
 #pragma push_macro("g_hud_under_nb")
 #pragma push_macro("bottom_c3d_game_bg")
+#ifdef SA_3D
+#pragma push_macro("g_target_r")
+#pragma push_macro("g_s3d_state")
+#pragma push_macro("g_s3d_cls")
+#pragma push_macro("g_unif_stereo")
+#pragma push_macro("g_s3d_filter")
+#pragma push_macro("g_s3d_slider")
+#pragma push_macro("g_s3d_job")
+#pragma push_macro("g_s3d_menus_job")
+#pragma push_macro("g_s3d_moved")
+#pragma push_macro("g_s3d_eye")
+#pragma push_macro("g_s3d_vec")
+#pragma push_macro("g_s3d_left_lim")
+#pragma push_macro("g_s3d_stop")
+#pragma push_macro("g_s3d_pair_shown")
+#pragma push_macro("g_s3d_lcd")
+#pragma push_macro("g_s3d_lines")
+#pragma push_macro("g_s3d_prev_pair")
+#pragma push_macro("g_s3d_prev_px")
+#pragma push_macro("g_s3e")
+#pragma push_macro("g_prog3d")
+#pragma push_macro("g_dvlb3d")
+#pragma push_macro("g_unif_eye")
+#pragma push_macro("g_s3d_shown_verts")
+#pragma push_macro("g_s3d_touched")
+#pragma push_macro("g_s3d_split_ok")
+#pragma push_macro("g_s3d_work")
+#pragma push_macro("g_s3d_nsplit")
+#pragma push_macro("g_s3d_zc_job")
+#pragma push_macro("g_s3d_pop_job")
+#pragma push_macro("g_s3d_post_px")
+#pragma push_macro("g_s3d_post_have")
+#pragma push_macro("g_s3d_cull_last")
+#pragma push_macro("g_s3d_resumed")
+#pragma push_macro("g_s3p")
+#pragma push_macro("g_s3s")
+#pragma push_macro("s3d_post")
+#pragma push_macro("s3d_full_px")
+#pragma push_macro("s3d_cull_xpad")
+#pragma push_macro("s3d_lcd_set")
+#pragma push_macro("s3d_sample")
+#pragma push_macro("gfxSet3D")
+#pragma push_macro("osGet3DSliderState")
+#endif /* SA_3D */
 #undef get_tex
 #define get_tex C3D_JOB_PART_MUST_NOT_USE_get_tex
 #undef get_tex_whole
@@ -231,6 +276,92 @@
 #define g_hud_under_nb C3D_JOB_PART_MUST_NOT_USE_g_hud_under_nb
 #undef bottom_c3d_game_bg
 #define bottom_c3d_game_bg C3D_JOB_PART_MUST_NOT_USE_bottom_c3d_game_bg
+#ifdef SA_3D
+#undef g_target_r
+#define g_target_r C3D_JOB_PART_MUST_NOT_USE_g_target_r
+#undef g_s3d_state
+#define g_s3d_state C3D_JOB_PART_MUST_NOT_USE_g_s3d_state
+#undef g_s3d_cls
+#define g_s3d_cls C3D_JOB_PART_MUST_NOT_USE_g_s3d_cls
+#undef g_unif_stereo
+#define g_unif_stereo C3D_JOB_PART_MUST_NOT_USE_g_unif_stereo
+#undef g_s3d_filter
+#define g_s3d_filter C3D_JOB_PART_MUST_NOT_USE_g_s3d_filter
+#undef g_s3d_slider
+#define g_s3d_slider C3D_JOB_PART_MUST_NOT_USE_g_s3d_slider
+#undef g_s3d_job
+#define g_s3d_job C3D_JOB_PART_MUST_NOT_USE_g_s3d_job
+#undef g_s3d_menus_job
+#define g_s3d_menus_job C3D_JOB_PART_MUST_NOT_USE_g_s3d_menus_job
+#undef g_s3d_moved
+#define g_s3d_moved C3D_JOB_PART_MUST_NOT_USE_g_s3d_moved
+#undef g_s3d_eye
+#define g_s3d_eye C3D_JOB_PART_MUST_NOT_USE_g_s3d_eye
+#undef g_s3d_vec
+#define g_s3d_vec C3D_JOB_PART_MUST_NOT_USE_g_s3d_vec
+#undef g_s3d_left_lim
+#define g_s3d_left_lim C3D_JOB_PART_MUST_NOT_USE_g_s3d_left_lim
+#undef g_s3d_stop
+#define g_s3d_stop C3D_JOB_PART_MUST_NOT_USE_g_s3d_stop
+#undef g_s3d_pair_shown
+#define g_s3d_pair_shown C3D_JOB_PART_MUST_NOT_USE_g_s3d_pair_shown
+#undef g_s3d_lcd
+#define g_s3d_lcd C3D_JOB_PART_MUST_NOT_USE_g_s3d_lcd
+#undef g_s3d_lines
+#define g_s3d_lines C3D_JOB_PART_MUST_NOT_USE_g_s3d_lines
+#undef g_s3d_prev_pair
+#define g_s3d_prev_pair C3D_JOB_PART_MUST_NOT_USE_g_s3d_prev_pair
+#undef g_s3d_prev_px
+#define g_s3d_prev_px C3D_JOB_PART_MUST_NOT_USE_g_s3d_prev_px
+#undef g_s3e
+#define g_s3e C3D_JOB_PART_MUST_NOT_USE_g_s3e
+#undef g_prog3d
+#define g_prog3d C3D_JOB_PART_MUST_NOT_USE_g_prog3d
+#undef g_dvlb3d
+#define g_dvlb3d C3D_JOB_PART_MUST_NOT_USE_g_dvlb3d
+#undef g_unif_eye
+#define g_unif_eye C3D_JOB_PART_MUST_NOT_USE_g_unif_eye
+#undef g_s3d_shown_verts
+#define g_s3d_shown_verts C3D_JOB_PART_MUST_NOT_USE_g_s3d_shown_verts
+#undef g_s3d_touched
+#define g_s3d_touched C3D_JOB_PART_MUST_NOT_USE_g_s3d_touched
+#undef g_s3d_split_ok
+#define g_s3d_split_ok C3D_JOB_PART_MUST_NOT_USE_g_s3d_split_ok
+#undef g_s3d_work
+#define g_s3d_work C3D_JOB_PART_MUST_NOT_USE_g_s3d_work
+#undef g_s3d_nsplit
+#define g_s3d_nsplit C3D_JOB_PART_MUST_NOT_USE_g_s3d_nsplit
+#undef g_s3d_zc_job
+#define g_s3d_zc_job C3D_JOB_PART_MUST_NOT_USE_g_s3d_zc_job
+#undef g_s3d_pop_job
+#define g_s3d_pop_job C3D_JOB_PART_MUST_NOT_USE_g_s3d_pop_job
+#undef g_s3d_post_px
+#define g_s3d_post_px C3D_JOB_PART_MUST_NOT_USE_g_s3d_post_px
+#undef g_s3d_post_have
+#define g_s3d_post_have C3D_JOB_PART_MUST_NOT_USE_g_s3d_post_have
+#undef g_s3d_cull_last
+#define g_s3d_cull_last C3D_JOB_PART_MUST_NOT_USE_g_s3d_cull_last
+#undef g_s3d_resumed
+#define g_s3d_resumed C3D_JOB_PART_MUST_NOT_USE_g_s3d_resumed
+#undef g_s3p
+#define g_s3p C3D_JOB_PART_MUST_NOT_USE_g_s3p
+#undef g_s3s
+#define g_s3s C3D_JOB_PART_MUST_NOT_USE_g_s3s
+#undef s3d_post
+#define s3d_post C3D_JOB_PART_MUST_NOT_USE_s3d_post
+#undef s3d_full_px
+#define s3d_full_px C3D_JOB_PART_MUST_NOT_USE_s3d_full_px
+#undef s3d_cull_xpad
+#define s3d_cull_xpad C3D_JOB_PART_MUST_NOT_USE_s3d_cull_xpad
+#undef s3d_lcd_set
+#define s3d_lcd_set C3D_JOB_PART_MUST_NOT_USE_s3d_lcd_set
+#undef s3d_sample
+#define s3d_sample C3D_JOB_PART_MUST_NOT_USE_s3d_sample
+#undef gfxSet3D
+#define gfxSet3D C3D_JOB_PART_MUST_NOT_USE_gfxSet3D
+#undef osGet3DSliderState
+#define osGet3DSliderState C3D_JOB_PART_MUST_NOT_USE_osGet3DSliderState
+#endif /* SA_3D */
 #else
 #undef C3D_JOB_PART_OPEN
 #pragma pop_macro("get_tex")
@@ -305,5 +436,49 @@
 #pragma pop_macro("g_cfg")
 #pragma pop_macro("g_hud_under_nb")
 #pragma pop_macro("bottom_c3d_game_bg")
+#ifdef SA_3D
+#pragma pop_macro("g_target_r")
+#pragma pop_macro("g_s3d_state")
+#pragma pop_macro("g_s3d_cls")
+#pragma pop_macro("g_unif_stereo")
+#pragma pop_macro("g_s3d_filter")
+#pragma pop_macro("g_s3d_slider")
+#pragma pop_macro("g_s3d_job")
+#pragma pop_macro("g_s3d_menus_job")
+#pragma pop_macro("g_s3d_moved")
+#pragma pop_macro("g_s3d_eye")
+#pragma pop_macro("g_s3d_vec")
+#pragma pop_macro("g_s3d_left_lim")
+#pragma pop_macro("g_s3d_stop")
+#pragma pop_macro("g_s3d_pair_shown")
+#pragma pop_macro("g_s3d_lcd")
+#pragma pop_macro("g_s3d_lines")
+#pragma pop_macro("g_s3d_prev_pair")
+#pragma pop_macro("g_s3d_prev_px")
+#pragma pop_macro("g_s3e")
+#pragma pop_macro("g_prog3d")
+#pragma pop_macro("g_dvlb3d")
+#pragma pop_macro("g_unif_eye")
+#pragma pop_macro("g_s3d_shown_verts")
+#pragma pop_macro("g_s3d_touched")
+#pragma pop_macro("g_s3d_split_ok")
+#pragma pop_macro("g_s3d_work")
+#pragma pop_macro("g_s3d_nsplit")
+#pragma pop_macro("g_s3d_zc_job")
+#pragma pop_macro("g_s3d_pop_job")
+#pragma pop_macro("g_s3d_post_px")
+#pragma pop_macro("g_s3d_post_have")
+#pragma pop_macro("g_s3d_cull_last")
+#pragma pop_macro("g_s3d_resumed")
+#pragma pop_macro("g_s3p")
+#pragma pop_macro("g_s3s")
+#pragma pop_macro("s3d_post")
+#pragma pop_macro("s3d_full_px")
+#pragma pop_macro("s3d_cull_xpad")
+#pragma pop_macro("s3d_lcd_set")
+#pragma pop_macro("s3d_sample")
+#pragma pop_macro("gfxSet3D")
+#pragma pop_macro("osGet3DSliderState")
+#endif /* SA_3D */
 #include "core/video/job_part.h"
 #endif

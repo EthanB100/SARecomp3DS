@@ -158,6 +158,11 @@ failed.
 | `arm7_decode` | the sound CPU's 24-bit address decode |
 | `vmu_copy` | the card file's copy before the first skip on the player's own save: once a session, the file as last seen or written, two generations (not turned over when the copy already holds the file), a failed copy refuses the skip, a power cut after every file operation |
 | `vmu_close` | the save file's close at the first warp: a save under way is written only if it ends with its FAT block, one already ended gets one attempt; never a mixture, nothing after; a sweep against the old freeze |
+| `settings3d` | the same with the 3D game's table (`-DSA_3D`: four keys more) |
+| `s3d`, `s3d_look` | the 3D flat-layer rule and shifts; the class changes, the looks and the cutscene focus |
+| `s3d_cut`, `s3d_cutloop` | the cut at the pop-out limit against an independent check, and in the render job's batch build |
+| `s3d_gpu` | the 3D apps' GPU words, the copied right eye and the guard file |
+| `ta_cull` | the draw order's cull: margin 0 is the cull of the normal apps, bit for bit |
 | `proven_wait` | the fast runtime's proof of a wait on small loops: waits proven, other loops refused by reason (a counter, a running timer, a device store, a store into code), every probe rolled back to the byte |
 
 ## Other checks
@@ -182,6 +187,7 @@ failed.
 | A new generated set | the default gates, the rounding check, the 3DS link |
 | The fast runtime, the fast set, links, the render job, the draw glue | the default gates (exact mode must not move), `g5600-fast`, `fast-replay`, `fast-probe`, `lag-replay`, `sound-driver`, `proven-waits`, the yardstick; the 50 Hz gates for the runtime, natives or video timing; both 3DS apps build |
 | Display only: bottom screen, HUD, renderer output, audio output | `g5600`, a 3DS build and a screenshot. A draw-order change also runs `ta_sort_check` and `tsort_acc` |
+| The 3D game (`SA_3D` code, `pvr_s3d*.h`, the 3D tests) | `tests/run.sh`; `g5600` and `g5600-fast` unchanged; the normal app built and its program compared with the one before the change (they must be equal but for the build label: `arm-none-eabi-objcopy -O binary`); both 3D apps build; a look at both eyes in Azahar or on a console |
 | Comments only | equal preprocessed source before and after |
 
 Skip a gate only when the change can't reach what it tests, and say so.

@@ -1,0 +1,248 @@
+#pragma once
+/* Stereo 3D: the flat-layer rule and the shift of each vertex per eye (the 3D build's top screen).
+ *
+ * Used by the 3DS renderer (source/platform/3ds/pvr_c3d.c: the classes in the render build, the shader's vectors
+ * in the present) and by the host's reference (source/platform/host/pvr_soft.c and stereo_soft.c, SA_S3D_FLAT=3ds;
+ * tests/s3d_check.c), so the two cannot differ. Pure functions of their arguments, no state, no game memory. Nothing
+ * that the gates hash includes this file.
+ *
+ * The shift: a vertex with z = 1/w (1/(view distance); the near plane is 1.0) moves
+ * horizontally by e * S * t screen pixels, e = -1 left eye, +1 right eye, S = the shift of a point at infinity (the
+ * strength, 0..12 px of the 400-pixel top screen), and t a factor per class of the vertex's polygon:
+ *   PVR_S3D_SCREEN  t = 0                   screen depth (menu pictures, movies, full-width bands, the lens flare)
+ *   PVR_S3D_WORLD   t = max(1 - Zc z', -P') the 3D world: 1 at infinity, 0 at distance Zc, -P' at the pop-out clamp
+ *   PVR_S3D_FRONT   t = -F P'               the front plane of the clamped world (HUD, subtitles, names)
+ *   PVR_S3D_FAR     t = 1                   at infinity: additive near layers (the sun's glow and flare, light
+ *                                           glare) with the key stereo_glow 1 (the default) or 2, else SCREEN
+ * z' = z clamped as the vertex shader does it (1e-6..1e6, NaN -> 1e-6). P' = min(P, 6 / S): P * S never exceeds
+ * 6 px. Zc is 40 in the game's menus (the title's backdrop mesh sits near screen depth). F = stereo_flat / 100.
+ *
+ * In the shader (pvr_gpu.v.pica) the shift is one uniform vector per run of batches, (x, y, z, 0): t = max(1 + y z',
+ * z), ndc_y += x t (ndc_y is the screen's horizontal and decreases to the right; one screen pixel is 1/200 of it, so
+ * WORLD's x is a = -e S / 200). The classes' vectors are pvr_s3d_vectors(); pvr_s3d_eval() computes what the shader
+ * adds, for the host.
+ *
+ * Class 0 is SCREEN, so a zeroed class byte (a batch made by memset, a mono frame) means "no shift". */
+#include "core/types.h"
+#include "core/video/ta.h"
+
+enum { PVR_S3D_SCREEN = 0, PVR_S3D_WORLD = 1, PVR_S3D_FRONT = 2, PVR_S3D_FAR = 3, PVR_S3D_NCLASS = 4 };
+
+#define PVR_S3D_ZC_MENUS 40.0f    /* Zc while the frame was posted in the game's menus (game mode 0xA / 0xB) */
+#define PVR_S3D_POP_PX_MAX 6.0f   /* the pop-out P * S is held to this many pixels (P') */
+#define PVR_S3D_S_MAX 12.0f       /* the strength's upper bound, px per eye at infinity */
+#define PVR_S3D_Z_FAR 1e-4f       /* a constant 1/w at or below: the menu picture, its text, the movie quad */
+#define PVR_S3D_Z_NEAR 0.3f       /* a constant 1/w at or above: the HUD, subtitles, names, fades, the lens flare */
+
+/* z as the vertex shader clamps it: max(z, 1e-6) with NaN -> 1e-6, then min(z', 1e6). */
+static inline f32 pvr_s3d_zclamp(f32 z) {
+    if (!(z >= 1e-6f)) return 1e-6f; /* NaN lands here (the shader's max takes its second operand) */
+    return z < 1e6f ? z : 1e6f;
+}
+
+/* P' = min(P, 6 / S): the pop-out never exceeds 6 px, whatever the keys say. */
+static inline f32 pvr_s3d_pprime(f32 pop, f32 s) {
+    if (!(pop >= 0.0f)) pop = 0.0f;
+    if (s > 0.0f && pop * s > PVR_S3D_POP_PX_MAX) return PVR_S3D_POP_PX_MAX / s;
+    return pop;
+}
+
+/* The pop-out the cut and the shader must share. The cut's knee (pvr_s3d_cut.h) uses P' = pvr_s3d_pprime(P, S) at
+ * the Depth step's FULL strength, the shader's at the slider's strength; the two agree only while P * S_full <=
+ * PVR_S3D_POP_PX_MAX, which holds for every S when P <= PVR_S3D_POP_PX_MAX / PVR_S3D_S_MAX (0.5, the highest Pop-out
+ * step). pvr_s3d_cut_setup holds P to it, the looks (pvr_s3d_look.h) give no more, and the configured keys are held
+ * to it (pvr_s3d_look_key); pass the same value to pvr_s3d_vectors. */
+#define PVR_S3D_POP_MAX (PVR_S3D_POP_PX_MAX / PVR_S3D_S_MAX)
+static inline f32 pvr_s3d_pop_max(f32 pop) {
+    if (!(pop >= 0.0f)) return 0.0f;
+    return pop > PVR_S3D_POP_MAX ? PVR_S3D_POP_MAX : pop;
+}
+
+/* zn = (1 + P) / Zc: from this constant 1/w on, WORLD's clamp is the front plane (configured P, not P'). */
+static inline f32 pvr_s3d_zn(f32 pop, f32 zc) { return (1.0f + pop) / zc; }
+
+/* Zc of WORLD polygons: the configured one, 40 in the menus. */
+static inline f32 pvr_s3d_zc_at(f32 zc, int menus) { return menus ? PVR_S3D_ZC_MENUS : zc; }
+
+/* A whole pixel coordinate (x == floor(x)): NaN is not, an infinity and |v| >= 2^23 are. */
+static inline int pvr_s3d_whole(f32 v) {
+    if (v > -8388608.0f && v < 8388608.0f) return (f32)(s32)v == v;
+    return v == v;
+}
+
+/* ---- the class changes (docs/design/stereo-3d.md), through pvr_s3d_class_ex ----
+ *
+ * The Sky Chase lock-on cursor is drawn at one invented depth, 1/w = 1/150 (these exact float bits; no other
+ * polygon outside the menus has them in the census). The whole-pixel test put one of its two squares on the glass
+ * for single pictures when it rested; it now always takes PVR_S3D_CURSOR_CLASS: WORLD (its own depth, 4 px behind
+ * the glass at S 6) by default, PVR_S3D_SCREEN to put it on the glass instead (the one-line choice). */
+#define PVR_S3D_CURSOR_ZBITS 0x3BDA740Du
+#define PVR_S3D_CURSOR_CLASS PVR_S3D_WORLD
+/* The lens flare's light (stereo_glow=2): three of the flare's elements mark the light itself, by their exact 1/w
+ * and words: 1/1.9 (bits 0x3F06BCA1, additive), 1/1.0 (0x3F800000, additive, textured, a 64x64 texture) and the
+ * sun's disc at 1/3 (0x3EAAAAAA, the same). They go to infinity in the levels of PVR_S3D_SUN_LEVELS, where the
+ * light is the sun over the sky; the rings stay on the glass. Elsewhere the flare's light is a lamp or a
+ * searchlight on geometry (Chaos 0, 2, 4): those levels are left out. */
+#define PVR_S3D_SUN_Z1 0x3F06BCA1u
+#define PVR_S3D_SUN_Z2 0x3F800000u
+#define PVR_S3D_SUN_DISC 0x3EAAAAAAu
+#define PVR_S3D_TSP_SIZE_64 0x1Bu /* the TSP's texture size bits (5-0) of a 64x64 texture */
+/* Levels (SADX ids, bit n = level n) where the census saw the sun's disc in the frame and mostly over the sky (the
+ * depth under it below 1/w 0.002), as far as the census has seen: Emerald Coast (1: 43 of 47 kept frames), Windy
+ * Valley (2: 33 of 40; it was seen only at its level start, the 7 others there too, over geometry) and Sky Chase
+ * act 1 (36: 24 of 24). Left out: Red Mountain (5: 19 of 29), Ice Cap (8: 2 of 16) and the lamps of Chaos 0, 2 and
+ * 4 (docs/design/stereo-3d.md). The rule acts only outside events (pvr_s3d_sun_at): in level 1's cutscene
+ * EV0031 the low sun lies over land. */
+#define PVR_S3D_SUN_LEVELS ((1ull << 1) | (1ull << 2) | (1ull << 36))
+
+/* The float's bits. */
+static inline u32 pvr_s3d_fbits(f32 f) {
+    union { f32 f; u32 u; } b;
+    b.f = f;
+    return b.u;
+}
+
+/* The "menus" of the class rule: the game's menus (pvr_hud_menus(), game modes 0xA and 0xB) and also the Game
+ * Instruction pages (game modes 0x12 and 0x13). A flag of the 3D rule's own: pvr_hud_menus() is not changed, as the
+ * HUD classifier uses it. */
+static inline int pvr_s3d_menus(int hud_menus, u32 game_mode) {
+    return hud_menus || game_mode == 0x12u || game_mode == 0x13u;
+}
+
+/* 1 when the level's flare light is the sun (PVR_S3D_SUN_LEVELS). */
+static inline int pvr_s3d_sun_level(u32 level) { return level < 64 && ((PVR_S3D_SUN_LEVELS >> level) & 1); }
+/* PvrS3dClassIn.sun at the post: a sun level and no event running (event -1). */
+static inline int pvr_s3d_sun_at(u32 level, s32 event) { return event == -1 && pvr_s3d_sun_level(level); }
+
+/* One of the light's own elements: additive (SRC_ALPHA, ONE) and one of the three exact patterns. */
+static inline int pvr_s3d_sun_light(f32 z, u32 isp, u32 tsp) {
+    if (!((tsp >> 29) == 4 && ((tsp >> 26) & 7) == 1)) return 0;
+    u32 b = pvr_s3d_fbits(z);
+    if (b == PVR_S3D_SUN_Z1) return 1;
+    return (b == PVR_S3D_SUN_Z2 || b == PVR_S3D_SUN_DISC) && ((isp >> 25) & 1) && (tsp & 0x3Fu) == PVR_S3D_TSP_SIZE_64;
+}
+
+/* What the class rule needs besides the triangle. */
+typedef struct PvrS3dClassIn {
+    int menus;    /* pvr_s3d_menus() at the post (the basic rule: pvr_hud_menus()) */
+    f32 zn;       /* pvr_s3d_zn(P, Zc) of the CONFIGURED P and Zc (a look that moves the glass does not move it) */
+    f32 frame_w;  /* the frame's width in Dreamcast pixels, at most 640 */
+    int glow;     /* stereo_glow: 0 additive near layers on the glass, 1 at infinity, 2 the sun's light at infinity
+                   * (only when sun is set), the rest on the glass */
+    int sun;      /* pvr_s3d_sun_at() of the level and event at the post */
+    int cursor;   /* 1: the Sky Chase cursor takes PVR_S3D_CURSOR_CLASS; 0: the basic rule */
+} PvrS3dClassIn;
+
+/* The flat-layer rule for one polygon, from its first triangle v[0..2] (the 3DS class pass takes the first
+ * triangle of each run of tri_poly), its ISP and TSP words and in. */
+static inline int pvr_s3d_class_ex(const PvrVert *v, u32 isp, u32 tsp, const PvrS3dClassIn *in) {
+    if (!(v[0].z == v[1].z && v[1].z == v[2].z)) return PVR_S3D_WORLD; /* varying 1/w; NaN lands here */
+    f32 z = v[0].z;
+    f32 x0 = v[0].x, x1 = v[0].x;
+    for (int k = 1; k < 3; k++) {
+        if (v[k].x < x0) x0 = v[k].x;
+        if (v[k].x > x1) x1 = v[k].x;
+    }
+    int wide = x0 <= 1.0f && x1 >= in->frame_w - 1.0f;
+    if (z <= PVR_S3D_Z_FAR) return PVR_S3D_SCREEN;
+    if (z >= PVR_S3D_Z_NEAR) {
+        int additive = (tsp >> 29) == 4 && ((tsp >> 26) & 7) == 1; /* SRC_ALPHA, ONE: the lens flare, glows */
+        if (in->glow == 2 && in->sun && pvr_s3d_sun_light(z, isp, tsp)) return PVR_S3D_FAR; /* before the wide test */
+        if (wide) return PVR_S3D_SCREEN; /* a frame-wide flash or fade stays at screen depth */
+        if (additive) return in->glow == 1 ? PVR_S3D_FAR : PVR_S3D_SCREEN;
+        return PVR_S3D_FRONT;
+    }
+    if (in->menus) return PVR_S3D_SCREEN;
+    if (z >= in->zn) return wide ? PVR_S3D_SCREEN : PVR_S3D_WORLD;
+    if (in->cursor && pvr_s3d_fbits(z) == PVR_S3D_CURSOR_ZBITS) return PVR_S3D_CURSOR_CLASS;
+    for (int k = 0; k < 3; k++)
+        if (!pvr_s3d_whole(v[k].x) || !pvr_s3d_whole(v[k].y)) return PVR_S3D_WORLD;
+    return PVR_S3D_SCREEN; /* title cards, tints, loading black */
+}
+
+/* The basic rule: pvr_s3d_class_ex without the class changes. Its TSP word,
+ * menus = pvr_hud_menus() when the frame was posted, zn = pvr_s3d_zn(P, Zc), the frame's width in Dreamcast pixels
+ * (the tile area's, at most 640: both callers cap it) and glow = the test key stereo_glow (non-zero: additive near
+ * layers at infinity instead of screen depth). */
+static inline int pvr_s3d_class(const PvrVert *v, u32 tsp, int menus, f32 zn, f32 frame_w, int glow) {
+    PvrS3dClassIn in;
+    in.menus = menus;
+    in.zn = zn;
+    in.frame_w = frame_w;
+    in.glow = glow ? 1 : 0;
+    in.sun = 0;
+    in.cursor = 0;
+    return pvr_s3d_class_ex(v, 0, tsp, &in);
+}
+
+/* The shader's vector per class for one eye (eye -1 left, +1 right), as (x, y, z, w) = vec[c][0..3]: s = the
+ * strength in px (0..12), zc and pop = Zc and P as configured, flat = F (0..1), menus as at the post. */
+static inline void pvr_s3d_vectors(f32 s, int eye, f32 zc, f32 pop, f32 flat, int menus, f32 vec[PVR_S3D_NCLASS][4]) {
+    f32 a = (f32)(-eye) * s / 200.0f;
+    f32 pp = pvr_s3d_pprime(pop, s);
+    for (int c = 0; c < PVR_S3D_NCLASS; c++) vec[c][0] = vec[c][1] = vec[c][2] = vec[c][3] = 0.0f;
+    vec[PVR_S3D_WORLD][0] = a;
+    vec[PVR_S3D_WORLD][1] = -pvr_s3d_zc_at(zc, menus);
+    vec[PVR_S3D_WORLD][2] = -pp;
+    vec[PVR_S3D_FRONT][0] = -flat * pp * a;
+    vec[PVR_S3D_FAR][0] = a; /* t = max(1 + 0 z', 0) = 1 */
+}
+
+/* What the shader adds to ndc_y for a vertex at 1/w z under the vector vec: x * max(1 + y z', z). In screen
+ * pixels to the right that is -200 times it (the host's eye pictures: times the frame's width / the picture's). */
+static inline f32 pvr_s3d_eval(const f32 vec[4], f32 z) {
+    f32 t = 1.0f + vec[1] * pvr_s3d_zclamp(z);
+    if (!(t >= vec[2])) t = vec[2];
+    return vec[0] * t;
+}
+
+/* ---- the left and right edges (docs/design/stereo-3d.md "Edges") ----
+ *
+ * With Pop-out Off nothing is in front of the screen and the full picture is shown. With Pop-out on, near things cut
+ * by a side edge would stand in front of the frame that cuts them: the frame in front puts the frame on the front
+ * plane. The left eye loses n screen pixels at its left edge, the right eye n at its right edge, n = 2 P' S rounded
+ * up (a frame never behind the front plane), times pct / 100 (the test key stereo_window; 0 off), at most 12. The
+ * frame's disparity is then -n = -2 P' S at both edges, exactly the front plane's. */
+static inline int pvr_s3d_win_px(f32 s, f32 pop, int pct) {
+    if (!(s > 0.0f)) return 0;
+    f32 n = 2.0f * pvr_s3d_pprime(pvr_s3d_pop_max(pop), s) * s * (f32)(pct < 0 ? -pct : pct) / 100.0f;
+    if (!(n > 0.0f)) return 0;
+    int i = (int)n;
+    if (n - (f32)i > 0.01f) i++; /* up, but not for a float's last bit */
+    return i > 12 ? 12 : i;
+}
+
+/* The columns [*x0, *x1) of the picture (0..w screen pixels, left to right) that one eye shows: bars pixels off both
+ * sides (the fixed test key stereo_edge), and win more off the left side for the left eye (eye -1) and off the right
+ * side for the right eye (+1); swap (stereo_window negative) the other way round, to check the direction. */
+static inline void pvr_s3d_window(int w, int eye, int bars, int win, int swap, int *x0, int *x1) {
+    int a = bars, b = w - bars;
+    if ((eye < 0) != (swap != 0)) a += win;
+    else b -= win;
+    if (b < a) b = a;
+    *x0 = a;
+    *x1 = b;
+}
+
+/* The draw order's cull margin in a frame drawn as a pair (core/video/ta_cull.h, ta.h g_ta_cull_xpad): the largest
+ * sideways shift of a vertex in frame pixels, S_full * (frame width / the picture's width on the 400-pixel screen)
+ * (the pop-out side is never larger: P' <= P <= PVR_S3D_POP_MAX = 0.5), plus one pixel. */
+static inline f32 pvr_s3d_cull_pad(f32 s_full, f32 frame_w, f32 topw) {
+    if (!(s_full > 0.0f) || !(frame_w > 0.0f) || !(topw > 0.0f)) return 0.0f;
+    return s_full * frame_w / topw + 1.0f;
+}
+
+/* The strength's filter: raw = slider * Smax in px. S keeps its value until raw differs from it by more than
+ * 0.2 px; stereo turns on when S >= 0.5 px and off again below 0.4 px. Returns the strength to use, 0 = off. */
+typedef struct PvrS3dFilter {
+    f32 s;  /* the filtered value */
+    int on;
+} PvrS3dFilter;
+static inline f32 pvr_s3d_filter(PvrS3dFilter *fl, f32 raw) {
+    if (!(raw >= 0.0f)) raw = 0.0f;
+    if (raw > PVR_S3D_S_MAX) raw = PVR_S3D_S_MAX;
+    f32 d = raw - fl->s;
+    if (d > 0.2f || d < -0.2f || raw == 0.0f) fl->s = raw;
+    if (fl->on ? fl->s < 0.4f : fl->s >= 0.5f) fl->on ^= 1;
+    return fl->on ? fl->s : 0.0f;
+}
