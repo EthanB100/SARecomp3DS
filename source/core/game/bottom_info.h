@@ -58,7 +58,7 @@ s32 bottom_character(void);
 
 /* The caption for a level and act (shown with the level's picture,
  * bottom_scene): an adventure field's area the game names stands alone
- * (place_names.h: "Eggman's base"); else scene_level_name's name, no act,
+ * (place_names.h: "Jungle"); else scene_level_name's name, no act,
  * with one name per place: "Egg Carrier" (29, 32), "Sky Chase" (36, 37),
  * "Chao Garden" (39-41). NULL if none. A static string: the same place gives
  * the same pointer (the renderers redraw when it changes). */

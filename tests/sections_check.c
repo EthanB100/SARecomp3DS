@@ -237,13 +237,12 @@ static void t_offered(void) {
     check(ok && nn > 100, "every offered name: a capital, words, at most one number within the count, no \"act\"");
 }
 
-/* The bottom screen's area names (place_names.c): the areas the game names, and nothing else; every name fits the
+/* The bottom screen's area names (place_names.c): the three the owner chose, and nothing else; every name fits the
  * caption, is printable and a capital first; the same place gives the same pointer (the caption redraws on a new
  * pointer); no other level or act has one. */
 static void t_areas(void) {
     static const struct { s32 lv, act; const char *nm; } want[] = {
-        {26, 2, "Sewer"}, {26, 3, "City Hall"}, {26, 4, "Hotel"}, {29, 0, "Deck"}, {33, 0, "Station"},
-        {33, 1, "Angel Island"}, {33, 2, "Jungle"}, {33, 3, "Eggman's base"}, {34, 1, "Altar"},
+        {26, 2, "Sewer"}, {33, 2, "Jungle"}, {34, 1, "Altar"},
     };
     const int nw = (int)(sizeof want / sizeof want[0]);
     int ok = 1;
@@ -254,8 +253,7 @@ static void t_areas(void) {
             printf("     %d,%d: \"%s\"\n", (int)want[i].lv, (int)want[i].act, a ? a : "(none)");
         }
     }
-    check(ok, "the nine named areas: Sewer, City Hall, Hotel, Deck, Station, Angel Island, Jungle, Eggman's base, "
-              "Altar");
+    check(ok, "the three named areas: Sewer, Jungle, Altar");
     int bad = 0, named = 0;
     for (s32 lv = -1; lv < 64; lv++)
         for (s32 act = -1; act < 8; act++) {
@@ -275,8 +273,11 @@ static void t_areas(void) {
     check(!bad && named == nw, "no other level or act has an area name; each fits 32 letters, printable, a capital");
     check(!place_area_name(26, 0) && !place_area_name(26, 1) && !place_area_name(26, 5) && !place_area_name(34, 0) &&
               !place_area_name(34, 2) && !place_area_name(29, 1) && !place_area_name(32, 0) &&
+              !place_area_name(29, 0) && !place_area_name(33, 0) && !place_area_name(26, 3) &&
+              !place_area_name(26, 4) && !place_area_name(33, 1) && !place_area_name(33, 3) &&
               !place_area_name(1, 0) && !place_area_name(39, 0),
-          "areas the game does not name, stages and Chao areas: none (the field's or level's name stands)");
+          "every other field area (Station Square, Mystic Ruins, Egg Carrier, the Past), stages and Chao areas: none "
+          "(the field's or level's name stands)");
 }
 
 int main(void) {

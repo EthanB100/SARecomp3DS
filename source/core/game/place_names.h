@@ -1,10 +1,10 @@
 #pragma once
 /* Names of the adventure fields' areas, for what a player reads (the bottom screen's caption).
  *
- * Only areas the game itself names in its English text (field messages and story subtitles) get a name here, and only
- * where the area is certain from a picture of it: Station Square's sewer, City Hall and hotel, the Mystic Ruins'
- * station, Angel Island, jungle and Eggman's base, the Past's altar and the Egg Carrier's deck. Every other area keeps
- * its field's name until names are chosen for it. One module, so that the Menu can use the same words later. */
+ * Three areas have a name of their own, chosen by the project's owner: Station Square's sewer, the Mystic Ruins'
+ * jungle and the Past's altar. Every other area keeps its field's name. A name stands alone, so it must not be
+ * mistakable for another place: no two areas share a name and no name is a word of a level's or field's name, or the
+ * reverse ("Station" would read as Station Square's; tests/place_names_check.c). */
 #include "core/types.h"
 
 /* The longest name the bottom screen's caption holds (bottom_info.h CAP_MAX). */

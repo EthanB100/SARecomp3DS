@@ -148,6 +148,7 @@ failed.
 | `padlatch` | every button press and release delivered, nothing invented or late |
 | `lagpolicy` | Keep game speed's policy on a simulated console |
 | `sections` | the Menu's place names and section numbers |
+| `place_names` | the bottom screen's area names: the owner's three, none readable as another place |
 | `njdraw`, `njcw`, `njlt` | the draw natives' second pass, each part off against on |
 | `ltclamp` | the lighting clamp over every float pattern in four FPU modes |
 | `sceneskip` | the scene skip and its replay on a fake RAM |

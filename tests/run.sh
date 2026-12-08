@@ -3,7 +3,8 @@
 # OK or FAIL line. They need no disc, no RAM snapshot and no generated code, so a fresh clone can run them.
 # usage: tests/run.sh [CHECK...]    CHECK: audio_limit ftrc ta_strips texpg tex16 yuv_tex warp mpeg_avg mpeg_idct
 #                                   settings padlatch lagpolicy sections njdraw njcw njlt ltclamp sceneskip aica_quiet
-#                                   hudfit froggy arm7_decode vmu_close vmu_copy proven_wait (default: all)
+#                                   hudfit froggy arm7_decode vmu_close vmu_copy proven_wait place_names
+#                                   (default: all)
 #        tests/run.sh --help        this text
 # env:   CLANG   the compiler (environment or tools/local.env), else clang on PATH, else Visual Studio's LLVM clang
 #                (named on a printed line), as tools/run_host.sh
@@ -26,6 +27,7 @@ B=build/tests
 mkdir -p "$B" || exit 1
 ALL="audio_limit ftrc ta_strips texpg tex16 yuv_tex warp mpeg_avg mpeg_idct settings padlatch lagpolicy sections"
 ALL="$ALL njdraw njcw njlt ltclamp sceneskip aica_quiet hudfit froggy arm7_decode vmu_close vmu_copy proven_wait"
+ALL="$ALL place_names"
 FAILS=0
 
 cc() { # NAME FLAGS...: build tests/NAME_check.c (and the files after it) into $B/NAME.exe
@@ -128,6 +130,13 @@ check() {
             source/core/game/warp_targets.c source/core/game/scene.c source/core/game/place_names.c \
             || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run sections; result $1 $RC "$LAST" ;;
+    place_names)
+        # the bottom screen's area names are unmistakable: none could be read as another place
+        # (source/core/game/place_names.c against every level and field name), pinned to the owner's three rows
+        cc place_names -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/place_names_check.c \
+            source/core/game/place_names.c source/core/game/scene.c source/core/game/warp_targets.c \
+            || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run place_names; result $1 $RC "$LAST" ;;
     njdraw)
         # the draw natives' second pass (core natives/ninja_native.h g_nj_draw): the strip submit on forged states,
         # its RAM sink against the segments; then each planted fault must be found
