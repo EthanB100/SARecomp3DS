@@ -2,7 +2,7 @@
 """Flat-layer rules for stereo 3D, scored on SA_S3D_TABLE polygon tables (source/platform/host/stereo_soft.c).
 
 usage: python -I tools/research/s3d_rules.py TABLE [TABLE ...]
-       python -I tools/research/s3d_rules.py --diff TABLE [TABLE ...]   also list where the 3D build's rule and REF
+       python -I tools/research/s3d_rules.py --diff TABLE [TABLE ...]   also list where the 3DS's 3D rule and REF
                                                                        place a polygon differently, by group
 
 Every drawn polygon of every table render is labelled by the reference rule (REF below, checked by eye on the
@@ -11,14 +11,14 @@ flare), far (<= 1e-4: menu pictures, movies), on whole pixels (title cards, logo
 game's menus) and each candidate rule is counted against it: world polygons it would flatten (W->F) and flat ones
 it would give depth (F->W), per scene category.
 
-The row "3ds" is the 3D build's rule (core/video/pvr_s3d.h, the class column stereo_soft.c writes at the end of
+The row "3ds" is the 3DS's 3D rule (core/video/pvr_s3d.h, the class column stereo_soft.c writes at the end of
 each row of newer tables): flat = SCREEN, FRONT or FAR (FAR, at infinity, only in a table made with
 SA_S3D_GLOW=1; class letters S, W, F, I). Where it puts a polygon is then compared with REF's places (REF
 flat: on the front plane when 1/w >= 0.3, else at screen depth; REF world: WORLD, which from 1/w (1 + P) / Zc on is
 the front plane too) in the placement table below the scores.
 
 The places assume the pop-out P 0.5 (stereo_pop=50, the Pop-out row's High) and Zc 50: make the tables with
-SA_S3D_POP=0.5 (the host's default is now 0, as the 3D build's). At P 0 the 3D build has no front plane: its FRONT
+SA_S3D_POP=0.5 (the host's default is now 0, as the 3DS's 3D). At P 0 the 3DS's 3D has no front plane: its FRONT
 polygons and the near world sit at screen depth, which these places do not model.
 """
 import sys
@@ -119,7 +119,7 @@ def band(z):
 
 
 def why(h, p):
-    """the reason a constant polygon's class differs, by the 3D build's own tests"""
+    """the reason a constant polygon's class differs, by the 3DS's 3D own tests"""
     out = []
     if p["tx0"] is not None and p["tx0"] <= 1 and p["tx1"] >= h.get("w", 640) - 1:
         out.append("wide")
@@ -149,7 +149,7 @@ def diff(paths):
             groups[key] += 1
             examples.setdefault(key, (h["field"], h["scene"], z, p["x0"], p["y0"], p["x1"], p["y1"]))
     print()
-    print("where the 3D build's rule places a drawn polygon record otherwise than REF (cat, REF -> 3ds, 1/w band, tests):")
+    print("where the 3DS's 3D rule places a drawn polygon record otherwise than REF (cat, REF -> 3ds, 1/w band, tests):")
     for key, n in sorted(groups.items(), key=lambda kv: -kv[1]):
         e = examples[key]
         print("  %-9s %-7s -> %-7s %-8s %-24s %7d   e.g. field %d (%s) 1/w %.4g box %.0f,%.0f-%.0f,%.0f" % (

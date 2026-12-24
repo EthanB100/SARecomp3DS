@@ -1,7 +1,8 @@
 /* The forged test of the draw natives' second pass (host only, no game data; core natives/ninja_native.h g_nj_draw):
  * the textured strip submit nj_tex_strips (source/core/natives/ninja_native.c, included here) run on constructed
  * states twice from the same start, with g_nj_draw = 0 (the segments, a flush a vertex) and NJD_TXRAM (strips bound
- * for a RAM list written straight to it), and everything compared: at every return of the native the registers,
+ * for a RAM list written straight to it) or, with the fourth argument, NJD_TXRAM and NJD_ONCE (texstrips.h: the call in one
+ * piece; its way to the TA is tests/texstrips_check.c's), and everything compared: at every return of the native the registers,
  * T, fr, xf, fpul, pc, the slice, the store counter, code_gen, irq_dirty, both store queues and QACR, and a hash of
  * every slow access and TA send in order; after the case all 16 MB of RAM and the code-line table.
  *
@@ -16,9 +17,9 @@
  *
  *   clang -O2 -std=gnu11 -w -ffp-contract=off -Isource -DSA_FAST_UNTIMED -DSA_FAST_SLICES -DSA_FAST_LINKS
  *         -DSA_FAST_CLINKS -DNO_DRAWGLUE tests/njdraw_check.c -o build/tests/njdraw.exe
- *   build/tests/njdraw.exe CASES [SEED] [PLANT]
- * PLANT k (1 to 4) builds in a planted fault of the RAM sink (ninja_native.c NJ_PLANT): the run must then report
- * mismatches. Last line: "njdraw: OK ..." (exit 0) or "njdraw: FAIL ..." (exit 1). With no plant the line also
+ *   build/tests/njdraw.exe CASES [SEED] [PLANT] [ONCE]
+ * PLANT k (1 to 4; with ONCE 6, 9, 10, 16 and 19 of texstrips.h) builds in a planted fault of the RAM sink
+ * (NJ_PLANT): the run must then report mismatches. Last line: "njdraw: OK ..." (exit 0) or "njdraw: FAIL ..." (exit 1). With no plant the line also
  * lists how often each kind of case let the RAM sink write; every kind must have done so (the cells). */
 static int g_plant;
 #define NJ_PLANT(k) (g_plant == (k))
@@ -33,7 +34,7 @@ u32 g_p4[256][64];
 Sh4 g_cpu;
 OpFn g_ops[65536];
 int g_ta_direct = 1;
-int g_nj_draw;
+int g_nj_draw, g_nj_clip;
 u64 g_rl_hits[3];
 int (*g_rl_hook)(Sh4 *c, const struct Sh4RetLink *e);
 void recomp_rl_miss_k2(Sh4 *c) { (void)c; }
@@ -62,6 +63,13 @@ static inline void ev(u32 x) { g_ev = (g_ev ^ x) * 16777619u; }
 int ta_strip_fast(void) { return 0; }
 int ta_strip_vertex(const u32 *p) { (void)p; return 0; }
 int ta_strips(const u32 (*w)[8], const u32 *len, u32 k) { (void)w; (void)len; (void)k; return 0; }
+int g_ta_stripjob, g_ta_stripidx;
+u32 (*ta_strips_room(u32 **len))[8] { (void)len; return NULL; }
+NjOut g_nj_out;
+int ta_tris_open(TaTris *t) { (void)t; return 0; }
+void ta_tris_close(const TaTris *t, u32 nv, u32 nt) { (void)t; (void)nv; (void)nt; }
+void ta_tris_hash(const u32 *o, u32 n) { (void)o; (void)n; }
+int g_state_extra;
 
 u16 mem_read16_slow(u32 a) {
     if (a >= 0xE0000000u && a < 0xE4000000u) return (u16)g_sq[(a >> 2) & 15];
@@ -126,6 +134,7 @@ static int is_entry(u32 pc) {
     return pc == TX_ENTRY || pc == TX_STRIP || pc == TX_VERT || pc == TX_ENV || pc == TX_ESTRIP || pc == TX_EVERT;
 }
 
+static int g_once;                       /* the fourth argument */
 static u64 g_sink_runs, g_sink_strips;   /* the RAM sink in the current run (from its counters) */
 static void run_case(int mode, const Sh4 *c0, const u32 *sq0, u32 qa, u32 qb, u32 slice_seed, Trace *t) {
     Sh4 *c = &g_cpu;
@@ -133,8 +142,9 @@ static void run_case(int mode, const Sh4 *c0, const u32 *sq0, u32 qa, u32 qb, u3
     memcpy(g_sq, sq0, sizeof g_sq);
     g_p4[0][14] = qa; g_p4[0][15] = qb;
     g_ev = 2166136261u; g_steps = 0;
-    g_nj_draw = mode ? NJD_TXRAM : 0;
-    const u64 r0 = g_dn[0][DN_TXM_RUN], s0 = g_dn[0][DN_TXM_STRIP];
+    g_nj_draw = !mode ? 0 : g_once ? NJD_TXRAM | NJD_ONCE : NJD_TXRAM;
+    const int kr = g_once ? DN_TX_ONCE : DN_TXM_RUN, ks = g_once ? DN_TX_ORAM : DN_TXM_STRIP;
+    const u64 r0 = g_dn[0][kr], s0 = g_dn[0][ks];
     u32 ss = slice_seed | 1;
     t->n = 0;
     for (int calls = 0; calls < 80; calls++) {
@@ -150,8 +160,8 @@ static void run_case(int mode, const Sh4 *c0, const u32 *sq0, u32 qa, u32 qb, u3
         }
     }
     t->end_pc = c->pc;
-    g_sink_runs = g_dn[0][DN_TXM_RUN] - r0;
-    g_sink_strips = g_dn[0][DN_TXM_STRIP] - s0;
+    g_sink_runs = g_dn[0][kr] - r0;
+    g_sink_strips = g_dn[0][ks] - s0;
 }
 
 /* the cells: kinds of case, counted where the RAM sink wrote at least one strip */
@@ -166,8 +176,10 @@ static const char *const k_kname[K_N] = {
 /* what a cell needs: 0 the sink wrote in some of its cases; 1 the sink never wrote (it must decline every one: an
  * unaligned r14, a QACR not 3/3, the environment-mapped submit, an interrupt pending); 2 only reached (a watched line
  * at the first strip's start or middle, a slice one short: the segments take that strip and stop at the watch or
- * the slice, so the sink has nothing left to write in the case) */
+ * the slice, so the sink has nothing left to write in the case). In one piece the game's own gbr is asked for; a list
+ * over the counter, or a watched line anywhere in the first strip, leaves the case to the other form. */
 static int k_need(int k) {
+    if (g_once && (k == K_GBR_ARENA || k == K_OV_CNT || k == K_W_END)) return k == K_GBR_ARENA ? 1 : 2;
     return k == K_UNAL || k == K_Q34 || k == K_Q43 || k == K_QOTHER || k == K_ENV || k == K_IRQ ? 1
          : k == K_W_START || k == K_W_MID || k == K_SL_M1 ? 2 : 0;
 }
@@ -181,6 +193,7 @@ int main(int argc, char **argv) {
     const int ncase = argc > 1 ? atoi(argv[1]) : 2000;
     const u32 seed = argc > 2 ? (u32)strtoul(argv[2], 0, 0) : 20261117u;
     g_plant = argc > 3 ? atoi(argv[3]) : 0;
+    g_once = argc > 4 && atoi(argv[4]);
     g_seed = seed;
     g_t = malloc(RAM_SIZE); g_r = malloc(RAM_SIZE);
     if (!g_t || !g_r) { printf("njdraw: FAIL out of memory\n"); return 1; }
@@ -189,7 +202,9 @@ int main(int argc, char **argv) {
     memset(g_ram_arr + RAM_SIZE, RAM_PAD_FILL, RAM_PAD);
     u64 bad = 0, sink_cases = 0, sink_strips = 0, ended = 0, multi = 0, dtrace = 0, dram = 0, dcl = 0;
     u64 kind_n[K_N] = {0}, kind_sink[K_N] = {0};
-    for (int k = 0; k < ncase; k++) {
+    int ran = 0;
+    for (int k = 0; k < ncase && !(g_plant && bad); k++) {   /* (a planted fault: found once is found) */
+        ran = k + 1;
         int kinds[K_N] = {0};
         Sh4 c0;
         memset(&c0, 0, sizeof c0);
@@ -355,12 +370,12 @@ int main(int argc, char **argv) {
     printf("\n");
     if (g_plant) {
         const int ok = bad > 0;
-        printf("njdraw: %s planted fault %d: %llu mismatches in %d cases\n", ok ? "OK" : "FAIL", g_plant, (unsigned long long)bad, ncase);
+        printf("njdraw: %s planted fault %d: %llu mismatches in %d cases\n", ok ? "OK" : "FAIL", g_plant, (unsigned long long)bad, ran);
         return !ok;
     }
     const int ok = bad == 0 && cells_ok;
-    printf("njdraw: %s %d cases, 0 = %llu mismatches, the RAM sink wrote %llu strips in %llu cases, every cell %s\n",
-           ok ? "OK" : "FAIL", ncase, (unsigned long long)bad, (unsigned long long)sink_strips,
+    printf("njdraw: %s %d cases%s, 0 = %llu mismatches, the RAM sink wrote %llu strips in %llu cases, every cell %s\n",
+           ok ? "OK" : "FAIL", ncase, g_once ? " in one piece" : "", (unsigned long long)bad, (unsigned long long)sink_strips,
            (unsigned long long)sink_cases, cells_ok ? "reached" : "NOT reached (or the sink wrote in a case it must decline)");
     return !ok;
 }

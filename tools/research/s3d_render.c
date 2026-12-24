@@ -1,5 +1,5 @@
-/* Draw a kept census frame again, offline: the normal picture and both eyes of the 3D build's top screen with
- * chosen settings, by the host's software rasteriser (source/platform/host/pvr_soft.c) and the 3D build's own rule
+/* Draw a kept census frame again, offline: the normal picture and both eyes of the 3DS's 3D top screen with
+ * chosen settings, by the host's software rasteriser (source/platform/host/pvr_soft.c) and the 3DS's 3D own rule
  * and shifts (source/core/video/pvr_s3d.h). Research only; never part of an app or of the runner.
  *
  * Built and called by tools/research/s3d_census.py (commands "render" and "reclass"), which unpacks a kept frame
@@ -15,7 +15,7 @@
  *   --reclass: no pictures; compare the classes at P 0 and P 0.5 (Zc 50, no glow) that the census stored with the
  *   ones this build of pvr_s3d.h gives, print "reclass: N polygons, M differ" (exit 3 if any differ).
  * The shift of a vertex is the 3DS shader's: e * S * (frame width / topw) frame pixels times t of its class.
- * The 3D build's options (docs/design/stereo-3d.md):
+ * The 3DS's 3D options (docs/design/stereo-3d.md):
  *   --ex 1          the extended class rule (pvr_s3d_class_ex: the Sky Chase cursor, the Game Instruction pages as
  *                   menus; --glow 2 the sun's light at infinity in the sun levels)
  *   --split EPS     cut at the pop-out limit (pvr_s3d_cut.h) with EPS px per eye (0.12 is the 3DS's), the full
@@ -157,6 +157,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--prefix")) prefix = v;
         else die("unknown option");
     }
+    /* the full strength the picture is cut for (default: the largest of --s), before the classes: the near limit and
+     * the effective pop-out depend on it (pvr_s3d_zn_eff, pvr_s3d_pop_eff), as in pvr_c3d.c's post */
+    if (!(sfull > 0.0f)) for (int k = 0; k < ns; k++) if (ss[k] > sfull) sfull = ss[k];
     FILE *fp = fopen(in, "rb");
     if (!fp) die("cannot read the input");
     u32 hdr[16];
@@ -228,7 +231,7 @@ int main(int argc, char **argv) {
         post.menus = menus, post.movie = (pflags >> 5) & 1;
         PvrS3dLookCfg lc;
         pvr_s3d_look_defaults(&lc);
-        lc.zc = zc, lc.pop = pop;
+        lc.zc = zc, lc.pop = pvr_s3d_pop_max(pop);
         int kind = pvr_s3d_kind(&post);
         cls_zc = 50.0f;
         if (look == 'K') zc = pvr_s3d_look_kzc(&lc, kind);
@@ -277,7 +280,7 @@ int main(int argc, char **argv) {
         fclose(cf);
         if (got != np) die("the class file has fewer bytes than polygons");
     } else if (!strcmp(rule, "3ds")) {
-        f32 zn = pvr_s3d_zn(cls_pop, cls_zc);
+        f32 zn = pvr_s3d_zn_eff(cls_pop, sfull, cls_zc);
         int front = pop > 0.0f && flat > 0.0f;
         PvrS3dClassIn ci = {menus, zn, fw, glow, pvr_s3d_sun_level(plv), 1};
         memset(cls, PVR_S3D_WORLD, np);
@@ -335,8 +338,8 @@ int main(int argc, char **argv) {
     }
     static PvrS3dCut cutctx;
     PvrS3dCutParams cp;
-    if (!(sfull > 0.0f)) for (int k = 0; k < ns; k++) if (ss[k] > sfull) sfull = ss[k];
-    pvr_s3d_cut_setup(&cp, sfull, pvr_s3d_zc_at(zc, menus), pop, split >= 0.0f ? split : 0.0f, (f32)pw, (f32)ph, (f32)pw / topw);
+    const f32 pope = pvr_s3d_pop_eff(pop, sfull); /* the job's P (pvr_c3d.c's s3d_post): the cut and the shader */
+    pvr_s3d_cut_setup(&cp, sfull, pvr_s3d_zc_at(zc, menus), pope, split >= 0.0f ? split : 0.0f, (f32)pw, (f32)ph, (f32)pw / topw);
     const PvrS3dCutParams *cpp = split >= 0.0f ? &cp : NULL;
     if (flatcut) {
         f32 zero[PVR_S3D_NCLASS][4];
@@ -365,7 +368,7 @@ int main(int argc, char **argv) {
         for (int k = 0; k < ns; k++)
             for (int e = -1; e <= 1; e += 2) {
                 f32 vec[PVR_S3D_NCLASS][4];
-                pvr_s3d_vectors(ss[k], e, zc, pop, flat / 100.0f, menus, vec);
+                pvr_s3d_vectors(ss[k], e, zc, pope, flat / 100.0f, menus, vec);
                 pvr_soft_draw_eye_cut(f, (const f32(*)[4])vec, cls, np, (f32)pw / topw, 0.0f, cpp, &cutctx);
                 snprintf(path, sizeof path, "%s_S%g_%c.ppm", base, ss[k], e < 0 ? 'L' : 'R');
                 write_ppm(path, pix, pw, ph);

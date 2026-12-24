@@ -1,0 +1,8 @@
+sarecomp3ds-update 1 test
+seq 12
+game sarecomp3ds 0.3.2 37650000 0a656404ec5ddc36989483768635148b40eab07237cf4f66c8935b3a2890ef9b v0.3.2/sarecomp3ds.cia more tokens
+game sarecomp3ds-3d 0.3.2 37650000 de5bddfdea920de275c9b161acddf6433e05a79765d6b861eb1b76cd18ce2041 v0.3.2-3d/sarecomp3ds-3d.cia more tokens
+note a line of a kind this copy does not know
+channel x y z
+end
+sig k1 UguFvf6IjtrDFfa1aX28+oWBg+Fv7XpbuNtbEbKeUn8aqVIPp8L8DLAE/okBy2dTb+BNPpW+k+fvT8661cm7DQ==

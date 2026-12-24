@@ -12,6 +12,7 @@
 #include "core/sound/arm7.h"
 #include "core/recomp.h"
 #include "core/recomp_func.h"
+#include "core/whole.h"
 #include "core/hw/hle.h"
 #include "core/idle_skip.h"
 #include "core/hw/gameid.h"
@@ -21,8 +22,13 @@
 #include "core/fast/stephash.h"
 #include "core/fast/irqsync.h"
 #include "core/census.h"
+#include "core/keymix.h"
 #include "core/fast/fast.h"
 #include "core/hw/coldboot.h"
+#include "core/hw/snapcopy.h"
+#include "core/hw/statehash.h"
+#include "core/natives/hidden.h" /* g_hidden_on (SA_HIDDEN) and its counters */
+#include "core/natives/trifar_guest.h" /* g_trifar_on (SA_TRIFAR) and its counters */
 /* which generated set this runner links, for the fast log's engine line (docs/design/fast-generated-set.md) */
 #if defined(SA_FAST_SLICES)
 #define HOST_FAST_TABLES "untimed-slices"
@@ -33,7 +39,10 @@
 #endif
 #include "host_env.h"
 #include "dnstats.h" /* SA_DN_STATS: the draw natives' and walks' counters per act */
-#include "walkcheck.h" /* SA_WALK_FUZZ: the list walks' forged test (and the walks' oracle and counters) */
+#include "walkcheck.h" /* SA_WALK_FUZZ: the searches' forged test (and their oracle and counters) */
+#include "tricheck.h"  /* SA_TRIFAR_SHADOW, SA_TRIFAR_FUZZ: the proofs of the sphere query's far triangles */
+#include "hidcheck.h"  /* SA_HIDDEN_SHADOW, SA_HIDDEN_FORGE: the proofs of the work of the step that is not drawn */
+#include "paircheck.h" /* SA_PAIRS_FORGE: the pass over all pairs of objects, forged out of the running game's */
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -44,8 +53,10 @@
 #include <pmmintrin.h>
 #include <process.h>
 
+int g_log_quiet; /* a check runs the game's code many times over (wholecheck.c) */
 void dc_log(const char *fmt, ...) {
     va_list ap;
+    if (g_log_quiet) return;
     va_start(ap, fmt);
     vfprintf(stdout, fmt, ap);
     va_end(ap);
@@ -71,6 +82,9 @@ int warpbot_render_soon(void);
 int warpbot_shot_name(char *buf, size_t n);
 void warpbot_close(void);
 extern int g_warpbot_active;
+/* chaos7bot.c: the bot of the last fight (SA_CHAOS7) */
+int chaos7bot_init(void);
+void chaos7bot_input(int f, DcInput *in);
 /* warprun.c: the warp machine's scripted sessions, replayed pokes and the shadow check */
 #include "core/game/replog.h"
 #include "core/natives/movie_native.h"
@@ -418,6 +432,14 @@ static int g_replay_fast_abi = -1;
 static int g_replay_sound_real; /* "engine: fast ... sound=real": recorded with the real-time sound clock */
 /* "fast: proven waits on|off" of the session (core fast.h): 1, 0, or -1 none (a log from before the rule: off) */
 static int g_replay_proven = -1;
+/* "fast: trifar on|off" of the session (core natives/trifar_guest.h): 1, 0, or -1 none (off) */
+static int g_replay_trifar = -1;
+/* "keymix: other instruction counts: ..." of the session, made while the mixer switched them: keymix_counts() of then (0: no
+ * such line) */
+static int g_replay_mixed;
+/* "fast: hidden on|off" of the session (core natives/hidden.h): 1, 0, or -1 none (off) */
+static int g_replay_hidden = -1;
+static int g_replay_without; /* what the checkpoints leave out where this run's state is the other one, or mixed (replog_hash_ok) */
 /* The recorded session's "hash: frame N cpu ram aram" checkpoints, poke: and
  * warp: arrival lines are read by warprun.c (core/game/replog.c, growable). */
 
@@ -442,6 +464,12 @@ static int load_replay(const char *path) {
             if (g_replay_proven < 0) g_replay_proven = 1;
         } else if (!strncmp(line, "fast: proven waits off", 22)) {
             if (g_replay_proven < 0) g_replay_proven = 0;
+        } else if (!strncmp(line, "fast: trifar o", 14)) {
+            if (g_replay_trifar < 0) g_replay_trifar = line[14] == 'n';
+        } else if (!strncmp(line, "keymix: other instruction counts: ", 34)) {
+            g_replay_mixed = strstr(line, "hidden_draw") ? 2 : 1;
+        } else if (!strncmp(line, "fast: hidden o", 14)) {
+            if (g_replay_hidden < 0) g_replay_hidden = line[14] == 'n';
         }
         else if (sscanf(line, "fps60: mode %d video %*d from %u", &vm, &fr) == 2) {
             if (g_replay_fps60 < 0) { g_replay_fps60 = vm; g_replay_fps60_from = fr; }
@@ -618,6 +646,15 @@ static void host_fps60_log(const char *line) {
     if (g_flog) fprintf(g_flog, "%s\n", line);
     if (getenv("SA_REPLAY") && !strncmp(line, "fps60: field ", 13) && strstr(line, " cadence ")) datarun_fps60_switch(line);
 }
+/* SA_FAST_EPOINTS=1: the frame and step waits are heads and the platform's hook runs at the step wait, as in the 3DS apps
+ * with present_early=2; the hook only counts here. Nothing the game sees may change: the fast gates give the same lines with
+ * EXTRA_CFLAGS=-DHOST_FAST_EPOINTS=1 (gates.sh clears the environment). */
+#ifndef HOST_FAST_EPOINTS
+#define HOST_FAST_EPOINTS 0
+#endif
+static u64 g_step_waits;
+static void step_wait_hook(void) { g_step_waits++; }
+
 /* The lag step's lines (core/fast/lagstep.c): stdout and the framelog; a replay checks every decision line. */
 int datarun_lag_switch(const char *line);
 void datarun_lag_input(u32 frame);
@@ -733,7 +770,8 @@ static u64 mn_clock_us(void) {
 
 /* Disc read-ahead worker (hle.h), on by default as on the New 3DS;
  * SA_GD_THREAD=0 keeps every disc read on the emulation thread (same
- * results either way). Auto-reset events like the 3DS build's LightEvents. */
+ * results either way), and then no file is kept. SA_GD_KEEP=N: N KB for the
+ * files read again (default 2048, 0: none). Auto-reset events like the 3DS build's LightEvents. */
 static void *g_gd_work_ev, *g_gd_done_ev;
 static void gd_host_park(void) { WaitForSingleObject(g_gd_work_ev, 0xFFFFFFFFu); }
 static void gd_host_kick(void) { SetEvent(g_gd_work_ev); }
@@ -749,9 +787,9 @@ static void gd_line(const char *what, u64 frame, GdStats *last) {
     memset(&z, 0, sizeof z);
     const GdStats *l = last ? last : &z;
     printf("gd: %s frame %llu calls %u sectors %u fsreads %u seeks %u hits %u waits %u ahead %u unused %u cancels %u"
-           " errors %u%s\n", what, (unsigned long long)frame, s.calls - l->calls, s.sectors - l->sectors,
+           " errors %u kept %u keptsec %u%s\n", what, (unsigned long long)frame, s.calls - l->calls, s.sectors - l->sectors,
            s.fsreads - l->fsreads, s.seeks - l->seeks, s.hits - l->hits, s.waits - l->waits, s.ahead - l->ahead,
-           s.unused - l->unused, s.cancels - l->cancels, s.errors, gd_async_on() ? " (read-ahead)" : "");
+           s.unused - l->unused, s.cancels - l->cancels, s.errors, s.kept - l->kept, s.kept_sectors - l->kept_sectors, gd_async_on() ? " (read-ahead)" : "");
     if (g_prof_clock) /* SA_TIMING: rdtsc ticks in gd_read_sectors, of them waiting, and in worker reads */
         printf("gd: %s ticks %llu waitticks %llu busyticks %llu\n", what, (unsigned long long)(s.ticks - l->ticks),
                (unsigned long long)(s.wait_ticks - l->wait_ticks), (unsigned long long)(s.busy_ticks - l->busy_ticks));
@@ -797,24 +835,18 @@ static void framelog_open(const char *dir, const char *replay) {
  * Works with SA_NO_RENDER=1 (then nothing is drawn). */
 static FILE *g_pvrhash;
 static void (*g_pvrhash_next)(const PvrFrame *f);
-static u32 pvrhash_fnv(u32 h, const void *p, size_t n) {
+u32 host_fnv(u32 h, const void *p, size_t n) {
     const u8 *b = (const u8 *)p;
     for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
     return h;
 }
-static void pvrhash_hook(const PvrFrame *f) {
-    if (!g_pvrhash) return;
-    u32 h = 2166136261u, nd = f->n_opaque + f->n_punch + f->n_trans, np = 0;
-    h = pvrhash_fnv(h, &f->ntris, 4);
-    h = pvrhash_fnv(h, &f->n_opaque, 4);
-    h = pvrhash_fnv(h, &f->n_punch, 4);
-    h = pvrhash_fnv(h, &f->n_trans, 4);
-    h = pvrhash_fnv(h, f->verts, (size_t)f->ntris * 3 * sizeof(PvrVert));
-    h = pvrhash_fnv(h, f->tri_poly, (size_t)f->ntris * 4);
-    h = pvrhash_fnv(h, f->order, (size_t)nd * 4);
-    h = pvrhash_fnv(h, &f->vert_zmin, 4);
-    h = pvrhash_fnv(h, &f->vert_zmax, 4);
+#define pvrhash_fnv host_fnv
+static u32 pvrhash_npolys(const PvrFrame *f) { /* the polygons the triangles use */
+    u32 np = 0;
     for (u32 t = 0; t < f->ntris; t++) if (f->tri_poly[t] + 1 > np) np = f->tri_poly[t] + 1;
+    return np;
+}
+static u32 pvrhash_rest(u32 h, const PvrFrame *f, u32 np) { /* the first np polygons, the background, the registers */
     for (u32 i = 0; i < np; i++) { /* field by field: PvrPoly has padding */
         const PvrPoly *q = &f->polys[i];
         h = pvrhash_fnv(h, &q->pcw, 16);
@@ -827,9 +859,78 @@ static void pvrhash_hook(const PvrFrame *f) {
         h = pvrhash_fnv(h, &f->bg_poly.pcw, 16);
         h = pvrhash_fnv(h, f->bg, sizeof f->bg);
     }
-    h = pvrhash_fnv(h, f->regs, sizeof f->regs);
+    return pvrhash_fnv(h, f->regs, sizeof f->regs);
+}
+u32 pvr_frame_hash(const PvrFrame *f) { /* of a completed and ordered frame (also rjcheck.c's SA_RJ_ALONE, on its worker) */
+    const u32 nd = f->n_opaque + f->n_punch + f->n_trans, np = pvrhash_npolys(f);
+    u32 h = 2166136261u;
+    h = pvrhash_fnv(h, &f->ntris, 4);
+    h = pvrhash_fnv(h, &f->n_opaque, 4);
+    h = pvrhash_fnv(h, &f->n_punch, 4);
+    h = pvrhash_fnv(h, &f->n_trans, 4);
+    h = pvrhash_fnv(h, f->verts, (size_t)f->ntris * 3 * sizeof(PvrVert));
+    h = pvrhash_fnv(h, f->tri_poly, (size_t)f->ntris * 4);
+    h = pvrhash_fnv(h, f->order, (size_t)nd * 4);
+    h = pvrhash_fnv(h, &f->vert_zmin, 4);
+    h = pvrhash_fnv(h, &f->vert_zmax, 4);
+    return pvrhash_rest(h, f, np);
+}
+/* SA_PVRHASH_IN=dots: the pictures without what lies outside of them. A triangle whose corners are all more than that many
+ * dots beyond one same edge of the 640 x 480 is left out of the hash, of the counts and of the drawing order; the line ends
+ * with how many those are. So two runs that differ in such triangles alone (SA_OFFSCREEN: 32 dots) write the same but for
+ * that number. What else the renderers take from a polygon's triangles is in the hash too: the first one of its last run,
+ * by which 3D sorts the polygons (pvr_s3d.h), be it inside or not, and the frame's range of depths. SA_RJ_ALONE's lines
+ * (rjcheck.c) say the same of what the render job draws. */
+f32 g_pvrhash_in;
+int pvr_tri_outside(const PvrVert *v) {
+    const f32 lo = -g_pvrhash_in, x1 = 640 + g_pvrhash_in, y1 = 480 + g_pvrhash_in;
+    return (v[0].x < lo && v[1].x < lo && v[2].x < lo) || (v[0].x > x1 && v[1].x > x1 && v[2].x > x1) ||
+           (v[0].y < lo && v[1].y < lo && v[2].y < lo) || (v[0].y > y1 && v[1].y > y1 && v[2].y > y1);
+}
+u32 pvr_frame_hash_in(const PvrFrame *f, u32 *in, u32 *drawn) {
+    u32 h = 2166136261u, n = 0, np = 0, nd = 0;
+    const u32 all = pvrhash_npolys(f);
+    u32 *const at = (u32 *)malloc(((size_t)f->ntris + 2 * (size_t)all + 1) * 4), /* a triangle's number among those inside */
+        *const first = at + f->ntris, *const seen = first + all;                 /* a polygon's first triangle; has it one inside */
+    if (!at) { fprintf(stderr, "SA_PVRHASH_IN: no memory\n"); exit(1); }
+    memset(seen, 0, (size_t)all * 4);
+    for (u32 t = 0; t < f->ntris; t++) {
+        const PvrVert *const v = f->verts + (size_t)t * 3;
+        const u32 p = f->tri_poly[t];
+        if (!t || p != f->tri_poly[t - 1]) first[p] = t;
+        at[t] = 0xFFFFFFFFu;
+        if (pvr_tri_outside(v)) continue;
+        at[t] = n++;
+        seen[p] = 1;
+        if (p + 1 > np) np = p + 1;
+        h = pvrhash_fnv(pvrhash_fnv(h, v, 3 * sizeof *v), &f->tri_poly[t], 4);
+    }
+    for (u32 p = 0; p < np; p++) if (seen[p]) h = pvrhash_fnv(h, f->verts + (size_t)first[p] * 3, 3 * sizeof(PvrVert));
+    const u32 end[3] = {f->n_opaque, f->n_opaque + f->n_punch, f->n_opaque + f->n_punch + f->n_trans};
+    for (u32 k = 0, i = 0; k < 3; k++) {
+        for (; i < end[k]; i++) if (at[f->order[i]] != 0xFFFFFFFFu) { h = pvrhash_fnv(h, &at[f->order[i]], 4); nd++; }
+        h = pvrhash_fnv(h, &nd, 4);
+    }
+    free(at);
+    h = pvrhash_fnv(pvrhash_fnv(h, &f->vert_zmin, 4), &f->vert_zmax, 4);
+    *in = n;
+    *drawn = nd;
+    return pvrhash_rest(h, f, np);
+}
+#undef pvrhash_fnv
+static void pvrhash_hook(const PvrFrame *f) {
+    if (!g_pvrhash) return;
+    if (g_pvrhash_in) {
+        u32 in, drawn;
+        const u32 h = pvr_frame_hash_in(f, &in, &drawn);
+        fprintf(g_pvrhash, "pvr %u field %llu in %u drawn %u hash %08X out %u\n", (unsigned)f->frame_id,
+                (unsigned long long)dc_stats()->frames, (unsigned)in, (unsigned)drawn, (unsigned)h, (unsigned)(f->ntris - in));
+        if (g_pvrhash_next) g_pvrhash_next(f);
+        return;
+    }
     fprintf(g_pvrhash, "pvr %u field %llu tris %u drawn %u polys %u hash %08X\n", (unsigned)f->frame_id,
-            (unsigned long long)dc_stats()->frames, (unsigned)f->ntris, (unsigned)nd, (unsigned)np, (unsigned)h);
+            (unsigned long long)dc_stats()->frames, (unsigned)f->ntris, (unsigned)(f->n_opaque + f->n_punch + f->n_trans),
+            (unsigned)pvrhash_npolys(f), (unsigned)pvr_frame_hash(f));
     if (g_pvrhash_next) g_pvrhash_next(f);
 }
 /* The render hook for the frame to come: with SA_PVRHASH the hash hook stays installed (it hashes every
@@ -893,6 +994,8 @@ int main(int argc, char **argv) {
     if (env_on("SA_NO_FUNCS")) g_recomp_func_enabled = 0;
     /* SA_COLDBOOT=<folder>: make the RAM snapshot from the disc alone (coldboot.c), then exit; argv[1] is unused */
     if (getenv("SA_COLDBOOT")) { int coldboot_main(const char *gdi, const char *dir); return coldboot_main(argv[2], getenv("SA_COLDBOOT")); }
+    /* SA_SNAPCOPY=<file>: the start-up image from its packed copy, made there when there is none (core snapcopy.h) */
+    g_snapcopy_path = getenv("SA_SNAPCOPY");
     /* SA_PREPARE=1 and no postpal-main-ram.bin in the content folder: the 3DS apps' first-start route (core
      * coldboot.h), the image prepared from the disc, checked, written there (or kept in memory when it cannot be),
      * then the start as usual. Without the switch, or with the file there (even one that cannot be read), nothing
@@ -911,8 +1014,12 @@ int main(int argc, char **argv) {
     }
     if (!dc_boot(argv[1], argv[2])) return 2;
 booted:
-    /* SA_WALK_FUZZ=n: the collision list walks' forged test through the natives (walkcheck.c), then exit */
+    /* SA_WALK_FUZZ=n: the searches' forged test through the natives (walkcheck.c), then exit */
     if (getenv("SA_WALK_FUZZ")) return wcf_fuzz(atol(getenv("SA_WALK_FUZZ"))) ? 1 : 0;
+    /* SA_TRIFAR_FUZZ=n: the sphere query's look-ahead against the game's code on forged queries (tricheck.c), then exit */
+    if (getenv("SA_TRIFAR_FUZZ")) return tri_fuzz(atol(getenv("SA_TRIFAR_FUZZ"))) ? 1 : 0;
+    /* SA_HIDDEN_FORGE=dir: every row of the table of the work of the step that is not drawn (hidcheck.c), then exit */
+    if (getenv("SA_HIDDEN_FORGE")) return hid_forge(getenv("SA_HIDDEN_FORGE")) ? 1 : 0;
 #if MOVIE_NATIVE_ON
     /* SA_MOVIE_BENCH=1: the console movie bench's run on the PC (core movie_native.c), then exit */
     if (getenv("SA_MOVIE_BENCH")) {
@@ -938,7 +1045,12 @@ booted:
 #endif
     g_line_hook = sample_pc;
     g_prof = env_on("SA_PROF");
+    /* SA_STATELOG=1: a state line per field, by the state lines' hash (dc_line_hash). "old": by the hash they had before
+     * it, the checkpoints' (to compare with a runner of then); "both": the new lines, and the old ones as "oldstate" */
     int statelog = env_on("SA_STATELOG");
+    const int line_new = statelog && strcmp(getenv("SA_STATELOG"), "old") != 0;
+    const int line_old = statelog && (!line_new || !strcmp(getenv("SA_STATELOG"), "both"));
+    if (line_new) printf(SH_LINE "\n"); /* (tools/gates.sh takes the reference lines by it) */
     int statelog_regs = statelog && env_on("SA_STATELOG_REGS"); /* one more line per field: "regs F H" */
     g_state_extra = statelog; /* TA and mixer hashes accumulate from the first frame */
     if (env_on("SA_TRACE_BLOCKS")) {
@@ -983,6 +1095,7 @@ booted:
     { int s3d_init(void (**hook)(const PvrFrame *f)); s3d_init(&g_pvr_render_hook); }
     /* SA_S3D_CENSUS=dir (s3d_census.c, research): every picture's flat candidates and kept full frames */
     { int s3d_census_init(void (**hook)(const PvrFrame *f)); s3d_census_init(&g_pvr_render_hook); }
+    if (getenv("SA_PVRHASH_IN")) g_pvrhash_in = strtof(getenv("SA_PVRHASH_IN"), NULL);
     if (getenv("SA_PVRHASH")) { /* SA_PVRHASH=path: a whole-frame hash per render (pvrhash_hook) */
         if (!(g_pvrhash = fopen(getenv("SA_PVRHASH"), "w"))) { fprintf(stderr, "cannot write %s\n", getenv("SA_PVRHASH")); return 1; }
         g_pvrhash_next = g_pvr_render_hook;
@@ -1015,6 +1128,11 @@ booted:
         if (g_recomp_enabled) { g_recomp_enabled = 0; printf("writers: SA_WRITERS runs the interpreter (recompiler off)\n"); }
         if (!writers_open(getenv("SA_WRITERS"))) { fprintf(stderr, "writers: out of memory\n"); return 1; }
     }
+    tri_env();
+    if (env_on("SA_TRIFAR_SHADOW")) tri_shadow_open(); /* interpreter only (tricheck.h) */
+    hid_env();
+    if (env_on("SA_HIDDEN_SHADOW")) hid_shadow_open(); /* interpreter only (hidcheck.h) */
+    pair_check_open(); /* SA_PAIRS_FORGE (paircheck.h) */
     if (env_on("SA_IRQ_SYNC")) {
         int m = !strcmp(getenv("SA_IRQ_SYNC"), "count") ? IRQSYNC_COUNT : IRQSYNC_DEFER;
         if (m == IRQSYNC_DEFER && g_recomp_enabled) {
@@ -1043,6 +1161,8 @@ booted:
     /* the fast engine's gameplay check (stepx.c, docs/FASTCHECK.md): SA_STEPX=path, SA_STEPLOCK_POLLS,
      * SA_STEPLOCK_ANCHORS, SA_STEPSHOT, SA_STEPX_U1_AT, SA_STEPX_POKE (test), SA_STEPX_MARK; off unless one of them is
      * set */
+    void capture_init(void); /* SA_CAPTURE (capture.c): pictures of the game for the code layout's counts */
+    capture_init();
     int stepx_init(void);
     void stepx_field(u32 field);
     void stepx_close(void);
@@ -1143,6 +1263,8 @@ booted:
     }
     int aica_thread = env_on("SA_AICA_THREAD") && _beginthreadex(NULL, 0, aica_thread_main, NULL, 0, NULL);
     if (aica_thread) aica_set_threaded(1);
+    /* SA_GD_BIG=0: long disc commands by runs of 16 sectors (hle.h g_gd_big; on by default) */
+    if (getenv("SA_GD_BIG")) g_gd_big = atoi(getenv("SA_GD_BIG"));
     uintptr_t gd_th = 0;
     {
         const char *gt = getenv("SA_GD_THREAD");
@@ -1156,6 +1278,10 @@ booted:
                      * and on a busy PC it then runs as soon as a read is queued */
                     SetThreadPriority((void *)gd_th, 1 /* THREAD_PRIORITY_ABOVE_NORMAL */);
                     gd_async_set(1);
+                    /* SA_GD_KEEP=0: the files read again (hle.h gd_keep_open) come from the disc image each time */
+                    const char *gk = getenv("SA_GD_KEEP");
+                    const u32 kb = gk ? (u32)atoi(gk) : 2048u;
+                    if (kb) gd_keep_open(malloc((size_t)kb << 10), kb << 10);
                 } else gd_async_close();
             }
         }
@@ -1265,6 +1391,30 @@ booted:
                     printf("fast: SA_FAST_PROVEN=0: no proven waits\n");
                 }
             }
+            /* the sphere query's far triangles (natives/trifar_guest.h), stepped over by the compiled code only and
+             * without counting their instructions, which the checks compare with the interpreter's: off, unless
+             * SA_TRIFAR=1 asks for the apps' default or the replayed session had them on. A replay in the other state
+             * compares main and sound RAM */
+            const int replaying = getenv("SA_REPLAY") != NULL;
+            g_trifar_on = replog_trifar_state(getenv("SA_TRIFAR") ? env_on("SA_TRIFAR") : -1, replaying, g_replay_trifar, 0) &&
+                          g_recomp_enabled;
+            g_replay_without = replog_trifar_no_cpu(g_trifar_on, replaying, g_replay_trifar);
+            if (g_trifar_on || g_replay_without)
+                printf("fast: trifar %s%s\n", g_trifar_on ? "on" : "off", !g_replay_without ? ""
+                       : ", not as recorded: the checkpoints compare main and sound RAM, not the CPU's hash");
+            /* the work of the step that is not drawn (natives/hidden.h), left out by the compiled code only: the same
+             * with SA_HIDDEN=1. A replay in the other state compares sound RAM alone */
+            g_hidden_on = replog_trifar_state(getenv("SA_HIDDEN") ? env_on("SA_HIDDEN") : -1, replaying, g_replay_hidden, 0) &&
+                          g_recomp_enabled;
+            if (g_hidden_on && !g_hid_nmain) {
+                g_hidden_on = 0;
+                printf("fast: hidden: this runner has no table (source/recomp/hidden_table.inc: tools/make_set.sh)\n");
+            }
+            const int hidden_other = replog_trifar_no_cpu(g_hidden_on, replaying, g_replay_hidden);
+            if (hidden_other) g_replay_without = 2;
+            if (g_hidden_on || hidden_other)
+                printf("fast: hidden %s%s\n", g_hidden_on ? "on" : "off", !hidden_other ? ""
+                       : ", not as recorded: the checkpoints compare sound RAM alone");
             if (env_on("SA_FAST_OVL_OFF")) { /* diagnosis: without the Chao garden's two listed card waits */
                 g_fast_ovl_off = 1;
                 printf("fast: SA_FAST_OVL_OFF=1: the Chao garden's listed card waits are off (diagnosis)\n");
@@ -1291,6 +1441,10 @@ booted:
                 fast_from = atoi(ff);
                 printf("fast: fast mode from field %d\n", fast_from);
             } else fast_start();
+            if (getenv("SA_FAST_EPOINTS") ? env_on("SA_FAST_EPOINTS") : HOST_FAST_EPOINTS) {
+                g_fast_step_hook = step_wait_hook;
+                fast_epoints_on();
+            }
             /* SA_AUDIO_CLOCK=real: the real-time sound clock, simulated (rtsim.c); such a log is not replayable */
             if (getenv("SA_REPLAY") && getenv("SA_AUDIO_CLOCK") && !strcmp(getenv("SA_AUDIO_CLOCK"), "real") && !getenv("SA_STEPLOCK"))
                 printf("rtsim: a replay with the real-time sound clock: its checkpoints cannot match (SA_STEPLOCK locks the input"
@@ -1300,6 +1454,8 @@ booted:
             /* the proven waits' state in force (fast_init may have turned them off), as the 3DS log has it: a replay of
              * this log runs in it (unsafe, the negative control, is logged as on: its runs are not to be replayed) */
             if (g_flog) fprintf(g_flog, "fast: proven waits %s\n", g_fast_proven ? "on" : "off");
+            if (g_flog) fprintf(g_flog, "fast: trifar %s\n", g_trifar_on ? "on" : "off");
+            if (g_flog) fprintf(g_flog, "fast: hidden %s\n", g_hidden_on ? "on" : "off");
             if (rtsim && g_flog) fprintf(g_flog, "sys: audio_clock real: this session is not exactly replayable\n");
             if (g_fast_aica_line) printf("fast: SA_FAST_AICA=line: the sound side also runs by the CPU's instructions\n");
         }
@@ -1343,10 +1499,29 @@ booted:
     /* SA_WARP_SCRIPT / SA_WARP (the warp machine), SA_REPLAY (pokes, arrivals, hash lines), SA_WARP_SHADOW */
     int datarun = datarun_open(getenv("SA_REPLAY"), g_flog);
     if (warpbot && !warpbot_init()) warpbot = 0;
+    const int chaos7 = !getenv("SA_REPLAY") && chaos7bot_init();
     /* SA_SCENELOG=path: the run's scene map, every frame classified as movie, cutscene, gameplay,
      * menu, loading or saving from the game's state (scenelog.c); SA_SCENELOG_RAW=path also logs
      * every change of the variables the rules read. Reads RAM only. */
     if (getenv("SA_SCENELOG")) scenelog_open(getenv("SA_SCENELOG"), getenv("SA_SCENELOG_RAW"));
+    /* SA_KEYMIX=1 (keymix_host.c): the switch mixer, the hardware test's keymix=1. Its render hook goes over every other,
+     * and these two change the hook during the run */
+    if (env_on("SA_KEYMIX") && (render_sparse || bot_shots)) {
+        fprintf(stderr, "SA_KEYMIX does not go with SA_RENDER_SPARSE or SA_BOT_SHOTS\n");
+        return 1;
+    }
+    const int mixer = keymix_host_start(), mixing = mixer ? keymix_counts() : 0;
+    if (mixer && g_flog) { /* as the 3DS log has them: load_replay has to know of a recording made so */
+        char line[1024];
+        for (int i = 0; i < KEYMIX_LINES; i++)
+            if (keymix_say(i, line, sizeof line)) fprintf(g_flog, "%s\n", line);
+    }
+    const int mixed = mixing > g_replay_mixed ? mixing : g_replay_mixed;
+    if (mixed > g_replay_without && getenv("SA_REPLAY")) {
+        g_replay_without = mixed;
+        printf("keymix: %sthe checkpoints compare %s\n", mixing ? "" : "this session was recorded with switches mixed: ",
+               mixed > 1 ? "sound RAM alone" : "main and sound RAM, not the CPU's hash");
+    }
     if (getenv("SA_FRONTLOG") && (g_front_file = fopen(getenv("SA_FRONTLOG"), "w")) != NULL) {
         g_front_log.on = 1;
         g_front_log.hook = front_hook;
@@ -1387,6 +1562,7 @@ booted:
         if (press_start40 && f < 2500 && (f % 40) >= 30 && (f % 40) < 36) in.buttons |= DC_BTN_START;
         if (getenv("SA_HOLD") && f >= 250) in.buttons |= (u16)strtol(getenv("SA_HOLD"), NULL, 0);
         if (warpbot) warpbot_input(f, &in);
+        if (chaos7) chaos7bot_input(f, &in);
         if (fps60_mode() == FPS60_ADAPTIVE) { /* the wishes for field f, before it runs */
             if (getenv("SA_REPLAY")) datarun_fps60_input((u32)f);
             for (; g_fwant_i < g_fwant_n && g_fwant[g_fwant_i].frame <= (u32)f; g_fwant_i++)
@@ -1542,6 +1718,7 @@ booted:
         if (fps60_sites_at && f + 1 == fps60_sites_at) fps60_sites_dump();
         host_vmu_frame((u32)(f + 1));
         scenelog_frame((u32)(f + 1));
+        keymix_host_field((u32)(f + 1)); /* SA_KEYMIX_LOG */
         if (g_dn_on) dn_field((u32)(f + 1), dc_stats()->renders);
         if (g_front_file) front_field((u32)(f + 1));
         if (bottom_track) hud_split_frame((u32)(f + 1));
@@ -1551,7 +1728,7 @@ booted:
         for (u32 k = 0; k < nrh; k++) { /* compare with the recorded session at every listed frame */
             u32 h[3];
             dc_state_hash(&h[0], &h[1], &h[2]);
-            int ok = h[0] == rh[k].h[0] && h[1] == rh[k].h[1] && h[2] == rh[k].h[2];
+            int ok = replog_hash_ok(&rh[k], h[0], h[1], h[2], g_replay_without);
             printf("replay check frame %u: %s\n", (unsigned)(f + 1), ok ? "match" : "MISMATCH");
             if (!ok) {
                 printf("  recorded %08X %08X %08X, replay %08X %08X %08X (differ:%s%s%s)\n", rh[k].h[0], rh[k].h[1],
@@ -1599,27 +1776,35 @@ booted:
                         (double)dc_stats()->emu_cycles / DC_CPU_HZ);
         }
         if (statelog) {
-            u32 hc, hr, ha, ht, hx;
-            dc_state_hash(&hc, &hr, &ha);
-            dc_extra_hash(&ht, &hx);
             if (f == 0) {
                 FILE *rf = fopen("build/host/ram_f0.bin", "wb");
                 if (rf) { fwrite(g_ram, 1, 16u << 20, rf); fclose(rf); }
             }
             /* ta/ex: the TA stream and the state the first three hashes do not cover (dc_hw.h) */
-            printf("state %d %08X %08X %08X pc %08X ta %08X ex %08X\n", f, hc, hr, ha, g_cpu.pc, ht, hx);
+            hid_mask(1); /* SA_HIDDEN_MASK=1 */
+            if (line_new) {
+                DcLineHash l;
+                dc_line_hash(&l);
+                printf("state %d %08X %08X %08X pc %08X ta %08X ex %08X\n", f, l.cpu, l.ram, l.aram, g_cpu.pc, l.ta, l.ex);
+            }
+            if (line_old) {
+                u32 hc, hr, ha, ht, hx;
+                dc_state_hash(&hc, &hr, &ha);
+                dc_extra_hash(&ht, &hx);
+                printf("%sstate %d %08X %08X %08X pc %08X ta %08X ex %08X\n", line_new ? "old" : "", f, hc, hr, ha, g_cpu.pc, ht, hx);
+            }
+            hid_mask(0);
             if (statelog_regs) { /* the CPU's registers without its instruction count (the A/B of a speed change) */
-                u32 w[64] = {0}, h = 2166136261u;
+                u32 w[72] = {0};
                 memcpy(w, g_cpu.r, 16 * 4);
                 memcpy(w + 16, g_cpu.r_bank, 8 * 4);
                 w[24] = g_cpu.gbr; w[25] = g_cpu.vbr; w[26] = g_cpu.ssr; w[27] = g_cpu.spc; w[28] = g_cpu.sgr;
                 w[29] = g_cpu.dbr; w[30] = g_cpu.mach; w[31] = g_cpu.macl; w[32] = g_cpu.sr; w[33] = g_cpu.pr;
                 w[34] = g_cpu.pc; w[35] = g_cpu.fpscr; w[36] = g_cpu.fpul;
                 memcpy(w + 37, g_cpu.fr, 16 * 4);
-                memcpy(w + 53, g_cpu.xf, 8 * 4); /* (w holds 64 words: xf 0-7 here, 8-15 below) */
-                for (int i = 0; i < 64; i++) h = (h ^ w[i]) * 16777619u;
-                for (int i = 8; i < 16; i++) h = (h ^ g_cpu.xf[i]) * 16777619u;
-                printf("regs %d %08X\n", f, h);
+                memcpy(w + 53, g_cpu.xf, 16 * 4);
+                if (hid_masking()) memset(w + 36, 0, 13 * 4); /* FPUL and fr0-fr11: no row sets them */
+                printf("regs %d %08X\n", f, state_hash(w, 72));
             }
         }
         if (getenv("SA_RAM_DUMP") && f + 1 == atoi(getenv("SA_RAM_DUMP"))) {
@@ -1750,8 +1935,18 @@ booted:
         stephash_close();
     }
     writers_close();
+    const long tri_bad = env_on("SA_TRIFAR_SHADOW") ? tri_shadow_report() : 0;
+    const long hid_bad = env_on("SA_HIDDEN_SHADOW") ? hid_shadow_report() : 0;
+    const long pair_bad = pair_check_close();
     irqsync_report();
     if (g_fast) fast_report(host_print_line);
+    if (g_fast_step_hook) printf("fast: step waits: %llu (SA_FAST_EPOINTS)\n", (unsigned long long)g_step_waits);
+    /* (a mixed run ends with a switch on or off, as its pattern falls: what was counted says that the rule ran) */
+    if (g_trifar_on || g_trifar_run || g_trifar_skipped)
+        printf("fast: trifar: %u candidate triangles run, %u stepped over\n", g_trifar_run, g_trifar_skipped);
+    if (g_hidden_on || g_hidden_left || g_hidden_ran)
+        printf("fast: hidden: %u pieces left out, %u refused by a check, %u inverses left out\n", g_hidden_left, g_hidden_ran,
+               g_hidden_inv);
     printf("cpu: lost fields %u, illegal instructions outside main RAM %u\n", cpu_lost_fields(), g_illegal_out);
     if (lagstep_mode()) {
         const LagStats *ls = lagstep_stats();
@@ -1835,6 +2030,10 @@ booted:
                frames > 0 ? (double)g_func_stats.entries / frames : 0.0, (unsigned long long)g_func_stats.gotos,
                frames > 0 ? (double)g_func_stats.gotos / frames : 0.0, (unsigned long long)g_func_stats.leaves,
                (unsigned long long)g_func_stats.picks, (unsigned long long)g_func_stats.fails);
+    if (g_whole_row_count) {
+        char line[200];
+        if (whole_say(line, sizeof line)) printf("%s\n", line);
+    }
     if (g_front_file) {
         const RecompFrontLog *f = &g_front_log;
         printf("front log: slow lookups that found the slot empty %llu, holding another PC %llu; slots emptied by"
@@ -1943,5 +2142,8 @@ booted:
             printf("replay: the checkpoints differ because the start-up image is not the one this recording was made on\n");
         if (fl_bad || d_bad) return 3;
     }
+    if (tri_bad) return 5; /* SA_TRIFAR_SHADOW: a candidate stepped over that mattered */
+    if (hid_bad) return 5; /* SA_HIDDEN_SHADOW: a piece that leaves something else than its row says */
+    if (pair_bad) return 6; /* SA_PAIRS_FORGE */
     return trace_lost ? 4 : 0; /* 4: SA_TRACE_BLOCKS could not be written */
 }

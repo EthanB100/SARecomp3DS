@@ -1,0 +1,100 @@
+# The routines that tools/recomp/sh4gen_whole.py translates in one piece (source/core/whole.h), dearest first.
+#
+#   fn ADDRESS              an entry. After #: what its blocks cost, in ms a picture on the New 3DS, counted by a model on 40
+#                           pictures of five slow acts (the mean), or how often three of these acts called it; its length in
+#                           instructions.
+#   inside ADDRESS GOES ..  a native begins there, inside a routine of the list, and the game goes on at one of the others.
+#   again ADDRESS OTHER     a call that comes back at ADDRESS (its return address) may come back at OTHER instead: a native
+#                           ends in two places.
+#
+# Not here: 8C02D2E0 and 8C638FF0 take their caller's words off the stack, and no routine with a sync point
+# (source/core/fast/fast_sync.def) inside can be. 8C0986CC (.295, 33) is the walk over the tasks: all it does is call unknown
+# code, the whole game runs inside it, and the hardware test keeps a clock at its return address. A routine leaves the list
+# by its line being taken out.
+fn 8C029B00  # .688, 1121
+fn 8C057B00  # .514, 582, calls itself
+fn 8C028BFE  # .468, 247
+fn 8C654DA0  # .437, 602
+fn 8C07A49C  # .313, 1112
+fn 8C052518  # .290, 376
+fn 8C02F63C  # .275, 205
+fn 8C655560  # .261, 315
+fn 8C036BC0  # .261, 377, calls itself
+fn 8C0522C0  # .259, 246
+fn 8C029400  # .228, 773
+fn 8C040784  # .222, 86, calls itself
+fn 8C02F5E0  # .216, 46
+fn 8C05FE10  # .206, 216
+fn 8C0B22B6  # .149, 457
+fn 8C605568  # .141, 47
+fn 8C03339E  # .137, 204
+fn 8C040150  # .133, 44
+fn 8C086928  # .129, 582
+fn 8C040612  # .129, 32
+fn 8C05902A  # .126, 61
+fn 8C057A80  # .122, 50
+fn 8C038D00  # .121, 66
+fn 8C63EF78  # .121, 305
+fn 8C0400A0  # .119, 44
+fn 8C073018  # .118, 2041
+fn 8C03357A  # .111, 45
+fn 8C6398BC  # .104, 230
+fn 8C033A10  # .104, 312
+fn 8C09C100  # .102, 204
+fn 8C099478  # .101, 19
+fn 8C036F12  # .098, 10
+fn 8C63EEB4  # .094, 66
+fn 8C0287A0  # .094, 362
+fn 8C03FF90  # .094, 64
+fn 8C608C0C  # .090, 9
+fn 8C051E56  # .081, 135
+fn 8C63F778  # .076, 261
+fn 8C0520C8  # .074, 186
+fn 8C6107F0  # .074, 444
+fn 8C0BF342  # .071, 328
+fn 8C01995E  # .067, 136
+fn 8C055F40  # .065, 537
+fn 8C606948  # .064, 41
+fn 8C10CF48  # .060, 29
+fn 8C0592A4  # .059, 33
+fn 8C078DF0  # .058, 55
+fn 8C09C2E0  # .057, 200
+
+# Small routines that the ones above call. Their own cost is little; every call to one that stays with the blocks goes the long
+# way out and back (whole.c out_loop). After #: such calls in 7,476 fields of Sky Deck 3, Final Egg 2 and Speed Highway 3;
+# its length.
+fn 8C055C8E  # 784,791, 6
+fn 8C0405A4  # 776,718, 7
+fn 8C10E4D0  # 752,597, 10
+fn 8C02CF68  # 645,972, 4
+fn 8C027360  # 388,384, 33
+fn 8C03FEB8  # 323,771, 29
+fn 8C02CFC0  # 215,324, 35
+fn 8C058374  # 188,712, 27
+fn 8C6069C8  # 122,465, 44
+fn 8C6064F0  # 116,725, 48
+fn 8C028666  # 94,335, 109
+fn 8C638DEC  # 83,760, 13
+fn 8C60ED30  # 80,896, 13
+fn 8C02E7E4  # 72,268, 19
+fn 8C6068E4  # 48,348, 9
+fn 8C63A820  # 46,893, 49
+fn 8C10CF98  # 32,713, 29
+fn 8C03FF2C  # 29,771, 50
+fn 8C606B96  # 20,066, 9
+fn 8C056652  # 19,911, 19
+fn 8C058C7C  # 17,636, 15
+fn 8C042DC4  # 17,636, 2
+fn 8C638FD0  # 15,857, 13
+fn 8C04F7E0  # 16,144, 7
+fn 8C05689C  # 14,743, 11
+fn 8C099440  # 14,743, 19
+fn 8C056866  # 14,743, 9
+fn 8C0406A0  # 7,237, 32
+fn 8C0582E0  # 6,926, 71
+fn 8C049A4E  # 5,661, 6
+
+inside 8C028C6A 8C028C72            # the list walk (game_native.c gn_listd)
+inside 8C029BA0 8C029BA6            # the list walk (gn_liste)
+inside 8C057C1C 8C057C2C            # the key search (gn_keys)
+again 8C029C76 8C029BF6             # the triangle filter: the push goes on at the head of the loop (matrix_native.c)

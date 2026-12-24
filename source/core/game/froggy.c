@@ -333,10 +333,7 @@ int froggy_decode(const u8 *block, u32 nblock, const u8 *pvmd, u32 npvm, Froggy 
         }
         f->ncorners = c;
         f->ntris = c / 3;
-        /* the pivot: the middle of the corners' box along the body (x), across it (z) and in height (y), so that his
-         * whole outline, tail to nose, is centred on the axis seen from the side and from the front (the model's own
-         * origin lies in his chest, 29% of the way from the nose: turning about it, the long legs swung far out on
-         * one side); the size */
+        /* the pivot: the middle of what is seen of him (froggy.h); the size: the corners' box */
         f32 lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
         for (u32 i = 0; i < c; i++) {
             const f32 *p = f->vpos[f->cvert[i]];
@@ -345,7 +342,9 @@ int froggy_decode(const u8 *block, u32 nblock, const u8 *pvmd, u32 npvm, Froggy 
                 if (p[r] > hi[r]) hi[r] = p[r];
             }
         }
-        for (int r = 0; r < 3; r++) f->pivot[r] = (lo[r] + hi[r]) * 0.5f;
+        f->pivot[0] = FROG_AXIS_X;
+        f->pivot[1] = FROG_AXIS_Y;
+        f->pivot[2] = FROG_AXIS_Z;
         f->size = hi[0] - lo[0];
         if (hi[1] - lo[1] > f->size) f->size = hi[1] - lo[1];
         if (hi[2] - lo[2] > f->size) f->size = hi[2] - lo[2];
@@ -379,14 +378,14 @@ Froggy *froggy_load(char *why, u32 nwhy) {
     u32 h = 0;
     if (!ok_blk) snprintf(why, nwhy, "the main program (1ST_READ.BIN) could not be read");
     else if ((h = frog_fnv(blk, FROG_BLOCK_SIZE)) != FROG_BLOCK_FNV)
-        snprintf(why, nwhy, "the model's bytes differ from PAL v1.003's (hash %08X, expected %08X)", (unsigned)h,
-                 (unsigned)FROG_BLOCK_FNV);
+        snprintf(why, nwhy, "the model's bytes differ from the European release's (hash %08X, expected %08X)",
+                 (unsigned)h, (unsigned)FROG_BLOCK_FNV);
     else if (!ok_prs) snprintf(why, nwhy, "the texture file %s could not be read", FROG_PVM_PATH);
     else if (nprs > (1u << 20) || !(dec = (u8 *)malloc(FROG_PVM_SIZE + 64)))
         snprintf(why, nwhy, nprs > (1u << 20) ? "the texture file is too large" : "out of memory");
     else if ((m = prs_decompress(prs, nprs, dec, FROG_PVM_SIZE + 64)) != FROG_PVM_SIZE ||
              (h = frog_fnv(dec, m)) != FROG_PVM_FNV)
-        snprintf(why, nwhy, "the textures differ from PAL v1.003's (%u bytes, hash %08X)", (unsigned)m,
+        snprintf(why, nwhy, "the textures differ from the European release's (%u bytes, hash %08X)", (unsigned)m,
                  (unsigned)frog_fnv(dec, m));
     else if (!(f = (Froggy *)malloc(sizeof *f))) snprintf(why, nwhy, "out of memory");
     else if (!froggy_decode(blk, FROG_BLOCK_SIZE, dec, m, f, why, nwhy)) {
@@ -401,12 +400,6 @@ Froggy *froggy_load(char *why, u32 nwhy) {
 
 f32 froggy_angle(u64 ms) { return (f32)(ms % FROG_TURN_MS) * (2.0f * FROG_PI / (f32)FROG_TURN_MS); }
 
-u32 froggy_step(u64 ms, u32 steps) { return steps ? (u32)((ms % FROG_TURN_MS) * steps / FROG_TURN_MS) : 0u; }
-
-f32 froggy_step_angle(u64 ms, u32 steps) {
-    return steps ? (f32)froggy_step(ms, steps) * (2.0f * FROG_PI / (f32)steps) : froggy_angle(ms);
-}
-
 int froggy_scene(s32 level, s32 act, s32 character) {
     if (level == FROG_LEVEL) return FROG_SAND_HILL;
     if (character != 7) return FROG_NONE;
@@ -416,18 +409,13 @@ int froggy_scene(s32 level, s32 act, s32 character) {
     return FROG_NONE;
 }
 
-void froggy_place(int scene, f32 *cx, f32 *cy, f32 *size_px) {
-    int big = scene == FROG_BIG_STAGE;
-    *cx = big ? FROG_BIG_CX : FROG_CX;
-    *cy = big ? FROG_BIG_CY : FROG_CY;
-    *size_px = big ? FROG_BIG_SIZE_PX : FROG_SIZE_PX;
+void froggy_place(int hud_here, f32 *cx, f32 *cy, f32 *size_px) {
+    *cx = hud_here ? FROG_HUD_CX : FROG_CX;
+    *cy = hud_here ? FROG_HUD_CY : FROG_CY;
+    *size_px = hud_here ? FROG_HUD_SIZE_PX : FROG_SIZE_PX;
 }
 
-u32 froggy_transform(const Froggy *f, f32 angle, FrogVert *out) {
-    return froggy_transform_at(f, angle, FROG_CX, FROG_CY, FROG_SIZE_PX, out);
-}
-
-u32 froggy_transform_at(const Froggy *f, f32 angle, f32 cx, f32 cy, f32 size_px, FrogVert *out) {
+u32 froggy_transform(const Froggy *f, f32 angle, f32 cx, f32 cy, f32 size_px, FrogVert *out) {
     /* view = tilt (about x) after the turn (about y) */
     const f32 t = FROG_TILT_DEG * (FROG_PI / 180.0f), ct = cosf(t), st = sinf(t), ca = cosf(angle), sa = sinf(angle);
     const f32 V[9] = {ca, 0.0f, sa, st * sa, ct, -st * ca, -ct * sa, st, ct * ca};

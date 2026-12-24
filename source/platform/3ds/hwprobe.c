@@ -1,4 +1,5 @@
-/* Hardware-test probes (config probe=1; docs/CONSOLE_TESTING.md "Probes"). One call from main.c (hwprobe_run), at boot
+/* Hardware-test probes (config probe=1; docs/CONSOLE_TESTING.md "Probes"; hwprobe_layout runs with the boot probes,
+ * without a key). One call from main.c (hwprobe_run), at boot
  * before dc_boot, in the hardware test only. Timings and rc values for decisions about thread placement
  * and cache flushes; nothing here is read by the emulation, and what it
  * allocates is freed again. Every result is one "probe: ..." line in boot.txt:
@@ -309,6 +310,50 @@ static void probe_cpu(void) {
     g_kit_buf = NULL;
     free(raw);
     hwlog_printf("probe: cpu done (sink %lu)\n", (unsigned long)(g_sink & 1));
+}
+
+/* ---- what code that never runs costs behind a branch (docs/design/code-order.md) ------------------------ */
+
+/* Lines of code (32 bytes: seven additions and a branch to the next one), far more than the 16 KB instruction cache holds, so
+ * that every line is fetched anew: 1280 one behind the other, and 640 with a line between them that this loop never runs (it
+ * belongs to the other loop: cl_gap_b and cl_gap_beq lie in one another). Both kinds put ten lines on every set (four places) of the
+ * cache that they use, so both miss as often, however the cache chooses what it throws out. If the chip fetches on behind a
+ * branch before it turns, the second kind costs more. b: turned when it is issued; beq: a taken forward branch the chip did
+ * not expect, turned when it is executed. cl_warm: 64 lines, all in the cache. */
+#define CL_LINES 640
+#define CL_7 "add r1, r1, #1\n\tadd r2, r2, #1\n\tadd r3, r3, #1\n\tadd r1, r1, #1\n\tadd r2, r2, #1\n\tadd r3, r3, #1\n\tadd r1, r1, #1\n\t"
+#define CL_LOOP(NAME, LINES, LEAVE)                                                                                   \
+    static void __attribute__((naked, noinline, aligned(32))) NAME(u32 n) {                                           \
+        (void)n;                                                                                                      \
+        __asm__ volatile("cmp r0, r0\n\tb 1f\n\t.balign 32\n1:\n\t"                                                   \
+                         ".rept " LINES "\n\t" CL_7 LEAVE " . + 4\n\t.endr\n\t"                                       \
+                         "subs r0, r0, #1\n\tbxeq lr\n\tcmp r0, r0\n\tb 1b");                                        \
+    }
+CL_LOOP(cl_row_b, "1280", "b")
+CL_LOOP(cl_row_beq, "1280", "beq")
+CL_LOOP(cl_warm_b, "64", "b")
+CL_LOOP(cl_warm_beq, "64", "beq")
+extern void cl_gap_b(u32 n), cl_gap_beq(u32 n);
+__asm__(".pushsection .text.cl_gap, \"ax\", %progbits\n\t.arm\n\t.balign 32\n"
+        "1:\n\t.rept 640\n\t" CL_7 "b . + 36\n\t" CL_7 "beq . + 36\n\t.endr\n\t"
+        "subs r0, r0, #1\n\tbxeq lr\n\tb 1b\n\t.balign 32\n\t"
+        "subs r0, r0, #1\n\tbxeq lr\n\tcmp r0, r0\n\tb 1b + 32\n\t"
+        ".global cl_gap_b\n\t.type cl_gap_b, %function\ncl_gap_b:\n\tb 1b\n\t.size cl_gap_b, . - cl_gap_b\n\t"
+        ".global cl_gap_beq\n\t.type cl_gap_beq, %function\ncl_gap_beq:\n\tcmp r0, r0\n\tb 1b + 32\n\t.size cl_gap_beq, . - cl_gap_beq\n\t"
+        ".popsection");
+
+void hwprobe_layout(void) {
+    /* the clock by a loop of 256 additions, one cycle each, and five for the turn: the boot probe's "spin" is such a turn
+     * alone and takes five (161 "MHz" at one a turn, on a chip of 804) */
+    u64 a = svcGetSystemTick();
+    __asm__ volatile("mov r3, #16384\n1:\n\t.rept 256\n\tadd r2, r2, #1\n\t.endr\n\tsubs r3, r3, #1\n\tbne 1b" ::: "r2", "r3", "cc");
+    const double mhz = 16384 * 261.0 / ((svcGetSystemTick() - a) / (double)SYSCLOCK_ARM11) / 1e6;
+    static const struct { KitFn fn; u32 lines, passes; } k[6] = {{cl_row_b, 2 * CL_LINES, 30}, {cl_gap_b, CL_LINES, 60}, {cl_warm_b, 64, 600},
+                                                                 {cl_row_beq, 2 * CL_LINES, 30}, {cl_gap_beq, CL_LINES, 60}, {cl_warm_beq, 64, 600}};
+    double c[6];
+    for (int i = 0; i < 6; i++) c[i] = kit(k[i].fn, k[i].passes, (double)k[i].lines * k[i].passes) * mhz / 1000.0;
+    hwlog_printf("probe: code cycles a line of 8 (%.0f MHz): b, in a row %.1f, over a line never run %.1f, in the cache %.1f; "
+                 "beq taken %.1f, %.1f, %.1f\n", mhz, c[0], c[1], c[2], c[3], c[4], c[5]);
 }
 
 void hwprobe_run(void) {

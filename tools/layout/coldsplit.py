@@ -2,6 +2,10 @@
 """Hot/cold splitting of GCC's ARM assembly for the generated recompiler files and the hand-written natives.
 
 usage: python -I tools/layout/coldsplit.py IN.s OUT.s [--freq F] [--edge-freq F] [--stats FILE] [--verbose]
+                                           [--order FILE] [--no-guess] [--marks]
+
+Two rules decide which blocks move: GCC's own guess (below), and, with --order, counts of the real game ("The order by
+counts", docs/design/code-order.md) for every function that has them.
 
 GCC refuses -freorder-blocks-and-partition on ARM ("not supported on this architecture": it cannot
 place literal pools for a split function), so this pass does the split on the assembly instead. The
@@ -46,7 +50,25 @@ of the instructions this pass moves out of ninja_native.c, matrix_native.c, game
 and hle.c whose block has a profile, 60-97% sit in blocks that run on more than 5% of the function's calls, and
 5-51% of all executed instructions of those files would run in the cold section. --verbose lists the functions
 left alone.
+
+The order by counts (--order FILE, made by tools/layout/blockorder.py from the finished program's runs over captured
+pictures of the game; game-derived, it stays in build/). FILE names functions by a hash of their name and their code
+(identity(): label numbers, constants and comments left out) and gives for each the blocks that run, in the order to
+place them. For such a function the guess is not asked: the blocks named stay in .text.F in that order, all others go to
+.coldtext.F. The flow of control is the text's: a block goes on to the one behind it unless it ends in a jump that is
+always taken, and whatever moves, that stays so:
+- `b<cc> .Lx` before blocks that left: turned round (`b<not cc> .Lcold`), when .Lx now comes next;
+- a jump to what now comes next goes; a block whose follower went elsewhere gets a jump to it;
+- both parts get literal pools of their own, with only the words they load, where the code does not run into them;
+- a switch table's entries whose target left point at a jump behind the dispatch.
+A function whose hash is not in FILE (its code changed since the counts were made) is split by the guess, or stays as
+GCC wrote it with --no-guess (the hand-written files): old counts cost speed, never behaviour. A function with
+something this pass does not understand is left to the same.
+
+--marks: a debug section (.debug_sablk, not loaded) says for every function its hash and where each block begins, so that
+tools/layout/blockorder.py can turn addresses back into blocks.
 """
+import hashlib
 import os
 import re
 import sys
@@ -57,6 +79,9 @@ edge_max = 0.105
 edge_freq = None
 stats_path = None
 verbose = False
+order_path = None
+guess = True
+marks = False
 pos = []
 i = 0
 while i < len(args):
@@ -70,6 +95,14 @@ while i < len(args):
         stats_path = args[i + 1]; i += 2
     elif args[i] == "--verbose":
         verbose = True; i += 1
+    elif args[i] == "--order":
+        order_path = args[i + 1]; i += 2
+    elif args[i] == "--order-id":  # the order file's hash: for make and the store of kept objects, not read here
+        i += 2
+    elif args[i] == "--no-guess":
+        guess = False; i += 1
+    elif args[i] == "--marks":
+        marks = True; i += 1
     else:
         pos.append(args[i]); i += 1
 src, dst = pos
@@ -82,6 +115,7 @@ re_block = re.compile(r'^@ BLOCK (\d+)(?:, count:(\d+) )?')
 re_label = re.compile(r'^(\.L\w+):$')
 re_data = re.compile(r'^\t\.(word|short|hword|byte|ascii|asciz|space|zero|quad|2byte|4byte|8byte)\b')
 re_ldrpool = re.compile(r'^\t(v?ldr[\w.]*)\t([^,]+), (\.L\w+)(?:\+(\d+))?(?:\t@ .*)?$')
+re_adr = re.compile(r'^\tadr\t(\w+), (\.L\w+)(?:\+(\d+))?$')  # with `ldrd rX, [the register]` behind it: a two-word constant
 re_ref = re.compile(r'\.L\w+')
 re_pred = re.compile(r'(\w+) \[(always|never|[\d.]+%)(?: \((\w+)\))?\]')
 re_branch = re.compile(r'^\tb(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)?\t(\.L\w+)$')
@@ -159,9 +193,12 @@ def presplit(body):
     if not starts or starts[0] != 0:
         return body
     out = list(body[:0])
+    behind = []  # labels behind the last block's pool
     for j, s in enumerate(starts):
         e = starts[j + 1] if j + 1 < len(starts) else len(body)
-        blk = body[s:e]
+        blk = body[s:s + 1] + behind + body[s + 1:e]
+        st["skip_labels"] = st.get("skip_labels", 0) + len(behind)
+        behind = []
         m = re_block.match(blk[0])
         num, cnt = m.group(1), m.group(2)
         while not any(l.startswith("\t.section\t") for l in blk):  # a block with a switch table is left alone
@@ -200,6 +237,14 @@ def presplit(body):
                    "@ PRED: %s [always]" % num] + tail
             num = str(fresh_block[0])
             st["presplit"] = st.get("presplit", 0) + 1
+        # a pool at the block's end with a label behind it (`b .Lskip`, the pool, `.Lskip:`, then the next `@ BLOCK`): the
+        # block's last jump leads there, so the label is the next block's and goes where that one goes
+        k = len(blk)
+        while k and (re_label.match(blk[k - 1]) or is_quiet(blk[k - 1]) or is_align(blk[k - 1])):
+            k -= 1
+        if k and blk[k - 1].startswith("\t.word\t") and j + 1 < len(starts):
+            behind = [l for l in blk[k:] if re_label.match(l)]
+            blk = blk[:k] + [l for l in blk[k:] if not re_label.match(l)]
         out.extend(blk)
     return out
 
@@ -303,6 +348,9 @@ def split_function(name, body):
             else:
                 code2.append(l)
         info.append(dict(code=code2, pool=pool, count=counts[bi], pinned=table))
+    # a jump to a label among the pools would lead to whatever the other blocks leave behind that pool
+    if any(is_insn(l) and re_branch.match(l) and re_branch.match(l).group(1) in pools for b in info for l in b["code"]):
+        return skip("a jump behind a pool")
     # blocks that cannot move: switch dispatch and switch targets, pc-relative constructs other than
     # literal-pool loads, unknown directives
     for b in info:
@@ -475,6 +523,435 @@ def split_function(name, body):
     return hot, cold
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# The order by counts (--order, --marks)
+
+ORDER_FORMAT = "sablk 1"  # part of every hash: change it when blocks() cuts a function differently
+re_cond = re.compile(r'^\tb(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)\t(\.L\w+)$')
+re_jump = re.compile(r'^\tb\t(\.L\w+)$')
+re_entry = re.compile(r'^(\t\.(byte|2byte|4byte|word|hword|short)\t\()(\.L\w+)-(\.L\w+)-4\)/4$')
+re_dispatch = re.compile(r'^\tadd\tpc, pc, \w+, lsl #2$')
+re_clone = re.compile(r'\.(constprop|isra|part|lto_priv)\.\d+')
+INVERSE = dict(eq="ne", ne="eq", cs="cc", cc="cs", hs="lo", lo="hs", mi="pl", pl="mi", vs="vc", vc="vs", hi="ls", ls="hi",
+               ge="lt", lt="ge", gt="le", le="gt")
+
+
+class Left(Exception):
+    """a function this pass leaves alone, and why"""
+
+
+def is_align(l):
+    return l.startswith("\t.align") or l.startswith("\t.p2align")
+
+
+def is_quiet(l):
+    """a comment or an empty line"""
+    return not l or l.startswith("@") or l.startswith("\t@")
+
+
+def blocks(body):
+    """[(first line, the line of its `@ BLOCK` comment or None)] of the function's blocks: GCC's, and the code behind a
+    literal pool in the middle of one (presplit() above) as a block of its own."""
+    out = []
+    insec = pool = False
+    n = len(body)
+    k = 0
+    while k < n:
+        l = body[k]
+        if re_block.match(l):
+            out.append((k + 1, k))
+            pool = False
+        elif l.startswith("\t.section\t"):
+            insec = l.split("\t")[2].startswith(".rodata")
+        elif insec or is_quiet(l) or is_align(l):
+            pass
+        elif l.startswith("\t.word\t"):
+            pool = True
+        elif pool:  # a label or code behind a pool: labels that belong to more of it are passed
+            j = k
+            while j < n and (re_label.match(body[j]) or is_quiet(body[j]) and not re_block.match(body[j]) or is_align(body[j])):
+                j += 1
+            if j < n and body[j].startswith("\t.word\t"):
+                k = j
+                continue
+            if j >= n or re_block.match(body[j]):
+                k = j
+                continue
+            out.append((k, None))
+            pool = False
+        k += 1
+    return out
+
+
+def identity(name, body, nblocks):
+    """The function's hash: its name and code, without what a change elsewhere in the file moves (label numbers, the
+    numbers of clones, constants, comments with GCC's guesses)."""
+    num = {}
+
+    def lab(m):
+        return "L%d" % num.setdefault(m.group(0), len(num))
+
+    h = hashlib.sha256(("%s\n%s\n%d\n" % (ORDER_FORMAT, re_clone.sub(r".\1", name), nblocks)).encode("utf-8", "surrogateescape"))
+    keep = []
+    for l in body:
+        if l.startswith("@"):
+            if re_block.match(l):
+                keep.append("#")
+            continue
+        m = re_ldrpool.match(l)
+        if m:
+            keep.append("%s %s P" % (m.group(1), m.group(2)))
+            continue
+        c = l.find("@")
+        if c >= 0:
+            l = l[:c].rstrip()
+        if not l or l.startswith("\t.word\t") or is_align(l) or l.isspace():
+            continue
+        if "." in l:
+            l = re_clone.sub(r".\1", re_ref.sub(lab, l))
+        keep.append(l)
+    h.update("\n".join(keep).encode("utf-8", "surrogateescape"))
+    return h.hexdigest()[:16]
+
+
+class Block:
+    __slots__ = ("code", "labels", "table", "last", "kind", "to", "size", "head")
+
+
+def understand(name, body, starts):
+    """(the blocks, {pool label: (words of its pool, index)}), or Left."""
+    B, pools, behind = [], {}, []
+    for j, (s, head) in enumerate(starts):
+        e = starts[j + 1] if j + 1 < len(starts) else None
+        e = len(body) if e is None else e[1] if e[1] is not None else e[0]
+        b = Block()
+        b.code, b.table, b.head = [x + ":" for x in behind], None, body[head] if head is not None else "@ BLOCK (behind a pool)"
+        pool, behind = None, []
+        k = s
+        while k < e:
+            l = body[k]
+            if l.startswith("\t.section\t"):
+                z = k + 1
+                while z < e and not body[z].startswith("\t.section\t"):
+                    z += 1
+                c = [x for x in b.code if not is_quiet(x)]
+                if not l.startswith("\t.section\t.rodata") or z >= e or body[z] != "\t.section\t.text." + name \
+                        and body[z] != '\t.section\t.text.%s,"ax",%%progbits' % name:
+                    raise Left("another section inside")
+                if b.table or pool is not None or len(c) < 3 or c[-1] != "\tnop" or not re_label.match(c[-2]) or not re_dispatch.match(c[-3]):
+                    raise Left("a switch of another form")
+                index = c[-3].split(", ")[2]
+                load = next((x for x in reversed(c[:-3]) if re.match(r"\tldr(b|h|sh|sb)?\t%s, " % index, x)), "\tldrsb")
+                if load.startswith("\tldrsb"):  # a way lies before the switch. The assembler takes 128 to 255 for such a byte too, a wrong way
+                    raise Left("a switch table with signed bytes")
+                anchor = re_label.match(c[-2]).group(1)
+                for x in body[k + 1:z]:
+                    m = re_entry.match(x)
+                    if not (m and m.group(4) == anchor or re_label.match(x) or is_quiet(x) or is_align(x)):
+                        raise Left("a switch table of another form")
+                b.table = dict(lines=body[k:z], anchor=anchor)
+                k = z + 1
+                continue
+            if l.startswith("\t.word\t"):
+                if pool is None:
+                    pool, at = [], []
+                    while b.code and (re_label.match(b.code[-1]) or is_align(b.code[-1]) or is_quiet(b.code[-1])):
+                        x = b.code.pop()
+                        if re_label.match(x):
+                            at.append(x)
+                    for x in at:
+                        pools[x[:-1]] = (pool, 0)
+                pool.append(l)
+            elif pool is not None:
+                if re_label.match(l):
+                    pools[l[:-1]] = (pool, len(pool))
+                elif not (is_quiet(l) or is_align(l)):
+                    raise Left("a line in a pool: " + l.strip()[:20])
+            else:
+                b.code.append(l)
+            k += 1
+        if pool is not None and j + 1 < len(starts):  # labels behind the pool (`b .Lskip`, the pool, `.Lskip:`) are the next block's
+            behind = [x for x, (p, at) in pools.items() if p is pool and at == len(pool)]
+            for x in behind:
+                del pools[x]
+        B.append(b)
+    where = {}
+    for i, b in enumerate(B):
+        b.labels, b.last, b.size, inasm = [], None, 0, False
+        for q, l in enumerate(b.code):
+            if is_quiet(l) or is_align(l):
+                continue
+            m = re_label.match(l)
+            if m:
+                if b.table and m.group(1) == b.table["anchor"]:
+                    continue
+                if b.last is not None:
+                    raise Left("a label inside a block")
+                b.labels.append(m.group(1))
+                where[m.group(1)] = i
+                continue
+            if l in ASM_WRAP or inasm and l.strip() in (".arm", ".syntax unified"):
+                inasm = l == "\t.syntax divided" or inasm and l != "\t.syntax unified"
+                continue
+            t = l.strip()
+            if re.match(r"^\d+:$", t) and inasm:
+                continue
+            if t.startswith(".") and not t.startswith(".inst\t"):
+                raise Left("a directive: " + t.split("\t")[0][:20])
+            if not l.startswith("\t") and not inasm:
+                raise Left("a line of another form")
+            ops = re.sub(r"\{[^}]*\}", "{}", t)
+            m = re_adr.match(l)
+            if m and not any(re.match(r"\tldrd\t\w+, \[%s\]$" % m.group(1), x) for x in b.code[q + 1:q + 2]):
+                raise Left("the address of a constant")
+            if re.search(r"\bpc\b", ops) and not re.match(r"^ldr\w*\tpc, \[(?!pc)", ops) \
+                    and not (b.table and re_dispatch.match(l)) or t.startswith("adr") and not m:
+                raise Left("the program counter as an operand")
+            m = pool_load(l)
+            if m and m[2] not in pools or not m and any(r in pools for r in re_ref.findall(l)):
+                raise Left("a pool used in another way")
+            b.size += 4 * (1 + t.count(";"))
+            b.last = (q, inasm)
+    n = len(B)
+    for i, b in enumerate(B):
+        l = b.code[b.last[0]] if b.last else ""
+        c = None if not b.last or b.last[1] or b.table else re_cond.match(l) or re_jump.match(l)
+        b.to = c.group(c.lastindex) if c else None
+        b.kind = "end" if b.table else ("cond" if c.lastindex == 2 else "jump") if c else "end" if b.last and uncond_end(l) else "fall"
+        if b.to is not None and b.to not in where:
+            raise Left("a jump out of the function's blocks")
+        if b.kind == "cond" and i + 1 == n:
+            raise Left("the last block runs on")
+        if b.table:
+            for x in b.table["lines"]:
+                m = re_entry.match(x)
+                if m and m.group(3) not in where:
+                    raise Left("a switch to a place outside")
+    return B, pools, where
+
+
+def pool_load(l):
+    """(instruction, register, pool label, bytes behind it, words) of a load from a literal pool or of a two-word constant's address"""
+    m = re_adr.match(l)
+    if m:
+        return "adr", m.group(1), m.group(2), int(m.group(3) or 0), 2
+    m = re_ldrpool.match(l)
+    if m:
+        op, reg = m.group(1), m.group(2)
+        return op, reg, m.group(3), int(m.group(4) or 0), 2 if op.startswith("vldr") and reg.startswith("d") or op == "ldrd" else 1
+
+
+def reach(op):
+    """bytes from a load to its word: the instruction's own limit, less a margin"""
+    return 960 if op.startswith("vldr") or op == "adr" else 200 if op in ("ldrd", "ldrh", "ldrsh", "ldrsb") else 3950
+
+
+def place(B, pools, where, seq, mark, tables):
+    """The lines of one part of the function: the blocks of seq one behind the other, with literal pools of its own.
+    The switch tables go to tables (block: lines)."""
+    def label(i):
+        if not B[i].labels:
+            B[i].labels.append(new_label())
+        return B[i].labels[0]
+
+    # 1. every block's last instruction for what now comes behind it
+    items = []  # per block: [lines, jump added or None, whether nothing runs out of its end]
+    for k, i in enumerate(seq):
+        b = B[i]
+        nx = seq[k + 1] if k + 1 < len(seq) else None
+        code, add = b.code, None
+        if b.kind == "jump" and nx is not None and where[b.to] == nx:
+            code = [l for q, l in enumerate(code) if q != b.last[0]]
+            st["dropped"] += 1
+        elif b.kind == "cond" and nx != i + 1:
+            if nx is not None and where[b.to] == nx:
+                m = re_cond.match(code[b.last[0]])
+                code = list(code)
+                code[b.last[0]] = "\tb%s\t%s" % (INVERSE[m.group(1)], label(i + 1))
+                st["turned"] += 1
+            else:
+                add = label(i + 1)
+        elif b.kind == "fall" and nx != i + 1 and i + 1 < len(B):
+            add = label(i + 1)
+        if add:
+            st["added_b"] += 1
+        items.append([code, add, bool(add) or b.kind == "end" or b.kind == "jump" and code is b.code])
+    # 2. where each block would stand without the pools: how far it is to the next place where words can stand
+    size = [B[i].size + (4 if items[k][1] else 0) for k, i in enumerate(seq)]
+    after = []  # bytes from the end of block k to the end of the next block that nothing runs out of
+    d = 0
+    for k in reversed(range(len(seq))):
+        after.append(d)
+        d = size[k] + (0 if items[k][2] else d)
+    after.reverse()
+    loads = [sum(1 for l in items[k][0] if pool_load(l)) for k in range(len(seq))]
+    ahead = []
+    d = 0
+    for k in reversed(range(len(seq))):
+        ahead.append(d)
+        d = loads[k] + (0 if items[k][2] else d)
+    ahead.reverse()
+    # 3. the lines
+    out = []
+    pend = {}   # words -> [label, position of the first load, reach]
+    done = {}   # words -> (label, position), pools already written
+    pos_ = [0]
+
+    def words():
+        return 4 * sum(len(w) for w in pend) + 12
+
+    def deadline():
+        return min((p + r for _, p, r in pend.values()), default=1 << 40)
+
+    def dump(jump):
+        if not pend:
+            return
+        if jump:
+            lab = new_label()
+            out.append("\tb\t" + lab)
+            pos_[0] += 4
+            st["mid_pools"] = st.get("mid_pools", 0) + 1
+        two = [w for w in pend if len(w) == 2]
+        out.append("\t.align\t%d" % (3 if two else 2))
+        pos_[0] += 4 if two else 0
+        for w in two + [w for w in pend if len(w) != 2]:
+            out.append(pend[w][0] + ":")
+            out.extend(w)
+            done[w] = (pend[w][0], pos_[0])
+            pos_[0] += 4 * len(w)
+            st["pool_words"] += len(w)
+        pend.clear()
+        if jump:
+            out.append(lab + ":")
+
+    for k, i in enumerate(seq):
+        b = B[i]
+        code, add, shut = items[k]
+        out.append(b.head)
+        if mark:
+            out.append("%s_%d:" % (mark, i))
+        body = [l for l in code if not is_align(l)]
+        # labels that this block got late stand in front of everything else
+        out.extend(l + ":" for l in b.labels if l + ":" not in body)
+        fixed = len(body)
+        if b.table:  # the dispatch, its anchor and the table stay together
+            fixed = max(q for q, l in enumerate(body) if re_dispatch.match(l))
+        inasm = False
+        for q, l in enumerate(body):
+            m = None if inasm else pool_load(l)
+            if l in ASM_WRAP:
+                if l == "\t.syntax divided" and q <= fixed:  # nothing can stand inside an asm statement: look past it
+                    n = 0
+                    while q + n + 1 < len(body) and body[q + n + 1] != "\t.syntax unified":
+                        n += 1
+                    if pos_[0] + 4 * n + words() + 24 > deadline():
+                        dump(True)
+                inasm = l == "\t.syntax divided" or inasm and l != "\t.syntax unified"
+            elif not is_quiet(l) and not re_label.match(l) and not (inasm and l.strip().startswith(".")):
+                if not inasm and q <= fixed and pos_[0] + words() + (64 if q == fixed else 24) > deadline():
+                    dump(True)
+                if m:
+                    op, reg, lab, o, n = m
+                    pool, first = pools[lab]
+                    w = tuple(pool[first + o // 4:first + o // 4 + n])
+                    if o % 4 or len(w) != n:
+                        raise Left("a load past its pool")
+                    r = reach(op)
+                    if w in done and pos_[0] - done[w][1] < r:
+                        lab = done[w][0]
+                    else:
+                        if w not in pend:
+                            pend[w] = [new_label(), pos_[0], r]
+                        elif pos_[0] + r < pend[w][1] + pend[w][2]:
+                            pend[w][1], pend[w][2] = pos_[0], r
+                        lab = pend[w][0]
+                    l = "\t%s\t%s, %s" % (op, reg, lab)
+                pos_[0] += 4 * (1 + l.count(";"))
+            out.append(l)
+        if b.table:
+            later, d = {}, 0  # the targets behind the dispatch, in reach
+            for z in range(k + 1, len(seq)):
+                for l in B[seq[z]].labels:
+                    later[l] = d
+                d += size[z] + 4 * loads[z] + 16
+            far = {}
+            for l in b.table["lines"]:
+                m = re_entry.match(l)
+                if m:
+                    t = m.group(3)
+                    if later.get(t, 1 << 30) > (600 if m.group(2) == "byte" else 60000 if m.group(2) in ("2byte", "hword", "short") else 1 << 20):
+                        t = far.setdefault(t, new_label())
+                    l = "%s%s-%s-4)/4" % (m.group(1), t, m.group(4))
+                tables.setdefault(i, []).append(l)
+            for t, l in far.items():
+                out.append(l + ":")
+                out.append("\tb\t" + t)
+                pos_[0] += 4
+                st["table_jumps"] += 1
+        if add:
+            out.append("\tb\t" + add)
+            pos_[0] += 4
+        if shut and pend and k + 1 < len(seq):
+            # the next place for words is after[k] bytes on, with up to ahead[k] words more: too far for a load behind us?
+            if pos_[0] + after[k] + words() + 8 * ahead[k] + 64 > deadline():
+                dump(False)
+    dump(False)
+    return out
+
+
+def order_function(name, body, starts, seq, mark):
+    """(hot lines, cold lines) with the blocks of seq in the hot part, or Left"""
+    B, pools, where = understand(name, body, starts)
+    inhot = set(seq)
+    rest = [i for i in range(len(B)) if i not in inhot]
+    st["kept_insns"] += sum(B[i].size for i in seq) // 4
+    st["moved_insns"] += sum(B[i].size for i in rest) // 4
+    st["moved_blocks"] += len(rest)
+    tables = {}
+    hot = place(B, pools, where, seq, mark, tables)
+    cold = place(B, pools, where, rest, mark, tables) if rest else []
+    # a label that a block got only while the other part was written
+    for part, lines_ in ((seq, hot), (rest, cold)):
+        have = set(lines_)
+        miss = {i: [l for l in B[i].labels if l + ":" not in have] for i in part}
+        if any(miss.values()):
+            out, k = [], 0
+            heads = iter(part)
+            for l in lines_:
+                out.append(l)
+                if re_block.match(l) or l == "@ BLOCK (behind a pool)":
+                    out.extend(x + ":" for x in miss[next(heads)])
+            lines_[:] = out
+    # the switch tables behind the hot part, in GCC's order: the read-only data stays as it was
+    if tables:
+        for i in sorted(tables):
+            hot.extend(tables[i])
+        hot.append("\t.section\t.text." + name)
+    return hot, cold
+
+
+def sequence(text, n):
+    """"0-3,7,5" -> [0, 1, 2, 3, 7, 5]; None when it is no order of a function of n blocks"""
+    out = []
+    try:
+        for p in text.split(","):
+            a, _, z = p.partition("-")
+            out.extend(range(int(a), int(z or a) + 1))
+    except ValueError:
+        return None
+    return out if out and out[0] == 0 and len(set(out)) == len(out) and max(out) < n else None
+
+
+order = {}
+if order_path:
+    for l in open(order_path, encoding="utf-8"):
+        w = l.split()
+        if len(w) >= 3 and not l.startswith("#"):
+            order[w[0], int(w[1])] = w[2]
+st.update(turned=0, dropped=0, table_jumps=0, ordered=0, unknown=0, order_left={})
+records = []  # --marks: (function, hash, number of blocks, prefix of its marks)
+
+
 def newcode_last(code, tail):
     for l in reversed(code + tail):
         if is_insn(l):
@@ -505,15 +982,41 @@ while k < N:
         continue
     st["funcs"] += 1
     cur_name[0] = name
-    res = split_function(name, presplit(lines[j:e]))
+    body = lines[j:e]
+    res = None
+    if order or marks:
+        starts = blocks(body)
+        ident = identity(name, body, len(starts))
+        mark = ".LSB%d" % len(records) if marks else None
+        seq = order.get((ident, len(starts)))
+        if order and seq is None:
+            st["unknown"] += 1
+        seq = sequence(seq, len(starts)) if seq else None
+        if seq:
+            keep = dict((kv, st[kv]) for kv in st if isinstance(st[kv], int))
+            try:
+                res = order_function(name, body, starts, seq, mark)
+                st["ordered"] += 1
+            except Left as why:
+                st.update(keep)
+                st["order_left"][str(why)] = st["order_left"].get(str(why), 0) + 1
+                skipped_funcs.append((name, "by counts: " + str(why)))
+        if marks:
+            records.append((name, ident, len(starts), mark))
+            if res is None:
+                for i in reversed(range(len(starts))):
+                    body.insert(starts[i][0], "%s_%d:" % (mark, i))
+    if res is None:
+        res = split_function(name, presplit(body)) if guess else None
     if res is None or res[1] is None:
-        out.extend(lines[k:e]); k = e
+        out.extend(lines[k:j]); out.extend(body); k = e
         continue
     hot, cold = res
     st["split"] += 1
     out.extend(lines[k:j]); out.extend(hot)
     k = e
-    coldparts.append((name, cold))
+    if cold:
+        coldparts.append((name, cold))
 
 # the cold parts, at the end of the file: one section .coldtext.F per function F (as -ffunction-sections
 # does for .text.F), so that the link's section ordering file can place them (source/platform/3ds/textorder.ld:
@@ -529,6 +1032,35 @@ if coldparts:
         out.extend(cold)
         out.append("\t.size\t%s.cold, .-%s.cold" % (name, name))
 
+# --marks: per file "SABK", the name's length in words, the name; per function its address, its cold part's (0: none),
+# the hash, the number of blocks, and for every block its place in words from the function's start (or, with the top bit,
+# from the cold part's). A debug section by its name: the linker leaves a dropped function's address 0 in it.
+if records:
+    while out and not out[-1]:
+        out.pop()
+    at = {}
+    part = 0
+    for l in out:
+        if l.startswith("\t.section\t"):
+            part = 0x8000 if l.startswith("\t.section\t.coldtext.") else 0
+        elif l.startswith(".LSB"):
+            at[l[:-1]] = part
+    split_names = set(n for n, _ in coldparts)
+    file_name = next((l.split('"')[1] for l in lines if l.startswith("\t.file\t\"")), "?").replace("\\", "/").split("/")[-1].rsplit(".", 1)[0]
+    raw = file_name.encode() + b"\0" * (4 - len(file_name.encode()) % 4)
+    out.append('\t.section\t.debug_sablk,"",%progbits')
+    out.append("\t.align\t2")
+    out.append("\t.word\t0x4B424153, %d" % (len(raw) // 4))
+    out.append('\t.ascii\t"%s"' % "".join("\\%03o" % c for c in raw))
+    for name, ident, n, mark in records:
+        here = [mark + "_%d" % i for i in range(n)]
+        if n > 30000 or any(x not in at for x in here):
+            n, here = 0, []
+        out.append("\t.word\t%s, %s, 0x%s, 0x%s, %d" % (name, name + ".cold" if name in split_names else "0", ident[:8], ident[8:], n))
+        for i in range(0, n, 8):
+            out.append("\t.2byte\t" + ", ".join("(%s-%s)/4+%d" % (x, name + ".cold" if at[x] else name, at[x]) for x in here[i:i + 8]))
+        if n % 2:
+            out.append("\t.2byte\t0")
 open(dst, "w", encoding="utf-8", errors="surrogateescape").write("\n".join(out).rstrip("\n") + "\n")
 msg = ("coldsplit %s: %d functions, %d split, %d left alone (%s); %d blocks moved, %d of %d instructions (%.1f%%), "
        "%d branches added, %d pool words copied, %d pinned blocks, edge <= %g, freq < %g" %
@@ -540,8 +1072,14 @@ if edge_freq is not None:
     msg += ", edge-freq < %g" % edge_freq
 if st.get("presplit"):
     msg += ", %d mid-block pools cut" % st["presplit"]
+if st.get("skip_labels"):
+    msg += ", %d labels behind a pool given to the next block" % st["skip_labels"]
 if st.get("mid_pools"):
     msg += ", %d pools of copies inside long moved blocks" % st["mid_pools"]
+if order_path:
+    msg += "; by counts: %d functions, %d without (or changed since), %d left alone (%s), %d conditions turned, %d jumps gone, %d switch jumps" % (
+        st["ordered"], st["unknown"], sum(st["order_left"].values()),
+        ", ".join("%s %d" % kv for kv in sorted(st["order_left"].items(), key=lambda kv: -kv[1])) or "-", st["turned"], st["dropped"], st["table_jumps"])
 print(msg)
 if verbose:
     for n, r in skipped_funcs:

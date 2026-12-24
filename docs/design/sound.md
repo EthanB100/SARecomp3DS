@@ -64,9 +64,15 @@ changing a heard sample or a hashed field:
   most 1% (`audio_stretch`), fades at every gap, and after a cut silence until frames are short again (`calm_s`).
 - With the real-time clock, the default: wall-time production at exactly 44.1 kHz ([fast-runtime.md](fast-runtime.md),
   "The real-time sound clock").
+- The exit (`audio_exit`): libctru's `ndspExit` waits for its thread and for the DSP without a limit, so it is called
+  only when the thread sees a DSP frame within 200 ms; else the rest is left to the end of the process.
+  `tests/audio_dsp_check.c` checks it against a DSP that says nothing more.
 
 The worker runs on core 3, else 2, else 1 (`sound_core`, `start_sound` in `main.c`); `sound_core=main` keeps sound on
-the main thread. On the host `SA_WAV=out.wav` writes the mix and `SA_WAV_INDEX` its length per field.
+the main thread. libctru makes its own thread, which hands the DSP its wave buffers, on the game's core; `ndsp_core=2`
+(the `threadCreate` wrap in `audio.c`) puts it on core 2, as `auto`, the default, does on a New 3DS (on a New 3DS XL the
+sound had no more breaks that way in a replay, and none was heard in play). On the host `SA_WAV=out.wav` writes the mix
+and `SA_WAV_INDEX` its length per field.
 
 ## Debug view
 

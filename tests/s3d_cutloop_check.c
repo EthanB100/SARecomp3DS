@@ -1,11 +1,11 @@
-/* Check of the 3D build's batch loop with the cut (source/platform/3ds/s3d_cutloop.h, the code pvr_c3d.c's render job
+/* Check of 3D's batch loop with the cut (source/platform/3ds/s3d_cutloop.h, the code pvr_c3d.c's render job
  * runs; host only, no game data). The renderer's types are modelled here with the fields the loop uses, poly_batch by
  * a model that starts a batch where the state words, the list or the class change (as the real one does when the
  * mipflat and tcut flags are off), window_move as pvr_c3d.c has it.
  *
  * On random frames (polygons of the three lists with depth modes that cut in place and after their batch, classes,
- * interleaved draw orders, HUD polygons skipped, frames past the 16-bit index window, strengths 6 and 12, pop-outs 0 to
- * 0.5, thresholds 0.12 and 0) the batches the loop makes are compared with the loop without the cut (rj_build's own,
+ * interleaved draw orders, HUD polygons skipped, frames past the 16-bit index window, strengths 3 to 24 px, pop-outs 0
+ * to 0.5, thresholds 0.12 and 0, pictures 400 and 320 screen pixels wide) the batches the loop makes are compared with the loop without the cut (rj_build's own,
  * copied here):
  *   1. the one-eye view (every batch but the pieces') draws exactly the triangles of the loop without the cut, each
  *      once, from the TA's vertices; in the same order, but for cut triangles of batches that cut after their batch,
@@ -16,7 +16,10 @@
  *      in-place batch (where the parent was), else after the parent's batch and before the next batch's triangles;
  *   3. the cutter's safety stop never fired (over 0), nothing was dropped, every index is inside its buffer, the
  *      pieces' batches read the split buffer (base 0) and the parents' the TA's, and the cutter's count of cut
- *      triangles equals the parents written.
+ *      triangles equals the parents written;
+ *   4. the loop cut for the picture's own shape: its parameters (the knee and the screen rectangle in frame pixels)
+ *      equal those made here from the picture's width on the screen (640 / 400 or 640 / 320 frame pixels a pixel), so
+ *      a loop that took a fixed 400 fails on the 4:3 frames.
  * Exit code: 1 if any check failed. */
 #include "core/types.h"
 #include "core/video/ta.h"
@@ -275,6 +278,8 @@ static u32 view(const Batch *bs, u32 nb, const u16 *ib, int pair, const PvrVert 
     return n;
 }
 
+static f32 g_topw = 400.0f; /* the picture's width on the 400-pixel screen (s3d_topw: 320 with Shape = 4:3) */
+
 static void one(u32 np, u32 ntris, f32 s, f32 pop, f32 eps, f32 zc, int hud, u32 span_pct) {
     f32 zl = (1.0f + pvr_s3d_pprime(pop, s)) / zc;
     make_frame(np, ntris, zl, span_pct);
@@ -282,7 +287,7 @@ static void one(u32 np, u32 ntris, f32 s, f32 pop, f32 eps, f32 zc, int hud, u32
     memset(&j, 0, sizeof j);
     j.f = &g_f;
     j.s3d = 1;
-    j.s3d_sfull = s, j.s3d_pop = pop, j.s3d_eps = eps, j.s3d_topw = 400.0f;
+    j.s3d_sfull = s, j.s3d_pop = pop, j.s3d_eps = eps, j.s3d_topw = g_topw;
     j.frame_w = 640, j.frame_h = 480;
     const u8 *hud_skip = hud ? g_hud : NULL;
     const u32 total = g_f.n_opaque + g_f.n_punch + g_f.n_trans;
@@ -303,6 +308,16 @@ static void one(u32 np, u32 ntris, f32 s, f32 pop, f32 eps, f32 zc, int hud, u32
     r.s3d_zc = zc;
     u32 npoly = np;
     int cutting = s3d_build_cut(&j, &j.tgt, &r, npoly, hud_skip, total);
+    { /* the loop cut for the picture's own shape: its parameters are those of the picture's width on the screen (frame
+       * pixels per screen pixel = 640 / g_topw, 1.6 stretched and 2.0 in 4:3), made here independently of the loop */
+        PvrS3dCutParams want;
+        pvr_s3d_cut_setup(&want, s, zc, pop, eps, 640.0f, 480.0f, 640.0f / g_topw);
+        const PvrS3dCutParams *got = &g_work.cut.p;
+        CHECK(got->zl == want.zl && got->x0 == want.x0 && got->x1 == want.x1 && got->y0 == want.y0 &&
+                  got->y1 == want.y1,
+              "the cut's parameters are not the picture's (width %g): x %g..%g against %g..%g", (double)g_topw,
+              (double)got->x0, (double)got->x1, (double)want.x0, (double)want.x1);
+    }
     Batch *b = NULL;
     u16 *p = g_ib_cut;
     TexMemo tm = {0};
@@ -469,8 +484,9 @@ static void one(u32 np, u32 ntris, f32 s, f32 pop, f32 eps, f32 zc, int hud, u32
 int main(void) {
     u32 frames = 0;
     for (int it = 0; it < 600; it++) {
-        static const f32 ss[] = {6.0f, 12.0f, 3.0f}, pops[] = {0.0f, 0.25f, 0.5f}, zcs[] = {50.0f, 30.0f, 20.0f, 10.0f};
-        f32 s = ss[it % 3], pop = pops[(it / 3) % 3], zc = zcs[(it / 9) % 4], eps = it % 5 == 4 ? 0.0f : 0.12f;
+        static const f32 ss[] = {6.0f, 12.0f, 3.0f, 18.0f, 24.0f}, pops[] = {0.0f, 0.25f, 0.5f},
+                         zcs[] = {50.0f, 30.0f, 20.0f, 10.0f};
+        f32 s = ss[it % 5], pop = pops[(it / 5) % 3], zc = zcs[(it / 15) % 4], eps = it % 7 == 6 ? 0.0f : 0.12f;
         u32 np = 20 + rnd() % 600, nt = 100 + rnd() % 6000;
         one(np, nt, s, pop, eps, zc, it % 2, it % 4 == 0 ? 100u : it % 4 == 1 ? 20u : it % 4 == 2 ? 5u : 1u);
         frames++;
@@ -481,7 +497,17 @@ int main(void) {
     }
     g_tri_span = 2; /* large polygons of which a few triangles span: cuts waiting when the index window moves */
     for (int it = 0; it < 24; it++) {
-        one(100 + rnd() % 60, 60000, it % 3 ? 6.0f : 12.0f, (f32)(it % 3) * 0.25f, 0.12f, 30.0f, it % 2, 40u);
+        one(100 + rnd() % 60, 60000, it % 3 ? (it % 4 == 1 ? 24.0f : 6.0f) : 12.0f, (f32)(it % 3) * 0.25f, 0.12f, 30.0f,
+            it % 2, 40u);
+        frames++;
+    }
+    g_tri_span = 100;
+    g_topw = 320.0f; /* the 4:3 shape: the same strengths take 1.25 times the frame pixels */
+    for (int it = 0; it < 150; it++) {
+        static const f32 ss[] = {6.0f, 12.0f, 18.0f, 24.0f, 3.0f}, pops[] = {0.0f, 0.25f, 0.5f};
+        u32 np = 20 + rnd() % 600, nt = 100 + rnd() % 6000;
+        one(np, nt, ss[it % 5], pops[(it / 5) % 3], it % 7 == 6 ? 0.0f : 0.12f, it % 2 ? 50.0f : 20.0f, it % 2,
+            it % 4 == 0 ? 100u : it % 4 == 1 ? 20u : it % 4 == 2 ? 5u : 1u);
         frames++;
     }
     printf("s3d_cutloop: %d checks over %u frames (%u with cuts, %u cut triangles: %u in place, %u after their batch; %u "

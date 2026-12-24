@@ -307,8 +307,10 @@ if [ -n "$INSTALL" ]; then
   done
   mv -f "$N/recomp_table.c" "$D/"
   rmdir "$N"
-  for f in "$D"/recomp_*.c; do
+  for f in "$D"/recomp_*.c "$D/recomp_whole_marks.h"; do
     [ -f "$OUT/$(basename "$f")" ] || rm -f "$f"
   done
   echo "installed $(ls "$OUT"/recomp_*.c | wc -l) files into $D"
+  # the whole functions stand beside one set: the old set's are gone with it
+  [ "$UNTIMED$LINKS" != 11 ] || echo "now its whole functions: python tools/recomp/sh4recomp.py --whole tools/recomp/whole_functions.txt --out $D"
 fi

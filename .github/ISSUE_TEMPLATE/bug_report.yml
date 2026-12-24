@@ -25,14 +25,15 @@ body:
         - The app, the CIA from the Releases page (HOME Menu name "Sonic Adventure")
         - The app, built yourself
         - The hardware test (HOME Menu name "SA 3DS hardware test")
+        - The separate 3D game of 0.2.0-3d (HOME Menu name "Sonic Adventure 3D"), retired
         - The PC test runner
     validations:
       required: true
   - type: input
     id: build_id
     attributes:
-      label: Build id
-      description: "The `sys: build` line of `log.txt` or `boot.txt`."
+      label: Version
+      description: "The version you installed, as on its release page (for example 0.5.0). With the log on, better the whole `sys: build` line of `log.txt`."
     validations:
       required: true
   - type: input
@@ -62,8 +63,8 @@ body:
         the problem happen again, then attach `log.txt`. Check that it is the new one (its `sys: build` line).
 
         Never attach your save card (`vmu_a1.bin`, `vmu_a1.bak`, `vmu_a1.tmp`, `log_vmu.bin`, `log_prev_vmu.bin`,
-        `replay_vmu.bin`, a run folder's `vmu.bin`), `postpal-main-ram.bin` or a disc track, and never the whole
-        `sarecomp` folder. docs/LOGS.md says what a log holds.
+        `replay_vmu.bin`, a run folder's `vmu.bin`), `postpal-main-ram.bin`,
+        `postpal-main-ram.packed` or a disc track, and never the whole `sarecomp` folder. docs/LOGS.md says what a log holds.
   - type: checkboxes
     id: confirm
     attributes:

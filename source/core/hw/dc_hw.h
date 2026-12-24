@@ -151,11 +151,24 @@ u32 dc_cpu_hash(void);
  * whatever g_aica_mix says, so ex is the same whether audio plays or not. */
 extern int g_state_extra;
 void dc_extra_hash(u32 *ta, u32 *ex);
+#if !defined(__3DS__) || defined(SA_STATELOG)
+/* The columns of a state line: what dc_state_hash and dc_extra_hash cover, by the state lines' own hash (statehash.h):
+ * faster over the whole RAM on every field, and it sees two words that differ in their top bits only (two floats'
+ * signs), where the checkpoints' hash does not. Checkpoints keep dc_state_hash. */
+#define DC_LINE_HASH 1
+typedef struct DcLineHash { u32 cpu, ram, aram, ta, ex; } DcLineHash;
+void dc_line_hash(DcLineHash *l);
+#endif
 /* While g_state_extra: hash a 32-byte polygon FIFO parameter that went to
  * the TA without ta_area_write (ta_strip_vertex), as ta_area_write would. */
 void dc_ta_hash_fifo(const u32 *p);
+/* Host only: called at every write to the polygon FIFO, before it is hashed, while g_state_extra (NULL: nobody). The
+ * switch mixer's check (platform/host/keymix_host.c). */
+extern void (*g_ta_watch)(void);
 
 int  dc_boot(const char *content_dir, const char *gdi_path);
+/* The boot's steps, for a platform that times them for its log: called as each ends, with its name (NULL: nobody). */
+extern void (*g_boot_step)(const char *done);
 /* dc_boot from the image the preparation from the disc left in main RAM (coldboot.h), without a file. */
 int  dc_boot_ram(const char *gdi_path);
 /* The preparation from the disc (coldboot.c): main RAM as the boot ROM leaves it; dc_boot never calls it. */
@@ -188,6 +201,10 @@ void dc_pad_polled(DcInput *in);
 extern void (*g_maple_pad_hook)(DcInput *in);
 u32 dc_ta_ep_take(void);
 const DcStats *dc_stats(void);
+/* Host only (platform/host/capture.c): what of the devices' state the interrupts' handlers and the clock read, by the names
+ * of its variables: tools/layout/armsim puts it into the variables of the same names in the 3DS program. */
+typedef struct { const char *name; const void *at; u32 bytes; } DcVar;
+const DcVar *dc_state_vars(u32 *n);
 DcFramebuffer dc_framebuffer(void);
 /* Convert the current displayed framebuffer to RGBA8 (w*h pixels). */
 int dc_framebuffer_rgba(u32 *out, int max_w, int max_h, int *w, int *h);

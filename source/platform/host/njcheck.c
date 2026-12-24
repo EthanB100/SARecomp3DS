@@ -27,6 +27,7 @@
 #include "core/hw/mem.h"
 #include "core/natives/native_common.h" /* sh4_step1_body */
 #include "core/natives/ninja_native.h"
+#include "core/video/ta.h"   /* g_ta_640_other */
 
 #define NJC_STRIP 0x8C0379ACu
 #define NJC_EXIT  0x8C037A4Cu
@@ -58,10 +59,23 @@ static void ncw_report(void) {
 }
 
 static void nlt_report(void);
+static void off_report(void) {
+    printf("offscreen: %u models left out, %u triangles of them; %u triangles cut by the near plane; %u pictures of another size\n",
+           g_nj_out.models, g_nj_out.tris, g_nj_out.cuts, g_ta_640_other);
+    fflush(stdout);
+}
 
 __attribute__((constructor)) static void njc_init(void) {
     const char *m = getenv("SA_NJ_DRAW");
     if (m && *m) g_nj_draw = (int)strtol(m, NULL, 0) & NJD_BUILT;
+    const char *cl = getenv("SA_NJ_CLIP");
+    if (cl && *cl) { g_nj_clip = (int)strtol(cl, NULL, 0) & NJC_BUILT; printf("njclip: mask %d (built %d)\n", g_nj_clip, NJC_BUILT); }
+    const char *of = getenv("SA_OFFSCREEN"); /* what lies outside the picture (ninja_native.h); 0 unless named */
+    if (of && *of) {
+        g_offscreen = (int)strtol(of, NULL, 0) & NJO_BUILT;
+        printf("offscreen: mask %d (built %d)\n", g_offscreen, NJO_BUILT);
+        atexit(off_report);
+    }
     const char *k = getenv("SA_NJ_CHECK");
 #ifdef NATIVE_SELFTEST
     g_njc_on = !(k && !strcmp(k, "0"));   /* the natives' self-test builds (the native-selftest gate): on unless 0 */

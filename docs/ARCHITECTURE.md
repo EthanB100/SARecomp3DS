@@ -15,8 +15,8 @@ The design notes in `docs/design/` go deeper into each part. Terms are in [GLOSS
 
 ```
                          +------------------------------ one emulated field (dc_run_frame) -----------------+
- postpal-main-ram.bin -> | SH-4: per scanline slice  ->  lookup  -> native block | v2 block | threaded block  |
- (16 MiB snapshot)       |                             (front cache)  | function tier | idle skip | interpreter |
+ postpal-main-ram.bin -> | SH-4: per scanline slice  ->  lookup  -> native block | whole function | v2 block  |
+ (16 MiB snapshot)       |         (front cache)  | threaded block | function tier | idle skip | interpreter    |
  GDI tracks (disc)  ---> | HLE: BIOS calls, GD-ROM (read-ahead worker), Maple (pad, VMU), Holly, TMU, DMA    |
                          | TA capture -> PvrFrame at STARTRENDER -> platform renderer (citro3d / PC software) |
                          | AICA + ARM7 (the game's driver) -> sound worker thread -> audio_ctl -> ndsp         |
@@ -104,6 +104,8 @@ to ten times slower on the 3DS, so coverage only affects speed.
   of code per instruction, against 77 to 152 for v2 ([design/threaded-tier.md](design/threaded-tier.md)).
 - The function tier (`tools/recomp/sh4gen_func.py`) turns hot loops of small blocks into one C function each
   ([design/function-tier.md](design/function-tier.md)).
+- Whole functions (`tools/recomp/sh4gen_whole.py`, the fast engine only) are routines of the game as one C function each,
+  loops and calls included ([design/whole-functions.md](design/whole-functions.md)).
 
 At run time (`source/core/recomp.c`) a lookup finds the block for a PC through a front cache. Every block carries a
 hash of its code bytes, because the game's overlays reuse addresses. Any store or DMA into code is caught and forces a
@@ -119,12 +121,17 @@ or through `recomp_enter`.
 Native blocks are hand-written C for the hottest guest code, under the same contract as a generated block: the lookup
 tries them first, and a native runs only while the hashes of all its code ranges match, so a changed overlay or a mod
 simply gets none. Each is cut into segments with fixed instruction counts so it can stop exactly at a slice boundary.
-Floats are computed with the same expressions in the guest's order ([design/natives.md](design/natives.md)).
+Floats are computed with the same expressions in the guest's order ([design/natives.md](design/natives.md)). Three files
+go further, in the fast engine alone: `trifar.c`, `longline.c` and `hidden.c` leave out work that cannot change the
+game, and do not count its instructions.
 
 | File | What |
 |---|---|
 | `ninja_native.c` | the model draw: strip submit, transform, lighting, clipping |
-| `matrix_native.c` | the matrix library |
+| `matrix_native.c`, `matrix_leaf.c` | the matrix library; its short routines in a lean form |
+| `trifar.c` | what a moving sphere can hit: the triangles out of its reach are passed over |
+| `longline.c` | a very long search along a line: the points that nothing can touch are passed over |
+| `hidden.c` | the drawing work of a step that is not drawn is left out, by a table made from the disc |
 | `game_native.c`, `game_native2.c` | game loops: waits, searches, PRS decompression, collision searches, list walks, a few libm functions |
 | `shcdiv_native.c` | the compiler runtime's integer division |
 | `source/core/idle_skip.c` | proves a pass of the movie server's polling loop changes nothing and skips repeats until an interrupt ([design/idle-skip.md](design/idle-skip.md)) |
@@ -135,9 +142,10 @@ benchmark replay by one bit and changes nothing in the game.
 ## Memory on the 3DS
 
 - The 3DS maps the program image into a region that ends at `0x04000000`. A real console enforces this; Azahar does
-  not. So the emulated 16 MiB of RAM sits in the heap area at `0x08000000`, and every 3DS link checks the image against
+  not. So the emulated 16 MiB of RAM sits in the heap area, and every 3DS link checks the image against
   `source/platform/3ds/image_limit.ld`.
-- Three lookup tables sit at fixed heap addresses so generated code can build their bases with one instruction
+- Its address there is `0x0C000000`, the Dreamcast's own: an access clears the mirror bits of the game's address and has the
+  pointer. Three lookup tables sit at fixed heap addresses so generated code can build their bases with one instruction
   ([design/fixed-tables.md](design/fixed-tables.md)).
 - In the New 3DS's 124 MB mode, image, heap and linear memory must fit in 126,976 KiB. The generated code's size budget
   comes from that ([BUILDING.md](BUILDING.md)).
@@ -156,7 +164,8 @@ to the platform at STARTRENDER ([design/rendering.md](design/rendering.md)).
 - Textures in every Dreamcast format are decoded from VRAM (`pvr_tex.c`) and cached; the 3DS decodes straight into the
   GPU's tiled layout. The game's mip levels are used down to 8x8.
 - The 3DS renderer (`source/platform/3ds/pvr_c3d.c`) reads the TA's vertices in place in its shader, maps depth to the
-  frame's 1/w range, computes fog per vertex from the PVR's fog table, and stretches the picture over 400x240.
+  frame's 1/w range, computes fog per vertex from the PVR's fog table, and stretches the picture over the top screen:
+  800 dots across with the 3D slider down, two eyes of 400 with it up ([design/stereo-3d.md](design/stereo-3d.md)).
 - A picture is shown when the game points the display at it, as on a Dreamcast.
 - A NaN vertex position hangs a real 3DS GPU for good, so the shader clamps every position and the app watches its GPU
   waits.
@@ -215,6 +224,7 @@ Everything here only reads emulated memory and one disc file, so the game is nev
 | Background | the game's menu picture in its menus; elsewhere your own `.bg` pictures in `sdmc:/3ds/sarecomp/bottom/` |
 | Progress bar | the game's race display, along a route built from the act's objects |
 | Place name | the game's subtitle font |
+| Black with the top screen | in levels and fields all of this screen, the place's name and the fps too, is as dark as the game makes its whole picture, and black until a new place fades in: the game's own fades over its HUD, else black laid by the renderer (`pvr_hud_dark`, `pvr_hud.c`). The new place's name and picture come together |
 | Ring counter in the adventure fields | the game's ring sprite and digits |
 | fps | the 8x8 console font, the only place it's used |
 
@@ -305,7 +315,7 @@ Where the app could follow the Dreamcast, Sonic Adventure DX or its own taste, t
 |---|---|
 | Rings and music | The Dreamcast's: rings carry into bosses and fields, and field music restarts at area doors |
 | Video mode | The game's 60 Hz mode; its 50 Hz mode with `video=50`. Never faster than real time |
-| Picture | Stretched over the 400x240 screen; supersampling off |
+| Picture | Stretched over the whole top screen: 800 dots across with the 3D slider down (400 in an emulator), 3D with it up; supersampling off |
 | HUD | On the bottom screen, with the game's own graphics |
 | Buttons | A and B jump, X and Y act |
 | Sound | Pitch may drop by up to 1% to cover slowdowns; sound plays at any speed |

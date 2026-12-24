@@ -278,12 +278,22 @@ void sh4_init_tables(void) {
     ftrc_selfcheck();
     fsca_init();
     const size_t npat = sizeof(g_pats) / sizeof(g_pats[0]);
-    for (u32 op = 0; op < 65536; op++) {
-        g_ops[op] = op_illegal;
-        for (size_t i = 0; i < npat; i++) {
-            if ((op & g_pats[i].mask) == g_pats[i].match) { g_ops[op] = g_pats[i].fn; break; }
-        }
+    /* An opcode takes the first pattern it matches: from the last pattern to the first, each writes its own opcodes (its match
+     * and every value of its free bits), 65,000 writes in all instead of 9 million comparisons (about 0.1 s of a start). */
+    for (u32 op = 0; op < 65536; op++) g_ops[op] = op_illegal;
+    for (size_t i = npat; i-- > 0;) {
+        const u32 free_bits = ~(u32)g_pats[i].mask & 0xFFFFu, match = g_pats[i].match;
+        if (match & free_bits) continue; /* (matches nothing) */
+        u32 b = 0;
+        do { g_ops[match | b] = g_pats[i].fn; b = (b - free_bits) & free_bits; } while (b);
     }
+#ifndef __3DS__
+    for (u32 op = 0; op < 65536; op++) { /* the PC looks every opcode up as well */
+        size_t i = 0;
+        while (i < npat && (op & g_pats[i].mask) != g_pats[i].match) i++;
+        if (g_ops[op] != (i < npat ? g_pats[i].fn : op_illegal)) { dc_log("sh4: the opcode table is wrong at %04X\n", (unsigned)op); abort(); }
+    }
+#endif
 }
 
 /* ---- interrupts and main loop ----------------------------------------- */
@@ -367,7 +377,8 @@ void (*g_blk_prof_hook)(u32 pc, void *fn, s32 n, u32 next, s32 ran);
 #ifdef __3DS__
 /* Register saves of the generated code (mem.h "SA_GEN_CALL_USED", docs/design/register-saves.md). The 3DS compiles the
  * v2 and function-tier blocks with -fcall-used-r4 ... -fcall-used-r10: they keep nothing in r4-r10 for
- * their caller. The dispatcher's call below is the only non-tail call of other code into a block (natives,
+ * their caller. The dispatcher's call below, and whole.c's, which does the same for a function that waits for a call to come
+ * back, are the only non-tail calls of other code into a block (natives,
  * the idle-pass skip and the threaded tier's exit helpers reach blocks by tail calls only, and a block
  * reaches them by tail calls), so this stub saves r4-r10 once per dispatch instead of every block saving
  * what it uses on every run. 8 registers: the stack stays 8-byte aligned.

@@ -164,7 +164,7 @@ int fps60_init(int mode, int video_hz, u32 from) {
         for (size_t k = 0; k < sizeof k_code / sizeof k_code[0]; k++)
             if (fnv_ram(k_code[k].a, k_code[k].n) != k_code[k].fnv) {
                 eff = 0;
-                why = " (refused: the game's frame-rate code differs from PAL v1.003's)";
+                why = " (refused: the game's frame-rate code differs from the European release's)";
                 break;
             }
     }

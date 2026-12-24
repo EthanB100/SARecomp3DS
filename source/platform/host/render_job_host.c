@@ -26,6 +26,8 @@ static RenderJobStats g_st;
 static int g_on, g_no_ftz;
 static long long g_qf;
 static volatile unsigned g_last_us;
+static volatile double g_end_us;      /* when the last job ended: the worker's, read after the join */
+static RenderJobSpan g_span;
 static int g_unsummed;
 volatile int g_render_job_step;
 
@@ -51,7 +53,8 @@ static unsigned __stdcall rj_main(void *arg) {
         if (!InterlockedCompareExchange(&g_pending, 1, 1)) continue; /* a stale signal */
         const double t0 = now_us();
         g_fn(g_arg);
-        g_last_us = (u32)(now_us() - t0);
+        g_end_us = now_us();
+        g_last_us = (u32)(g_end_us - t0);
         InterlockedExchange(&g_pending, 0);
         SetEvent(g_done);
     }
@@ -69,6 +72,7 @@ int render_job_init(void) {
     g_quit = 0;
     g_pending = 0;
     memset(&g_st, 0, sizeof g_st);
+    memset(&g_span, 0, sizeof g_span);
     g_th = (void *)_beginthreadex(NULL, 0, rj_main, NULL, 0, NULL);
     if (!g_th) return 0;
     while (!g_started) Sleep(0);
@@ -79,8 +83,11 @@ int render_job_init(void) {
 
 void render_job_join(void) {
     if (!g_on) return;
+    const double want = g_unsummed ? now_us() : 0; /* the first join after a post: its job is wanted now */
+    int waited = 0;
     if (InterlockedCompareExchange(&g_pending, 0, 0)) {
         const double t0 = now_us();
+        waited = 1;
         while (InterlockedCompareExchange(&g_pending, 0, 0)) WaitForSingleObject(g_done, 1);
         const u32 us = (u32)(now_us() - t0);
         g_st.join_waits++;
@@ -91,6 +98,7 @@ void render_job_join(void) {
         g_unsummed = 0;
         g_st.run_us += g_last_us;
         if (g_last_us > g_st.run_max_us) g_st.run_max_us = g_last_us;
+        render_job_span_add(&g_span, g_last_us, want > g_end_us ? (u32)(want - g_end_us) : 0, waited);
     }
 }
 
@@ -112,6 +120,11 @@ void render_job_post(RenderJobFn fn, void *arg) {
 int render_job_busy(void) { return g_on && InterlockedCompareExchange(&g_pending, 0, 0); }
 
 void render_job_stats(RenderJobStats *s) { *s = g_st; }
+
+void render_job_span(RenderJobSpan *s) {
+    *s = g_span;
+    memset(&g_span, 0, sizeof g_span);
+}
 
 void render_job_state(RenderJobState *s) {
     s->on = g_on;

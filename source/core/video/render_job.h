@@ -32,6 +32,29 @@ typedef struct RenderJobStats {
     u32 stack_used;     /* the most of the worker's stack a job has used, bytes (0: not measured) */
 } RenderJobStats;
 
+/* The jobs that were joined since the last render_job_span: how long they took and how much room there was behind them.
+ * A job's rest is the time from its end to the first join after its post, the moment the emulation thread wants it: 0
+ * when that join had to wait. The least rest of a second is what the worker's core has left in its worst picture. */
+#define RENDER_JOB_TIGHT_US 3000u
+typedef struct RenderJobSpan {
+    u32 jobs;
+    u32 run_us, run_max_us;     /* their run time: the sum, the longest */
+    u32 rest_min_us;            /* the least rest (0 with no job) */
+    u32 tight;                  /* jobs with a rest under RENDER_JOB_TIGHT_US, the waited ones among them */
+    u32 waits;                  /* jobs a join waited for */
+} RenderJobSpan;
+void render_job_span(RenderJobSpan *s); /* emulation thread; the next span begins */
+/* the executors': a job that was joined */
+static inline void render_job_span_add(RenderJobSpan *s, u32 run_us, u32 rest_us, int waited) {
+    if (waited) rest_us = 0;
+    s->run_us += run_us;
+    if (run_us > s->run_max_us) s->run_max_us = run_us;
+    if (!s->jobs || rest_us < s->rest_min_us) s->rest_min_us = rest_us;
+    s->tight += rest_us < RENDER_JOB_TIGHT_US;
+    s->waits += waited != 0;
+    s->jobs++;
+}
+
 /* What the hang report prints about the worker (any thread; a racy snapshot on purpose). */
 typedef struct RenderJobState {
     int on;             /* the worker exists */

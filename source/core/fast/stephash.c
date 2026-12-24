@@ -63,7 +63,9 @@ static const StepRegion k_regions[] = {
     {"nj_work",     0x8C789000u, 0x8C78A800u, MASK_OUT,   "written by the Ninja library only, about every step (draw work)"},
     {"bss_c",       0x8C78A800u, 0x8C78C540u, MASK_IN,    "game BSS: restart point 8C78C4D0"},
     {"tmu_stamp",   0x8C78C540u, 0x8C78C548u, MASK_OUT,   "TMU1 counter samples of the lag check (0x8C06C0C2, 0x8C06C118): timer reads, not logic"},
-    {"bss_p",       0x8C78C548u, 0x8C799000u, MASK_IN,    "game BSS: players 8C78C548, player work 8C78C5A8"},
+    {"bss_p",       0x8C78C548u, 0x8C798658u, MASK_IN,    "game BSS: players 8C78C548, player work 8C78C5A8"},
+    {"weld_mx",     0x8C798658u, 0x8C798698u, MASK_OUT,   "the vertex weld loop's copy of the first bone's matrix: scratch, not inverted with config hidden_draw"},
+    {"bss_p_b",     0x8C798698u, 0x8C799000u, MASK_IN,    "game BSS"},
     {"bss_obj",     0x8C799000u, 0x8C79F000u, MASK_IN,    "game BSS: story flags 8C799860, object list 8C79A30C, SET entries 8C79A318"},
     {"lib_bss_c",   0x8C79F000u, 0x8C7A0800u, MASK_OUT,   "Ninja and Kamui BSS (library only)"},
     {"bss_d",       0x8C7A0800u, 0x8C7A641Cu, MASK_IN,    "game BSS: task lists 8C7A0C58-8C7A0C64, game globals"},
@@ -398,7 +400,7 @@ int stephash_lookup(u32 pc, RecompFront *fe) {
     /* the first instruction is sts.l pr,@-r15 (FNV-1a 32 of the bytes 22 4F) */
     if (!recomp_code_ok(pc, 2u, 0x62CB465Eu, &ep[k], &ok[k])) {
         static int logged;
-        if (!logged++) dc_log("stephash: the wait at %08X is not the PAL v1.003 code: no E point there\n", pc);
+        if (!logged++) dc_log("stephash: the wait at %08X is not the European release's code: no E point there\n", pc);
         return 0;
     }
     fe->n = 1;

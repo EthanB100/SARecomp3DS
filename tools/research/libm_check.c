@@ -5,7 +5,8 @@
  * of a main-RAM dump (any dump of the game: the libm code is the same in all of them).
  *
  * Each call starts from a random state (every register, fr/xf, fpul, T, random idle detector,
- * the stack in one of the RAM mirrors, now and then misaligned), runs the native's core, then the
+ * the stack where the game has it or at the end of one of the RAM mirrors, now and then misaligned), runs the
+ * native's core, three times in four with the arcs in one pass (onepass_arc.h) allowed, then the
  * interpreter from the same state for as many instructions, and compares the whole CPU, the RAM
  * around the stack (all 16 MB every 512th call), the store counter's advance and the idle
  * detector. A declined call must have run exactly one interpreted instruction. Inputs: a
@@ -26,6 +27,11 @@
  *       tools/research/libm_check.c $S -o build/libm/libm_check.exe
  * Run: libm_check <main-ram dump (16 MB)> [calls, default 40000] [seed]
  * Exit code: the number of mismatches (capped at 255). */
+/* the calls answered in one pass, counted at a mark of onepass_arc.h: asin's, and atan2's with or without its wrapper */
+static unsigned g_arc[2];
+static void arc_seen(const char *way) { if (way[0] == 'a') g_arc[way[1] == 't']++; }
+#define AR_PLANT(k) 0
+#define AR_SEEN(way) arc_seen(way)
 #include "../../source/core/natives/game_native2.c"
 #include <stdio.h>
 #include <math.h>
@@ -40,6 +46,7 @@ void dc_log(const char *fmt, ...) { /* main.c's, which this harness replaces */
     vprintf(fmt, ap);
     va_end(ap);
 }
+void host_wav_put(const s16 *buf, u32 n) { (void)buf; (void)n; } /* the same */
 
 static u64 g_rng = 0x9E3779B97F4A7C15ull;
 static u32 rnd(void) {
@@ -92,6 +99,7 @@ static int check_one(Core core, u32 entry, const Sh4 *c0, const Idle *id0, int f
     else memcpy(g_ram0, g_ram_arr + lo, n);
     u32 xw0 = 0, xwn = 0, xwi = 0;
     if (g_xoff != ~0u) memcpy(&xw0, g_ram_arr + g_xoff, 4);
+    g_onepass = rnd() & 3 ? ONEPASS_BUILT : 0;
     core(&c);
     cn = c;
     if (g_xoff != ~0u) memcpy(&xwn, g_ram_arr + g_xoff, 4);
@@ -206,7 +214,7 @@ static void rand_state(Sh4 *c, u32 entry) {
     for (int i = 0; i < 8; i++) c->r_bank[i] = rnd();
     for (int i = 0; i < 16; i++) c->fr[i] = rnd(), c->xf[i] = rnd();
     static const u32 mirror[3] = {0x8C000000u, 0x0C000000u, 0xAC000000u};
-    c->r[15] = mirror[rnd() % 3] | (0x00FFF000u - (rnd() % 1024) * 4u);
+    c->r[15] = rnd() & 1 ? 0x8C00FE00u - (rnd() % 512) * 4u : mirror[rnd() % 3] | (0x00FFF000u - (rnd() % 1024) * 4u);
     if ((rnd() & 63) == 0) c->r[15] += 1 + rnd() % 3;    /* misaligned: declined */
     c->sr = 0x40000000u | (rnd() & 1);
     c->fpscr = 0x00040001u;
@@ -365,7 +373,7 @@ int main(int argc, char **argv) {
             Sh4 c0;
             Idle id0;
             rand_state(&c0, 0x8C10E4ECu);
-            c0.r[15] = 0x8CFFE000u;
+            c0.r[15] = 0x8C00F800u;
             c0.fr[4] = apath[i];
             memset(&id0, 0, sizeof id0);
             const int N = check_one(g2_asin_core, 0x8C10E4ECu, &c0, &id0, 0, "asinf-path", apath[i]);
@@ -505,7 +513,7 @@ int main(int argc, char **argv) {
                     Sh4 c0;
                     Idle id0;
                     rand_state(&c0, fn[f].entry);
-                    c0.r[15] = 0x8CFFE000u;
+                    c0.r[15] = 0x8C00F800u;
                     c0.fr[4] = pp[i][0];
                     c0.fr[5] = pp[i][1];
                     memset(&id0, 0, sizeof id0);
@@ -597,6 +605,7 @@ int main(int argc, char **argv) {
         }
         g_xoff = ~0u;
     }
-    printf("libm_check: %s (%u mismatches)\n", g_bad ? "FAIL" : "OK", g_bad);
+    printf("libm_check: %s (%u mismatches; answered in one pass: asin %u, atan2 %u)\n", g_bad ? "FAIL" : "OK", g_bad, g_arc[0],
+           g_arc[1]);
     return g_bad > 255 ? 255 : (int)g_bad;
 }

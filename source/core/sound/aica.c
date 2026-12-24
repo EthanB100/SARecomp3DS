@@ -914,6 +914,16 @@ static void channel_step_lazy(int c) {
 int g_aica_mix = 1;
 u32 g_aica_ring_drops;
 static u32 g_mix_hash = 2166136261u; /* every mixed sample, while g_state_extra (aica_state_hash) */
+#ifdef DC_LINE_HASH
+#include "core/hw/statehash.h"
+static u64 g_mix_line = SH_START(0), g_line = SH_START(1); /* the samples and the state by the state lines' hash */
+#define MIX_LINE(w) (g_mix_line = sh_step(g_mix_line, (w)))
+#define STATE_LINE(w) (g_line = sh_step(g_line, (w)))
+u32 aica_line_hash(void) { return (u32)(g_line ^ g_line >> 32); }
+#else
+#define MIX_LINE(w) ((void)0)
+#define STATE_LINE(w) ((void)0)
+#endif
 
 /* Volume: the hardware's dB laws, as in MAME and flycast. TL attenuates
  * 0.375 dB per step (255: about 96 dB), DISDL 3 dB per step below 15 (0: no
@@ -1051,7 +1061,10 @@ static void mix_sample(void) {
     if (r < -131072) r = -131072;
     l >>= 2; /* arithmetic: the top 16 bits */
     r >>= 2;
-    if (UNLIKELY(g_state_extra)) g_mix_hash = (g_mix_hash ^ ((u32)(u16)l | (u32)(u16)r << 16)) * 16777619u;
+    if (UNLIKELY(g_state_extra)) {
+        g_mix_hash = (g_mix_hash ^ ((u32)(u16)l | (u32)(u16)r << 16)) * 16777619u;
+        MIX_LINE((u32)(u16)l | (u32)(u16)r << 16);
+    }
     /* Single producer (this, maybe on the worker thread), single consumer
      * (aica_pop_audio): publish the sample after writing it. */
     u32 w = g_ring_w, next = (w + 1) % AUDIO_RING;
@@ -1979,7 +1992,10 @@ int aica_get_quiet(void) { return g_aica_quiet; }
 u32 aica_state_hash(void) {
     if (!AICA_PLANT(11)) lz_pay_all(); /* the lazy channels' owed decoding (they stay lazy) */
     u32 h = 2166136261u;
-#define H(w) (h = (h ^ (u32)(w)) * 16777619u)
+#ifdef DC_LINE_HASH
+    g_line = SH_START(1);
+#endif
+#define H(w) (STATE_LINE((u32)(w)), h = (h ^ (u32)(w)) * 16777619u)
     for (u32 i = 0; i < sizeof(g_regs); i += 4) { u32 w; memcpy(&w, g_regs + i, 4); H(w); }
     for (int c = 0; c < 64; c++) {
         const Chan *ch = &g_ch[c];
@@ -1995,6 +2011,7 @@ u32 aica_state_hash(void) {
     for (int i = 0; i < 6; i++) { H(a->bank_r13[i]); H(a->bank_r14[i]); H(a->bank_spsr[i]); }
     for (int i = 0; i < 5; i++) { H(a->fiq_r8_12[i]); H(a->usr_r8_12[i]); }
     H(a->fiq_line); H(a->running);
+    STATE_LINE(g_mix_line);
     H(g_mix_hash);
 #undef H
     return h;

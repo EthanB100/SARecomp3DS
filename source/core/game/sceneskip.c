@@ -42,6 +42,7 @@ static struct {
     s32 pend_ev;
     u32 pend_frame, pend_ctx;
     int settle;           /* fields SELECT must still stay up */
+    u32 cam_n;            /* boundaries this request has waited for the level's camera alone (SKIP_CAM_MAX) */
     const char *wait_why; /* the last wait's reason (a time-out names it) */
     s32 done_ev;          /* already skipped (event and thread) */
     u32 done_thr;
@@ -196,6 +197,7 @@ static void take(u32 frame, int kind) {
     S.pend_frame = frame;
     S.pend_ctx = S.ctx;
     S.settle = SKIP_SETTLE;
+    S.cam_n = 0;
     S.wait_why = "none";
     S.st.presses++;
     if (kind == SKIP_SCENE) out("skip: frame %u press scene EV%04X", (unsigned)frame, (unsigned)S.ev);
@@ -326,6 +328,15 @@ static int try_movie(u32 frame, int closed, int room) {
     return 1;
 }
 
+/* 1 while a cut would leave the level's camera without a place (SK_CAMSTART) */
+static int cam_bare(void) {
+    u32 reg = sa_rd32(SK_CAMREGIONS), modes = sa_rd32(SK_CAMMODES);
+    if (sa_rd32(SK_CAMFRAMES) > SK_CAMSTART || (reg & 0x1C000000u) != 0x0C000000u ||
+        (modes & 0x1C000000u) != 0x0C000000u)
+        return 0;
+    return sa_rd32(modes + sa_rd8(reg) * 16u + 12) != 0;
+}
+
 /* the scene request: 1 done or dropped, 0 waits */
 static int try_scene(u32 frame, const SkipCpu *c, int closed, int busy, int room) {
     s32 ev = S.ev;
@@ -335,9 +346,12 @@ static int try_scene(u32 frame, const SkipCpu *c, int closed, int busy, int room
     if (listed(g_skip_denied, ev)) { drop(frame, "not-skippable"); return 1; }
     if (S.verdict == 0) { drop(frame, "other-code"); return 1; }
     /* a press in the scene's start-up: kept while the scene's start task runs (it would write the event flag 0 after
-     * the end function's 1) or the level is in its start (a cut there puts the stage's exit off by about 200 fields,
-     * and gives the player control meanwhile); the wait does not count towards SKIP_WAIT_MAX */
-    if (S.defer && (sa_rd16(SA_V_LSTATE) == SK_LSTATE_START || start_task())) {
+     * the end function's 1), the level is in its start (a cut there puts the stage's exit off by about 200 fields,
+     * and gives the player control meanwhile) or the level's camera would be left without a place (cam_bare); the
+     * wait does not count towards SKIP_WAIT_MAX. Only the camera's has an end of its own: a camera that stands still
+     * must not hold a press */
+    if (S.defer && (sa_rd16(SA_V_LSTATE) == SK_LSTATE_START || start_task() ||
+                    (cam_bare() && S.cam_n++ < SKIP_CAM_MAX))) {
         S.wait_why = "start";
         S.pend_frame = frame;
         return 0;

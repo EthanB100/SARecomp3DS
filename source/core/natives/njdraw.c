@@ -4,3 +4,6 @@
 
 int g_nj_draw = NJD_DEFAULT;
 int g_nj_lt_ok;
+int g_nj_clip = NJC_DEFAULT; /* the near clip as plain code (ninja_native.h) */
+int g_offscreen;             /* what lies outside the picture (offscreen.h) */
+NjOut g_nj_out;

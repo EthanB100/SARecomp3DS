@@ -2,9 +2,12 @@
 """The proof of the stereo cut over a census's kept frames (research; the data is game-derived: keep it out of git).
 
 usage (python -I):
-  s3d_cutproof.py run --data DIR --out OUT.tsv [--jobs 2] [--only run,run] [--tmp DIR]
+  s3d_cutproof.py run --data DIR --out OUT.tsv [--jobs 2] [--only run,run] [--tmp DIR] [--s 6,12,18,24] [--w 320]
       builds tools/research/s3d_cutproof.c into build/s3d/ and runs it over every kept frame of every run under
       DIR/runs (frames unpacked into --tmp in batches and deleted after): one line per frame, look and strength.
+      --s: the full strengths in px per eye (default 6,12, the stored proof's).
+      --w: the picture's width on the 400-pixel screen: 400 stretched (the default), 320 with Shape = 4:3. Run each
+      shape into its own OUT.
   s3d_cutproof.py summary OUT.tsv
       the tables: per look and strength, the largest error before and after the cut, frames above the tolerance,
       the counts against the budget, the frames whose threshold was raised or whose cut was given up, the seams
@@ -39,7 +42,7 @@ def tool():
     return exe
 
 
-def one_run(d, name, out, tmp, exe):
+def one_run(d, name, out, tmp, exe, strengths, width=None):
     r = S.Run(d)
     ks = r.kept()
     part = out + "." + name
@@ -55,12 +58,13 @@ def one_run(d, name, out, tmp, exe):
                     raw = g.read()
                 f.write(struct.pack("<I", len(raw)))
                 f.write(raw)
-        subprocess.check_call([exe, b, part, name], creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+        extra = [strengths or "6,12"] + ([width] if width else []) if (strengths or width) else []
+        subprocess.check_call([exe, b, part, name] + extra, creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
         os.remove(b)
     open(part + ".done", "w").close()
 
 
-def cmd_run(data, out, jobs, only, tmp):
+def cmd_run(data, out, jobs, only, tmp, strengths=None, width=None):
     exe = tool()
     os.makedirs(tmp, exist_ok=True)
     runs = sorted(os.listdir(os.path.join(data, "runs")))
@@ -75,7 +79,7 @@ def cmd_run(data, out, jobs, only, tmp):
                 if not todo:
                     return
                 n = todo.pop(0)
-            one_run(os.path.join(data, "runs", n), n, out, tmp, exe)
+            one_run(os.path.join(data, "runs", n), n, out, tmp, exe, strengths, width)
             with lock:
                 print("done", n, flush=True)
 
@@ -120,7 +124,7 @@ def main(argv):
     if argv[:1] == ["run"]:
         only = opt("--only")
         cmd_run(opt("--data"), opt("--out"), int(opt("--jobs", "2")), only.split(",") if only else None,
-                opt("--tmp", os.path.join(REPO, "build", "s3d", "tmp")))
+                opt("--tmp", os.path.join(REPO, "build", "s3d", "tmp")), opt("--s"), opt("--w"))
     elif argv[:1] == ["summary"]:
         cmd_summary(argv[1])
     else:

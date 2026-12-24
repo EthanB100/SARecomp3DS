@@ -113,6 +113,9 @@ void aica_set_quiet(int mode);
 int aica_get_quiet(void);
 /* Hash of the AICA/ARM7 state and the mixed output so far (dc_extra_hash). */
 u32 aica_state_hash(void);
+#if !defined(__3DS__) || defined(SA_STATELOG)
+u32 aica_line_hash(void); /* the same words by the state lines' hash (core/hw/statehash.h), of the last aica_state_hash */
+#endif
 
 #ifndef __3DS__
 /* Host: the streamed-sound check (aica.c, SA_STREAMCHECK=1): stale = a ring block played again without new data */

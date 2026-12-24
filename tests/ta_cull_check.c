@@ -1,4 +1,4 @@
-/* The draw order's off-screen cull (core/video/ta_cull.h), with and without the 3D build's side margin.
+/* The draw order's off-screen cull (core/video/ta_cull.h), with and without 3D's side margin.
  *
  * 1. Margin 0 is bit for bit the cull before the margin existed: the old test (below0_bits, above_bits, copied here
  *    as ta.c had them) against ta_cull_offscreen with ta_cull_make(w, h, 0), over special corner values (+-0, the

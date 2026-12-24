@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/recomp.h"
+#include "core/natives/offscreen.h" /* g_offscreen, g_nj_out: what lies outside the picture is not sent */
 
 /* Native blocks: hand-written exact C replacements for the hottest SH-4
  * loops (ninja_native.c). recomp_lookup_slow asks native_lookup first, so a
@@ -60,15 +61,31 @@ extern int g_draw_skip;
  *   NJD_LTCLAMP 4  the lighting's palette index clamped in integer after one conversion (ltclamp.h), instead of
  *                  four float compares a pass; off by default (its boot sample logs
  *                  "nj clamp: N of N"); used only in a session whose boot sample held (g_nj_lt_ok)
+ *   NJD_ONCE    8  a mesh set's plain strips in one piece, from the call to the return (texstrips.h): everything asked
+ *                  once, and each vertex written straight into the captured triangles (or, with bit 1, the RAM list)
  * NJD_BUILT: the bits that exist in this tree (a bit outside it does nothing); NJD_DEFAULT: the bits on by default.
- * g_tx_fused = 0 turns NJD_TXRAM and NJD_CWRUN off too. 3DS config njdraw, host SA_NJ_DRAW=mask. Defined in njdraw.c
+ * g_tx_fused = 0 turns NJD_TXRAM, NJD_CWRUN and NJD_ONCE off too. 3DS config njdraw, host SA_NJ_DRAW=mask. Defined in njdraw.c
  * (a file of its own: a global defined in a natives' file moves the code of untouched functions through the section
  * anchor). */
 #define NJD_TXRAM   1
 #define NJD_CWRUN   2
 #define NJD_LTCLAMP 4
-#define NJD_BUILT   (NJD_TXRAM | NJD_CWRUN | NJD_LTCLAMP)
-#define NJD_DEFAULT (NJD_TXRAM | NJD_CWRUN)
+#define NJD_ONCE    8
+#define NJD_BUILT   (NJD_TXRAM | NJD_CWRUN | NJD_LTCLAMP | NJD_ONCE)
+#define NJD_DEFAULT (NJD_TXRAM | NJD_CWRUN | NJD_ONCE)
 extern int g_nj_draw;
 /* NJD_LTCLAMP's boot sample: 0 not made yet, 1 held, -1 failed (set at the first native lookup; njdraw.c) */
 extern int g_nj_lt_ok;
+/* The near clip as plain code (nearclip.h; docs/design/natives.md, "The near clip as plain code"), a bit per part,
+ * read at every run of the walk. The state is identical either way:
+ *   NJC_DROP    1  the triangles of a strip that lie wholly in front of the near plane skipped in one loop
+ *   NJC_CUT     2  a triangle with one or two vertices in front cut by one routine, without the clipper's six entries
+ *   NJC_WALK    4  whole strips walked in locals, their vertices sent in one batch (a strip the near plane passes
+ *                  through only with bit 2)
+ * NJC_BUILT: the bits that exist in this tree. 3DS config njclip, host SA_NJ_CLIP=mask. Defined in njdraw.c. */
+#define NJC_DROP    1
+#define NJC_CUT     2
+#define NJC_WALK    4
+#define NJC_BUILT   (NJC_DROP | NJC_CUT | NJC_WALK)
+#define NJC_DEFAULT NJC_BUILT
+extern int g_nj_clip;

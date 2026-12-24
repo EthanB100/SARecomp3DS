@@ -14,7 +14,8 @@ rounding is exact IEEE, so x86 and the 3DS agree bit for bit.
 Compilers fold constant float maths in round-to-nearest, and with `c` declared `restrict` they can carry a constant
 through registers into a later operation. The current tables have only folds that round the same either way. After
 every regeneration run `tools/recomp/fpfold_check.py` and the gates on a runner built with
-`EXTRA_CFLAGS=-frounding-math`. The function tier is always compiled with it ([function-tier.md](function-tier.md)).
+`EXTRA_CFLAGS=-frounding-math`. The function tier ([function-tier.md](function-tier.md)) and the whole functions
+([whole-functions.md](whole-functions.md)) are always compiled with it.
 
 ## No fused multiply-add
 

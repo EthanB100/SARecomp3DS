@@ -48,6 +48,7 @@ enum {
      * counter word; why a run ended (DN_TXMB0 + why, as DN_TXB0: 1 count read, 2 n < 2 or > NJ_RAM_NMAX, 4 the slice,
      * 5 store-queue address, 6 output wraps or holds a watched line, 7 index or UV list, 8 test exit, 9 the last
      * strip) */
+    DN_TX_ONCE, DN_TX_OSTRIP, DN_TX_OVERT, DN_TX_ORAM,
     DN_TXM_CALL, DN_TXM_RUN, DN_TXM_STRIP, DN_TXM_VERT, DN_TXM_NOK_BIT, DN_TXM_NOK_QACR, DN_TXM_NOK_WIN,
     DN_TXMB0, DN_TXMB9 = DN_TXMB0 + 9,
     /* The second pass, the clip walk's runs of all-in triangles (NJD_CWRUN): cw_run_ok held / said no; run

@@ -1,6 +1,6 @@
 /* Check of the pad latch and the pad ring's samples (source/platform/3ds/padlatch.h; host only, no game data).
  * Standalone:
- *   clang -O2 -std=c11 -Wall -Isource tests/padlatch_check.c -o build/tests/padlatch.exe
+ *   clang -O2 -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/padlatch_check.c -o build/tests/padlatch.exe
  *   build/tests/padlatch.exe
  *
  * 1. The latch by hand, one key: no change without samples; a press that stays; a tap inside one field (two fields
@@ -25,6 +25,9 @@
  *    late (up to 20 samples) or absent: in order and none twice. A history entry older than the cursor is dropped.
  * 5. The snapshot path (no thread: one sample a field, only when it differs): the key follows the level, each
  *    delivered level lasting two fields.
+ * 6. The holds (hold_passed): the console's clock steps back by 1 to 1,000 ms at any moment of a hold: it never ends
+ *    before its time and at most the step and a field later; the unsigned comparison of earlier versions, run beside
+ *    it, does end early. main.c's two holds and the Menu's go through hold_passed (their source lines).
  * 4 and 5 and the reset case of 1 run a model of padsample.c's pad_take written here (that file needs the 3DS).
  * Exit code: 1 if any check failed. */
 #include <stdio.h>
@@ -555,6 +558,59 @@ static void check_snapshot(void) {
     CHECK(!bad_last && !bad_follow, "snapshot: %d levels of one field, %d fields not following", bad_last, bad_follow);
 }
 
+/* ---- 6. the holds, by the console's clock ---- */
+
+static int passed_unsigned(u64 now, u64 t0, u32 ms) { return now - t0 >= ms; } /* the comparison of earlier versions */
+
+/* A hold as the main loop times it: the field that sees the keys down notes the clock, every later field asks. The
+ * clock is the real time and, from the moment at on, back by back ms. Returns the real time at which the hold ends. */
+static u32 hold_ends(int (*passed)(u64, u64, u32), u32 ms, u32 at, u32 back) {
+    const u64 epoch = 3975000000000ull; /* ms since 1900, as osGetTime counts */
+    u64 t0 = 0;
+    for (u32 t = 0;; t += 17) { /* a field is 16.7 ms */
+        const u64 now = epoch + t - (t >= at ? back : 0);
+        if (!t0) t0 = now;
+        else if (passed(now, t0, ms)) return t;
+    }
+}
+
+/* how many lines of a source file hold text (-1: the file cannot be read; run from the checkout's root) */
+static int src_lines(const char *path, const char *text) {
+    FILE *f = fopen(path, "rb");
+    char b[1024];
+    int n = 0;
+    if (!f) return -1;
+    while (fgets(b, sizeof b, f)) n += strstr(b, text) != NULL;
+    fclose(f);
+    return n;
+}
+
+static void check_holds(void) {
+    static const u32 holds[] = {2000, 500}; /* START and SELECT; SELECT alone, and a touch */
+    static const u32 backs[] = {0, 1, 17, 45, 69, 72, 100, 1000};
+    int early = 0, late = 0, old_early = 0;
+    for (size_t h = 0; h < sizeof holds / sizeof *holds; h++)
+        for (size_t b = 0; b < sizeof backs / sizeof *backs; b++)
+            for (u32 at = 1; at < holds[h] + 200; at += 3) {
+                const u32 t = hold_ends(hold_passed, holds[h], at, backs[b]);
+                early += t < holds[h];
+                late += t >= holds[h] + backs[b] + 17;
+                old_early += hold_ends(passed_unsigned, holds[h], at, backs[b]) < holds[h];
+            }
+    CHECK(!early && !late, "holds: %d ended early, %d later than the step and a field", early, late);
+    CHECK(old_early > 0, "holds: the unsigned comparison never ended early: this check sees nothing");
+    CHECK(!hold_passed(2999, 1000, 2000) && hold_passed(3000, 1000, 2000) && !hold_passed(955, 1000, 2000),
+          "holds: the moment itself, or a clock behind the start");
+#define SRC3DS(f) "source/platform/3ds/" f
+    CHECK(src_lines(SRC3DS("main.c"), "hold_passed(osGetTime(), quit_t0, 2000)") == 1 &&
+              src_lines(SRC3DS("main.c"), "hold_passed(osGetTime(), touch_t0, TOUCH_HOLD_MS)") == 1 &&
+              src_lines(SRC3DS("warpmenu.c"), "hold_passed(now, g_sel_t0, WARPMENU_HOLD_MS)") == 1,
+          "holds: main.c's two or the Menu's does not go through hold_passed");
+    CHECK(src_lines(SRC3DS("main.c"), "- quit_t0") == 0 && src_lines(SRC3DS("main.c"), "- touch_t0") == 0 &&
+              src_lines(SRC3DS("warpmenu.c"), "- g_sel_t0") == 0,
+          "holds: a comparison beside hold_passed");
+}
+
 int main(void) {
     int f, c;
     f = g_fail, c = g_checks; check_hand(); group("latch by hand (one key, two keys, the console's shape)", f, c);
@@ -562,6 +618,7 @@ int main(void) {
     f = g_fail, c = g_checks; check_ring(); group("ring samples and stamps", f, c);
     f = g_fail, c = g_checks; check_merge(); group("merge of the history and the ring", f, c);
     f = g_fail, c = g_checks; check_snapshot(); group("snapshot path", f, c);
+    f = g_fail, c = g_checks; check_holds(); group("holds while the console's clock steps back", f, c);
     printf("padlatch: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

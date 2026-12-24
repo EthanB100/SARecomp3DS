@@ -18,8 +18,17 @@ pass, and assembles with `--fatal-warnings`. `COLDSPLIT=0` turns it off.
 - A block whose fall-through moved gets an explicit `b`; moved literal loads use pool copies placed after the block.
   Anything not understood leaves the function as GCC wrote it.
 
+With counts from the game ([code-order.md](code-order.md)) the same script puts every function that ran in the counted
+order, the hand-written ones too; the rules above then hold only for generated functions without counts.
+
 ## Invariant
 
-Only the place of code changes. `tools/layout/coldsplit_check.py PLAIN.elf SPLIT.elf` walks every generated function of
-both ELFs in lockstep and requires the same instructions apart from branch and literal offsets, the same call targets
-and literal values. Run it after any change to `coldsplit.py`; the objects depend on the script.
+Only the place of code changes. `tools/layout/coldsplit_check.py PLAIN.elf MOVED.elf` compares every function of both
+programs, moved ones in lockstep over both flow graphs, with constants, switch tables, calls and the data; `--plant 50`
+shows that it finds planted faults. PLAIN must be the compiler's own output, never another build that went through the
+pass: `COLDSPLIT=0`, or the raw twin of an ordered build ([code-order.md](code-order.md), "The proof").
+`tests/run.sh code_order` does the same on a small program. Run both after any change to `coldsplit.py`; the objects
+depend on the script.
+
+A literal pool that GCC lays where the code runs on is jumped over: `b .Lskip`, the pool, `.Lskip:`. At the end of a block
+that label means the next block and goes with it.

@@ -65,11 +65,24 @@ static inline int pvr_hud_fit_box(const f32 b[4], PvrHudFit *fit) {
     return 1;
 }
 
+/* Sky Chase (levels 36 and 37) has a HUD of its own beside the lives: the score at the top left (the label SCORE and
+ * five digits), which the game draws at depths far outside the other HUD's, and the Tornado's gauge right of the lives,
+ * which reaches 32 pixels nearer to the middle than any other corner element. In these levels both are HUD too
+ * (pvr_hud.c). On the bottom screen the score goes about where the time is in the other levels (its digits to y 20-36),
+ * this far from its corner place (bottom-screen pixels): there the frame of act 2's boss gauge (y 40-72, from x 96)
+ * would lie on the digits. */
+#define PVR_HUD_SCORE_DX (-16.0f)
+#define PVR_HUD_SCORE_DY (-20.0f)
+static inline int pvr_hud_sky_chase(s32 level) { return level == 36 || level == 37; }
+
 /* Per-render result beside the flags (pvr_hud_classify). Bottom-screen
  * coordinates are pixels of the 320x240 screen. */
 typedef struct PvrHudInfo {
     int gauge;          /* SA's boss gauge found: its pieces carry PVR_HUD_GAUGE */
     f32 gauge_dx, gauge_dy; /* bottom-screen pixel = frame pixel + d */
+    f32 label_dx;       /* its "Target:" label alone, further along its row: from the gauge's left end, where the
+                           game draws it, to its right end when it would touch the time; else 0 */
+    f32 tl_dx, tl_dy;   /* the top-left corner's elements, further on the bottom screen: Sky Chase's score; else 0 */
     f32 box[4];         /* the full gauge's frame in the frame (x0, y0, x1, y1): from the label's left
                            edge to the right cap; the label row is the 32 px above y0 */
     s32 level;          /* SA's current level number (see pvr_hud_boss_name), -1 if no gauge */
@@ -90,6 +103,10 @@ typedef struct PvrHudInfo {
     /* the race display's heads moved on their own (a head past an edge): polygon and x shift (pvr_hud_place's units) */
     u32 nfitp, fitp_poly[PVR_HUD_FITP_MAX];
     f32 fitp_dx[PVR_HUD_FITP_MAX];
+    u32 black;          /* how far the game has faded the whole picture to black: the alpha of its black
+                           PVR_HUD_MIRROR polygons together, 0 (none) to 255 (all black: also under the opaque
+                           polygon that a scene's own fade becomes there); PVR_HUD_EMPTY: a picture without a
+                           single polygon */
 } PvrHudInfo;
 
 /* A piece of the game's race display (Tails' races: the bar and the heads): PVR_HUD | PVR_HUD_LABEL without
@@ -117,9 +134,12 @@ static inline u32 pvr_frame_npolys(const PvrFrame *f) {
  * PVR_HUD_LABEL) / PVR_HUD_MIRROR / 0 for polygon i (cap = size of flags;
  * polygons beyond it stay untagged, i.e. on the top screen). Returns the
  * number of PVR_HUD polygons. A HUD element is a group of candidate rects at
- * one 1/w that touch or are at most 2 pixels apart; it is tagged only when
- * the group lies entirely in one corner zone (outside the central cross, see
- * pvr_hud.c), so every element fits in its corner. info (may be NULL: no gauge
+ * one 1/w that touch or are at most 2 pixels apart, or a boss gauge's label and
+ * frame; it is tagged only when the group lies entirely in one corner zone
+ * (outside the central cross, see pvr_hud.c), so every element fits in its
+ * corner, and only when it is not drawn on (nearer than and touching) an element
+ * that stays on the top screen: a display moves whole or stays whole, as Big's
+ * fishing gauge and Egg Viper's long one. info (may be NULL: no gauge
  * search) gets the boss gauge and name. In the game's menus (snap->menus)
  * the tiles of the menu picture get PVR_HUD_UNDER and the title's mesh
  * PVR_HUD_MESH with its logo PVR_HUD_UNDER (info->under, info->synth), when
@@ -147,9 +167,12 @@ int pvr_hud_rect_info(const PvrFrame *f, u32 t, f32 box[4], f32 *z, int *cand);
  * screen shows the picture (W x H -> 320 x 240), so a renderer maps the result
  * with the top projection minus the 40-pixel pillarbox. The HUD comes at the
  * Dreamcast's own pixel size (2x the top picture), each element moved toward
- * its corner: x - 8 or x - 288, y - 8 or y - 240 in bottom-screen pixels; the
- * boss gauge (PVR_HUD_GAUGE): + info->gauge_dx, + info->gauge_dy (top-right
- * corner by default, centred with g_pvr_hud_gauge_center); the race display
+ * its corner: x - 8 or x - 288, y - 8 or y - 240 in bottom-screen pixels (Sky
+ * Chase's score: + info->tl_dx, + info->tl_dy more); the
+ * boss gauge (PVR_HUD_GAUGE): + info->gauge_dx, + info->gauge_dy (by default
+ * the top-right corner, a little lower, clear of the time beside it; centred
+ * with g_pvr_hud_gauge_center), and its label
+ * + info->label_dx, so that a long gauge's does not lie on the time; the race display
  * (pvr_hud_is_race): - 152, - 296, which puts the bar at (32,128)-(288,144) and
  * the heads' centres at y 120, where the bottom screen's own progress bar
  * draws the same picture (bottom_info.c RACE_X, RACE_Y, RACE_HEAD_Y).
@@ -166,15 +189,16 @@ static inline void pvr_hud_place(const PvrHudInfo *info, u32 poly, u8 flags, f32
         for (u32 i = 0; info && i < info->nfitp; i++)
             if (info->fitp_poly[i] == poly) *x += info->fitp_dx[i];
     } else if ((flags & PVR_HUD_GAUGE) && info) {
-        *x = 2.0f * (*x + info->gauge_dx);
+        *x = 2.0f * (*x + info->gauge_dx + (pvr_hud_is_label(flags) ? info->label_dx : 0.0f));
         *y = 2.0f * (*y + info->gauge_dy);
         k = PVR_HUD_FIT_GAUGE;
     } else {
         f32 ax = (flags & PVR_HUD_RIGHT) ? 288.0f : 8.0f;
         f32 ay = (flags & PVR_HUD_LOW) ? 240.0f : 8.0f;
+        k = pvr_hud_fit_kind_of(flags);
+        if (info && !k) ax -= info->tl_dx, ay -= info->tl_dy;
         *x = 2.0f * (*x - ax);
         *y = 2.0f * (*y - ay);
-        k = pvr_hud_fit_kind_of(flags);
     }
     if (info && UNLIKELY((info->fit_mask >> k) & 1u)) {
         const PvrHudFit *t = &info->fit[k];
@@ -242,6 +266,10 @@ typedef struct PvrHudSnap {
                                            rule: [0] lives, minutes, seconds (3 bytes), [1] rings */
     int menus;                          /* pvr_hud_menus() at the snapshot: the classifier looks for the menu picture
                                            (PVR_HUD_UNDER, PVR_HUD_MESH); a renderer that does not want it clears it */
+    /* for pvr_hud_dark, in_level also for Sky Chase's HUD: the bottom screen shows a level's or a field's picture
+     * (bottom_scene; 0 in the menus and movies), and its level state (SA_V_LSTATE) */
+    int in_level;
+    u32 lstate;
 } PvrHudSnap;
 /* Takes the snapshot (emulation thread; reads main RAM and the stage progress). want_rings: the config
  * bottom_rings (the field ring counter), want_marker: the race bar's life icon. frame_id as pvr_hud_field_rings. */
@@ -252,6 +280,29 @@ int pvr_hud_menus(void);
 /* pvr_hud_classify with the game's variables from snap instead of main RAM: the form a job runs. pvr_hud_classify
  * takes the snapshot itself at the call. */
 u32 pvr_hud_classify_snap(const PvrFrame *f, u8 *flags, u32 cap, PvrHudInfo *info, const PvrHudSnap *snap);
+
+#define PVR_HUD_EMPTY 256u /* PvrHudInfo.black of an empty picture: the top screen shows the game's background colour alone */
+
+/* ---- the bottom screen goes dark with the top screen --------------------------------------------------------------
+ *
+ * The game leaves a place by fading its whole picture to black, loads, shows the stage's card, and fades in. All that
+ * is on the bottom screen goes dark with it, the place's name and the fps too, and the new place's name and picture come
+ * together when the top screen fades in. How dark the bottom screen is to be, 0 (not at all) to 255 (black):
+ *
+ * - In a level or a field as dark as the game makes its whole picture (PvrHudInfo.black): at every change of place, from
+ *   one area of a field to the next too, at a death, in a scene's own fades, at GAME OVER.
+ * - Black from the first black picture on, and while the game loads, begins a place or a new try, or shows the card
+ *   (level states 0 to 3, 0x11, 0x15, 0x16), whatever is in its pictures, until the fade-in begins. Level state 4 may show
+ *   a picture before that (the story's first scene does): still black. An empty picture is no fade-in either (a scene that
+ *   begins in a field has one between the two fades): still black after a black one; else as bright as without it.
+ * - 0 in the menus and movies, which have no place.
+ *
+ * With the HUD on the bottom screen the game's own fades are copied over its HUD polygons there (PVR_HUD_MIRROR); the
+ * renderer lays this black itself over every other picture, wherever the HUD is.
+ *
+ * hud: the render has PVR_HUD polygons; black: PvrHudInfo.black. *st is the rule's memory from render to render (1: black,
+ * the fade-in has not begun), 0 at the start; the caller keeps it (a render job gets it and gives it back). */
+u32 pvr_hud_dark(u32 *st, int hud, u32 black, const PvrHudSnap *snap);
 
 /* The boss name replaces the label: enabled and a known boss. */
 static inline int pvr_hud_name_shown(const PvrHudInfo *info) {

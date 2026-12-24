@@ -4,9 +4,14 @@
  * the save and movie guards, the lives refill, the upgrades assist in both
  * of its modes, the follower setting, the tails setting), dry mode against live mode
  * (the shadow check's premise), the command lines, the script parser and the
- * replay log's parser (partial lines). Host only, no game data:
+ * replay log's parser (partial lines), the state a replay runs the far
+ * triangles in, and a warp to a place that begins with a scene, with the scene
+ * skip beside the machine as the apps run them (t_landed). Host only, no game
+ * data (run from the checkout's root: the last part reads two source files that
+ * do not build here):
  *   clang -O2 -std=c11 -D_CRT_SECURE_NO_WARNINGS -Isource tests/warp_check.c source/core/game/warp.c source/core/game/sawarp.c
- *     source/core/game/scene.c source/core/game/warp_targets.c source/core/game/replog.c
+ *     source/core/game/scene.c source/core/game/warp_targets.c source/core/game/warp_doors.c
+ *     source/core/game/sceneskip.c source/core/game/sceneskip_table.c source/core/game/replog.c
  *     -o build/host/warp_check.exe && build/host/warp_check.exe
  * (not warp_upgrades.c: the check has an upgrades table of its own, so the
  * assist's path does not depend on the real table's rows)
@@ -16,6 +21,7 @@
 #include "../source/core/game/warp_doors.h"
 #include "../source/core/game/sawarp.h"
 #include "../source/core/game/replog.h"
+#include "../source/core/game/sceneskip.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -149,6 +155,7 @@ static void t_refusals(void) {
     warp_cancel(F);
     check(has("cancel ignored (nothing armed)"), "cancel with nothing armed");
     check(warp_arm(F, 0, 0, WARP_VIA_MENU) == -WARP_REF_NOT_OFFERED, "menu: Hedgehog Hammer never offered to Sonic");
+    check(warp_arm(F, 3, 2, WARP_VIA_MENU) == -WARP_REF_NOT_OFFERED, "menu: Amy's Twinkle Park 2 never offered to Sonic");
     check(warp_arm(F, 26, 3, WARP_VIA_SCRIPT) == -WARP_REF_THERE, "refused: already there");
     check(warp_arm(F, 50, 0, WARP_VIA_SCRIPT) == -WARP_REF_BAD_TARGET, "refused: no such level");
 }
@@ -404,10 +411,12 @@ static void t_forced_hung_left(void) {
     check(has("cancelled (left the story: mode A)"), "cancelled when the game leaves the story");
 }
 
+/* Perfect Chaos, watched: its first scene (8,774 fields) outlasts START_LATE, so the arrival is logged inside it (two
+ * scenes play, then the fight: the gameplay line, t_landed). Here the game leaves before any play. */
 static void t_unplayed(void) {
     reset(0);
     story(0);
-    warp_arm(F, 19, 0, WARP_VIA_SCRIPT); /* Perfect Chaos: cutscenes only */
+    warp_arm(F, 19, 0, WARP_VIA_SCRIPT);
     run(30);
     w16(SA_V_LSTATE, 9);
     w16(SA_V_EXIT_REQ, 0);
@@ -416,10 +425,358 @@ static void t_unplayed(void) {
     w8(SA_V_CTRL, 0);
     w32(SA_V_EVENT, 0xFD);
     run(3600);
-    check(has("arrived level 19 act 0 char 0 mode 4 after") && has("(no control yet)"), "cutscene boss: arrived late");
-    game(5, 0x15, 26, 0); /* the game leaves without a fight */
+    check(has("arrived level 19 act 0 char 0 mode 4 after") && has("(no control yet)"), "a long first scene: arrived late");
+    game(5, 0x15, 26, 0); /* the game leaves before the fight */
     run(1);
     check(has("req 2 left level 19 act 0 without gameplay"), "left without gameplay");
+}
+
+/* A warp to a place that begins with a scene (warp.c landed_step), the warp machine and the scene skip together as the
+ * apps run them: at every boundary the machine's step, then the skip's, told whether the machine drives (warp_busy);
+ * START from the pad in the input phase. The scene's thread is planted parked in the game's frame wait. */
+#define SC_T 0x8C826620u
+#define SC_TOP 0x8C827620u
+#define SC_SP 0x8C8275A0u
+static int g_closed = 1; /* the card closed for the session, as after every warp's request (0: the player's own save) */
+static void both(int n) {
+    static const SkipCpu c = {SA_PC_FRAME_WAIT_LO, 0x8CFFFF00u, SK_GBR, 0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < n; i++) {
+        run(1);
+        sceneskip_boundary(F, &c, g_closed, warp_busy(), 1);
+    }
+}
+static u16 pad_field(u16 buttons) { /* one input phase: what the game gets of the buttons */
+    DcInput in;
+    memset(&in, 0, sizeof in);
+    in.buttons = buttons;
+    sceneskip_input(F, &in, 0, g_closed, 1);
+    return in.buttons;
+}
+static u16 press_start(void) {
+    pad_field(0);
+    return pad_field(DC_BTN_START);
+}
+static void scene_on(u32 ev) { /* a scene from its first boundary: the event, then its registration */
+    w32(SA_V_EVENT, ev);
+    w8(SA_V_CTRL, 0);
+    w32(SK_HANDLE, 0);
+    both(1);
+    w32(SK_DESC, 0x8CB80020u);
+    w32(SK_DESC + 4, SC_T);
+    w32(SC_T + 16, SC_SP);
+    w32(SC_T + 20, SC_TOP);
+    w32(SC_T + 32, 1);
+    w32(SC_SP + 60, SK_FRAMEWAIT);
+    w32(SK_CURTHR, 0x8C7A094Cu);
+    w32(SK_HANDLE, SK_DESC);
+    both(1);
+}
+static void scene_off(void) { /* its end: control */
+    w32(SA_V_EVENT, 0xFFFFFFFFu);
+    w32(SK_HANDLE, 0);
+    w8(SA_V_CTRL, 1);
+}
+/* story() with the skip beside the machine (it takes nothing before it has seen a story start) */
+static void story_both(int dry, int ch) {
+    reset(dry);
+    sceneskip_init(log_cb, NULL, 1);
+    g_closed = 1;
+    game(0xB, 0x15, 0, 0);
+    warp_set_story_char(F, ch);
+    both(5);
+    game(0x10, 0x15, 0, 0);
+    both(2);
+    w16(SA_V_CHAR, (u32)ch); /* (the machine's own write; not made in dry mode) */
+    game(5, 0xF, 26, 3);
+    both(5);
+}
+/* from a field: a warp to lv, act, its request, the fade and the load, to the level's start (level state 4) without
+ * control and before any scene; returns 1 when the machine drove all the way */
+static int fly(int dry, int ch, int lv, int act) {
+    story_both(dry, ch);
+    warp_arm(F, lv, act, WARP_VIA_MENU);
+    both(30);
+    int drove = warp_busy();
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    for (int i = 0; i < 20; i++) both(1), drove &= warp_busy();
+    for (u32 ls = 0x11; ls < 0x17; ls += ls == 0x11 ? 4 : 1) { /* 0x11 in the old level, 0x15 and 0x16 in the new one */
+        w16(SA_V_LSTATE, ls);
+        if (ls == 0x15) game(4, 0x15, (u32)lv, (u32)act), w8(SA_V_CTRL, 0);
+        for (int i = 0; i < 30; i++) both(1), drove &= warp_busy();
+    }
+    w16(SA_V_LSTATE, 4);
+    both(3);
+    return drove && warp_busy();
+}
+
+static void t_landed(void) {
+    WarpStatus st;
+    char b[160];
+    /* 1. START one second into the scene Perfect Chaos begins with: it starts in the level's start (level state 4) */
+    int drove = fly(0, 0, 19, 0);
+    check(drove && press_start() == DC_BTN_START && !has("press scene") && !strcmp(warp_badge(), "WARPING"),
+          "landed: before the scene the machine drives, a START is the game's");
+    pad_field(0);
+    scene_on(0xFD);
+    warp_status(&st);
+    check(st.state == WARP_REQUESTED && st.landed && !warp_busy() && sceneskip_possible(1) == SKIP_SCENE,
+          "landed: from the scene's first boundary on the machine no longer drives (START and its hint)");
+    check(st.can_arm && !strcmp(warp_badge(), "WARP OK"), "landed: the page offers places, the badge says WARP OK");
+    both(58);
+    check(press_start() == 0 && has("press scene EV00FD"), "landed: START one second in is taken");
+    both(35);
+    check(!has("scene EV00FD char"), "landed: the level's start still defers the cut (the start-up rule)");
+    w16(SA_V_LSTATE, 0xF);
+    both(1);
+    snprintf(b, sizeof b, "skip: frame %u scene EV00FD char 0", (unsigned)F);
+    check(has(b) && !has("refused"), "landed: the scene is cut at the first boundary of the running level");
+    check(!has("arrived"), "landed: no arrival before control");
+    both(2);
+    scene_off();
+    both(1);
+    snprintf(b, sizeof b, "warp: frame %u req 2 arrived level 19 act 0 char 0 mode 4 after ", (unsigned)F);
+    check(has(b) && !has("no control yet"), "landed: the arrival at control, its line as ever");
+    both(3);
+    scene_on(0xFF); /* the second scene */
+    both(60);
+    press_start();
+    both(3);
+    check(has("scene EV00FF char") && count("skip: frame") == 4 && !has("refused"), "landed: the scene after it too");
+    scene_off();
+    both(60);
+    warp_status(&st);
+    check(st.state == WARP_IDLE && !st.landed && st.outcome == WARP_OUT_ARRIVED && st.played && st.routing == 0,
+          "landed: over at the arrival");
+    /* 2. watched: every line as it was: arrived without control START_LATE boundaries into the level, then the gameplay
+     * line at the first control; START works before and after that arrival */
+    fly(0, 0, 19, 0);
+    scene_on(0xFD);
+    both(90);
+    w16(SA_V_LSTATE, 0xF);
+    both(3599);
+    warp_status(&st);
+    check(st.state == WARP_REQUESTED && st.landed && !has("arrived") && !strcmp(warp_badge(), ""),
+          "landed, watched: no arrival line yet, the badge quiet after its three seconds");
+    both(1);
+    warp_status(&st);
+    check(has("arrived level 19 act 0 char 0 mode 4 after") && has("(no control yet)") && st.state == WARP_IDLE &&
+              !st.landed && !strcmp(warp_badge(), ""),
+          "landed, watched: arrived after START_LATE boundaries, no second WARP OK");
+    both(1000);
+    press_start();
+    both(3);
+    check(has("scene EV00FD char") && !has("refused"), "landed, watched: START after that arrival too");
+    scene_off();
+    both(1);
+    check(has("gameplay level 19 act 0 after"), "landed, watched: then the gameplay line");
+    /* 3. the player's own save (a card that is not closed): nothing more may be skipped than without a warp */
+    fly(0, 0, 19, 0);
+    g_closed = 0;
+    scene_on(0xFD);
+    both(100);
+    check(sceneskip_possible(0) == SKIP_NONE && press_start() == DC_BTN_START && !has("press scene"),
+          "landed on the player's own save: START reaches the game");
+    g_closed = 1;
+    /* 4. another warp chosen in the scene: the first ends there, as reached; the new one waits for free play */
+    fly(0, 0, 19, 0);
+    scene_on(0xFD);
+    both(100);
+    check(warp_arm(F, 19, 0, WARP_VIA_MENU) == -WARP_REF_THERE && warp_arm(F, 11, 0, WARP_VIA_MENU) < 0 &&
+              !has("arrived"),
+          "landed: a warp refused leaves the first one as it is");
+    int r = warp_arm(F, 15, 0, WARP_VIA_MENU);
+    warp_status(&st);
+    check(r > 0 && has("req 2 arrived level 19 act 0 char 0 mode 4 after") && has("(no control yet)") &&
+              has("armed level 15 act 0") && st.state == WARP_ARMED && st.req == (u32)r && st.outcome == WARP_OUT_ARRIVED,
+          "landed: a second warp in the scene, the first one ends as arrived");
+    both(700);
+    w16(SA_V_LSTATE, 0xF);
+    both(700);
+    check(!has("request level 15") && has("waiting event"), "landed: the second warp waits for the scene");
+    press_start();
+    both(3);
+    check(has("scene EV00FD char"), "landed: START takes the scene while it waits");
+    scene_off();
+    both(30);
+    check(has("gameplay level 19 act 0") && has("request level 15 act 0 how free") && warp_busy(),
+          "landed: then the second warp's request, and the machine drives again");
+    /* 5. the scene of a field on the way: START takes it, but the machine is not done: no other warp, WARPING */
+    story_both(0, 0);
+    game(4, 0xF, 8, 1);
+    both(5);
+    warp_arm(F, 8, 2, WARP_VIA_SCRIPT);
+    both(30);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    both(3);
+    game(5, 4, 26, 0);
+    scene_on(0x20);
+    warp_status(&st);
+    check(!warp_busy() && !st.landed && !st.can_arm && warp_arm(F, 1, 0, WARP_VIA_SCRIPT) == -WARP_REF_BUSY &&
+              !strcmp(warp_badge(), "WARPING"),
+          "a scene in the field on the way: START, but no other warp");
+    press_start();
+    both(50);
+    w16(SA_V_LSTATE, 0xF);
+    both(3);
+    check(has("scene EV0020 char") && !has("refused (") , "a scene in the field on the way: cut");
+    scene_off();
+    both(31);
+    check(has("route-arrived level 26 act 0") && has("request level 8 act 2 how free") && warp_busy(),
+          "a scene in the field on the way: then the target");
+    /* the second leg lands anew: the first leg's scene does not count for it */
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    both(3);
+    game(4, 4, 8, 2);
+    w8(SA_V_CTRL, 0);
+    both(20);
+    check(warp_busy(), "the target's load after it: the machine drives");
+    /* 6. a scene that leads the player on (an exit of the game's at its end): reached, watched or cut */
+    fly(0, 2, 26, 4);
+    scene_on(0x32);
+    w16(SA_V_LSTATE, 0xF);
+    both(500);
+    w16(SA_V_EXIT_REQ, 3);
+    w16(SA_V_NEXT_LEVEL, 33);
+    both(1);
+    check(!has("redirect") && sa_rd16(SA_V_NEXT_LEVEL) == 33, "a scene that leads on: its exit is the game's");
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    both(20);
+    w32(SA_V_EVENT, 0xFFFFFFFFu);
+    game(5, 0x15, 33, 0);
+    both(1);
+    warp_status(&st);
+    check(has("left level 26 act 4 without gameplay (its scene led on) now level 33 act 0 mode 5 lstate 15") &&
+              !has("failed") && st.state == WARP_IDLE && st.outcome == WARP_OUT_ARRIVED && strcmp(warp_badge(), "WARP FAILED"),
+          "a scene that leads on: the warp got there");
+    /* without a scene it is still a failure (the garden's hand-over, t_lost_more A2), the level running or not */
+    fly(0, 0, 32, 5);
+    w16(SA_V_LSTATE, 0xF);
+    both(20);
+    game(5, 0x15, 40, 0);
+    both(1);
+    warp_status(&st);
+    check(has("failed (the game took the player on from the destination) now level 40") && !has("led on") &&
+              st.outcome == WARP_OUT_FAILED && !strcmp(warp_badge(), "WARP FAILED"),
+          "taken on from the target without a scene: the warp failed");
+    /* nor is a field on the way the target, whatever its scene does */
+    story_both(0, 0);
+    game(4, 0xF, 8, 1);
+    both(5);
+    warp_arm(F, 8, 2, WARP_VIA_SCRIPT);
+    both(30);
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    both(3);
+    game(5, 0xF, 26, 0);
+    scene_on(0x20);
+    both(50);
+    w16(SA_V_LSTATE, 9);
+    both(5);
+    game(5, 0x15, 33, 0);
+    both(1);
+    warp_status(&st);
+    check(has("failed (the game took the player on from the destination) now level 33") && !has("its scene led on") &&
+              st.outcome == WARP_OUT_FAILED,
+          "a scene that leads on from a field on the way: the warp failed");
+    /* 7. a slow load and a long scene together outlast REQ_TIMEOUT: reached, not failed */
+    fly(0, 0, 19, 0);
+    both(1500);
+    scene_on(0xFD);
+    w16(SA_V_LSTATE, 0xF);
+    both(3300);
+    check(!has("failed") && has("arrived level 19 act 0") && has("(no control yet)"),
+          "landed: a slow load before a long scene is no failure");
+    /* 8. a movie there counts as a scene (the hint, and a movie that leads on) */
+    fly(0, 0, 32, 0);
+    w32(SA_V_VSYNC_CB, 0x8CEB1000u);
+    both(1);
+    warp_status(&st);
+    check(st.landed && !warp_busy(), "landed: a movie at the level's start as a scene");
+    /* 9. a warp the player walked into the target before: reached too, for the badge */
+    story_both(0, 0);
+    warp_arm(F, 26, 4, WARP_VIA_MENU);
+    both(10);
+    w16(SA_V_ACT, 4);
+    both(400);
+    check(has("(already there)") && !strcmp(warp_badge(), ""), "already there: the badge is over after three seconds");
+    warp_arm(F, 26, 3, WARP_VIA_MENU);
+    both(10);
+    w16(SA_V_ACT, 3);
+    both(30);
+    check(count("(already there)") == 2 && !strcmp(warp_badge(), "WARP OK"), "already there: the badge says WARP OK");
+}
+
+/* the same session in dry mode (the shadow check of a replay): the arrival a second warp makes, and the scene that
+ * leads on, line by line as live */
+static void landed_session(int dry) {
+    fly(1, 0, 19, 0); /* (both passes with the machine dry: only its lines count; the writes are made by hand) */
+    scene_on(0xFD);
+    both(100);
+    char line[200];
+    snprintf(line, sizeof line,
+             "warp: frame %u req 3 armed level 26 act 4 char 0 at 19,0 mode 4 lstate 4 event 253 via menu\n", (unsigned)F);
+    if (!dry) warp_arm(F, 26, 4, WARP_VIA_MENU);
+    else warp_feed_command(line);
+    w16(SA_V_LSTATE, 0xF);
+    scene_off();
+    both(31);
+    w16(SA_V_NEXT_LEVEL, 26);
+    w16(SA_V_NEXT_ACT, 4);
+    w16(SA_V_LSTATE, 9);
+    both(5);
+    game(5, 4, 26, 4);
+    scene_on(0x32);
+    w16(SA_V_LSTATE, 0xF);
+    both(50);
+    w32(SA_V_EVENT, 0xFFFFFFFFu);
+    game(5, 0x15, 33, 0);
+    both(5);
+}
+static void t_landed_dry(void) {
+    static char live[4096][200];
+    landed_session(0);
+    int nl = g_nlog;
+    memcpy(live, g_log, sizeof live);
+    int armed = has("armed level 26 act 4 char 0 at 19,0 mode 4 lstate 4 event 253 via menu");
+    landed_session(1);
+    int same = g_nlog == nl;
+    for (int i = 0; same && i < nl; i++) same = !strcmp(live[i], g_log[i]);
+    check(armed && same && has("req 2 arrived level 19 act 0") && has("its scene led on"),
+          "landed: the shadow check makes the live run's lines from its command lines");
+}
+
+/* The remarks of the confirmation page ("Warp to"): each in one or two lines of its place (warpmenu.c draws it above the
+ * sentence that has three), at 40 characters a line (the width of 272 px holds about 47 of the system font's at that
+ * size), and Perfect Chaos' true (two scenes, then the fight: what plays there was measured on the PC). */
+static int lines_at(const char *s, int room) {
+    int n = 1, x = 0;
+    while (*s) {
+        int k = (int)strcspn(s, " ");
+        if (x && x + 1 + k > room) n++, x = 0;
+        x += (x ? 1 : 0) + k;
+        s += k;
+        while (*s == ' ') s++;
+    }
+    return n;
+}
+static void t_notes(void) {
+    int n = 0, ok = 1;
+    for (int lv = 0; lv < 43; lv++)
+        for (int act = 0; act < 8; act++) {
+            const WarpTarget *t = warp_target_find(lv, act);
+            if (!t || !t->note) continue;
+            n++;
+            if (lines_at(t->note, 40) > 2) ok = 0, printf("     \"%s\" needs %d lines\n", t->note, lines_at(t->note, 40));
+        }
+    check(ok && n >= 8, "notes: every remark fits its two lines");
+    check(lines_at("aaaa bbbb cccc", 9) == 2 && lines_at("aaaa bbbb cccc", 8) == 3, "notes: the measure itself");
+    const WarpTarget *pc = warp_target_find(19, 0);
+    check(pc && pc->note && strstr(pc->note, "then the fight") && !strstr(pc->note, "no fight"),
+          "notes: Perfect Chaos has its fight");
 }
 
 /* to the story start with character ch (the assist on first); the game then in mode 5, level state 0x15 */
@@ -1202,6 +1559,155 @@ static void drive_session(int dry, int stage) {
     drive_run(dry, 5);
     game(5, 0xF, 3, 2);
     drive_run(dry, 2);
+}
+
+/* The drive ends a story movie of the opening it plays through (warp_set_movie_end, warp.c open_step): the rule's
+ * conditions, each by a case that breaks without it. The movie is seen by the scene skip's own test
+ * (sceneskip_movie_on: the vsync callback in MOVIE.BIN and two 16-byte signatures of its code), so the check plants
+ * bytes whose FNV-1a equals each signature's: made here by meeting in the middle, no byte of the game. */
+#define PAUSE_EVERY_CHECK 60 /* warp.c PAUSE_EVERY */
+static int sig_cmp(const void *a, const void *b) {
+    u32 x = *(const u32 *)a, y = *(const u32 *)b;
+    return x < y ? -1 : x > y;
+}
+static int plant_sig(u32 addr, u32 target) {
+    static u32 back[65536][2]; /* the state before byte 14 for each choice of bytes 14 and 15, and that choice */
+    const u32 P = 0x01000193u;
+    u32 pi = P;
+    for (int i = 0; i < 5; i++) pi *= 2 - P * pi; /* P's inverse mod 2^32 */
+    for (u32 b = 0; b < 65536; b++) {
+        u32 h = (target * pi) ^ (b & 0xFF);
+        back[b][0] = (h * pi) ^ (b >> 8);
+        back[b][1] = b;
+    }
+    qsort(back, 65536, sizeof back[0], sig_cmp);
+    u8 buf[16];
+    for (int i = 0; i < 16; i++) buf[i] = (u8)(0x5A ^ i);
+    for (u32 b11 = 0; b11 < 256; b11++) {
+        buf[11] = (u8)b11;
+        u32 h0 = 0x811C9DC5u;
+        for (int i = 0; i < 12; i++) h0 = (h0 ^ buf[i]) * P;
+        for (u32 f = 0; f < 65536; f++) {
+            u32 h = (((h0 ^ (f & 0xFF)) * P) ^ (f >> 8)) * P;
+            int lo = 0, hi = 65535;
+            while (lo < hi) {
+                int m = (lo + hi) / 2;
+                if (back[m][0] < h) lo = m + 1;
+                else hi = m;
+            }
+            if (back[lo][0] != h) continue;
+            buf[12] = (u8)f, buf[13] = (u8)(f >> 8), buf[14] = (u8)(back[lo][1] >> 8), buf[15] = (u8)back[lo][1];
+            for (int i = 0; i < 16; i++) w8(addr + (u32)i, buf[i]);
+            return 1;
+        }
+    }
+    return 0;
+}
+static int g_sig_ok;
+static void movie_plays(void) { /* a story movie on, its player playing (state 1) */
+    for (int i = 0; i < 2; i++)
+        g_sig_ok += plant_sig(0x8C000000u | g_skip_movie_sig[i].off, g_skip_movie_sig[i].fnv);
+    w32(SA_V_VSYNC_CB, SA_MOVIE_LO + 0x100);
+    w32(SK_MV_STATE, 1);
+}
+/* a warp as Amy armed in free play, driven through the pause, Quit and the title to the story begun (OPEN) */
+static void movie_open(int movie_end, int file_open) {
+    reset(0);
+    warp_set_upgrades(WARP_UPG_WARPED);
+    if (movie_end) warp_set_movie_end(1);
+    if (file_open) warp_set_file_open(1);
+    story_game(0);
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    run(30);
+    w16(SA_V_LSTATE, 0x10);
+    w16(SA_V_PAUSE_SEL, 0);
+    run(32);
+    w16(SA_V_PAUSE_SEL, 1);
+    run(20);
+    w16(SA_V_LSTATE, 0x14);
+    run(10);
+    game(0xA, 0x15, 0, 0);
+    run(1);
+    game(5, 0x15, 26, 0);
+    run(4);
+}
+#define MV_PRESS "press START (the story's movie)"
+static void t_drive_movie(void) {
+    WarpStatus st;
+    g_sig_ok = 0;
+    /* the rule on, the file closed: the drive presses START for the movie, and again while it plays */
+    movie_open(1, 0);
+    check(has("story begun") && has("committed") && !has(MV_PRESS), "movie end: the story begun, no press yet");
+    movie_plays();
+    check(sceneskip_movie_on() && g_sig_ok == 2, "movie end: the skip's own test sees the movie");
+    run(PAUSE_EVERY_CHECK);
+    warp_status(&st);
+    check(count(MV_PRESS) == 1 && st.drive_input, "movie end: START within a press interval of the movie");
+    run(PAUSE_EVERY_CHECK * 4);
+    check(count(MV_PRESS) == 5, "movie end: START again every 60 boundaries while it plays");
+    {
+        int seen8 = 0;
+        for (int i = 0; i < PAUSE_EVERY_CHECK; i++) {
+            run(1);
+            warp_status(&st);
+            seen8 |= st.pad == 8;
+        }
+        check(seen8, "movie end: the press is the drive's pad (START), the player's press path");
+    }
+    w32(SK_MV_STATE, 4); /* the skip has asked the player to stop: no more presses */
+    int n = count(MV_PRESS);
+    run(PAUSE_EVERY_CHECK * 3);
+    check(count(MV_PRESS) == n, "movie end: no press once the movie's player was asked to stop (state 4)");
+    w32(SA_V_VSYNC_CB, 0x8C64162Cu);
+    w16(SA_V_LSTATE, 4);
+    run(1);
+    check(has("req 1 request level 3 act 2 how start"), "movie end: then the request at the first level start");
+    /* the rule off (the default, and every recording made without its line): the movie plays out */
+    movie_open(0, 0);
+    movie_plays();
+    run(PAUSE_EVERY_CHECK * 5);
+    warp_status(&st);
+    check(!has(MV_PRESS) && st.pad == 0 && !has("movie end on"), "movie end: off, no press (the movie plays out)");
+    /* the player's save file still open (the play app before the first warp has closed it): no press */
+    movie_open(1, 1);
+    movie_plays();
+    run(PAUSE_EVERY_CHECK * 5);
+    warp_status(&st);
+    check(!has(MV_PRESS) && st.pad == 0, "movie end: the save file open, no press");
+    warp_set_file_open(0);
+    run(PAUSE_EVERY_CHECK);
+    check(count(MV_PRESS) == 1, "movie end: the file reported closed, then the press");
+    /* the buttons given back (OPEN's bound: 2,400 boundaries of the opening with no scene), then a movie: no press */
+    movie_open(1, 0);
+    int back = 0;
+    for (int i = 0; i < 3000 && !back; i++) {
+        run(1);
+        back = has("buttons back to the player");
+    }
+    movie_plays();
+    run(PAUSE_EVERY_CHECK * 5);
+    warp_status(&st);
+    check(back && !has(MV_PRESS) && st.pad == 0 && !st.drive_input,
+          "movie end: no press once the buttons are the player's again");
+    /* before the commit (a movie while the drive waits for free play): no press */
+    reset(0);
+    warp_set_upgrades(WARP_UPG_WARPED);
+    warp_set_movie_end(1);
+    story_game(0);
+    game(5, 0x15, 26, 3); /* (not free play: the drive waits) */
+    warp_arm_as(F, 3, 2, 5, WARP_VIA_MENU);
+    movie_plays();
+    run(PAUSE_EVERY_CHECK * 5);
+    warp_status(&st);
+    check(!has(MV_PRESS) && !has("committed") && st.pad == 0, "movie end: before the commit, no press");
+    /* no warp at all: nothing */
+    reset(0);
+    warp_set_movie_end(1);
+    story_game(0);
+    movie_plays();
+    run(PAUSE_EVERY_CHECK * 5);
+    warp_status(&st);
+    check(!has(MV_PRESS) && st.pad == 0 && !st.drive_input, "movie end: no warp, no press");
 }
 
 static void t_drive(void) {
@@ -2271,7 +2777,79 @@ static void t_lines(void) {
     replog_line(&r, "warp: frame 12270 req 2 request level 5 act 2 how free\n");
     replog_finish(&r);
     check(r.nhash == 1 && r.npoke == 1 && r.narr == 1, "replay log: complete lines only");
+    check(!r.have_trifar && !r.trifar, "replay log: without the far triangles' line they are off");
     replog_free(&r);
+    /* the sphere query's far triangles (core/natives/trifar_guest.h): the log's first line decides; a run in the other
+     * state counts other instructions, so its checkpoints compare without the CPU's hash, and only without that */
+    replog_init(&r);
+    replog_line(&r, "fast: trifar: 12 candidate triangles run, 30 stepped over\n");
+    replog_line(&r, "fast: trifar on\n");
+    replog_line(&r, "fast: trifar off\n");
+    replog_line(&r, "hash: frame 3000 CEF98D62 A103AF92 E2CF0E4A\n");
+    replog_finish(&r);
+    check(r.have_trifar && r.trifar == 1, "replay log: the far triangles' first line");
+    u32 n = 0;
+    const RepHash *h = replog_hashes(&r, 3000, &n);
+    check(n == 1 && replog_hash_ok(h, 0xCEF98D62u, 0xA103AF92u, 0xE2CF0E4Au, 0) && !replog_hash_ok(h, 1, 0xA103AF92u, 0xE2CF0E4Au, 0),
+          "a checkpoint compares the CPU, main RAM and sound RAM");
+    check(n == 1 && replog_hash_ok(h, 1, 0xA103AF92u, 0xE2CF0E4Au, 1) && !replog_hash_ok(h, 0xCEF98D62u, 1, 0xE2CF0E4Au, 1) &&
+          !replog_hash_ok(h, 0xCEF98D62u, 0xA103AF92u, 1, 1), "in the other state it leaves out the CPU alone");
+    check(n == 1 && replog_hash_ok(h, 1, 1, 0xE2CF0E4Au, 2) && !replog_hash_ok(h, 0xCEF98D62u, 0xA103AF92u, 1, 2),
+          "and main RAM too where the work of a step that is not drawn is in the other state");
+    check(!r.have_hidden && !r.hidden, "replay log: without its line that work is not left out");
+    replog_free(&r);
+    /* the work of a step that is not drawn (core/natives/hidden.h): its first line decides, on its own */
+    replog_init(&r);
+    replog_line(&r, "fast: hidden: 12 pieces left out, 3 refused by a check\n");
+    replog_line(&r, "fast: trifar off\n");
+    replog_line(&r, "fast: hidden on\n");
+    replog_line(&r, "fast: hidden off\n");
+    replog_finish(&r);
+    check(r.have_hidden && r.hidden == 1 && r.have_trifar && !r.trifar, "replay log: that work's first line");
+    replog_free(&r);
+}
+
+/* Which state the sphere query's far triangles are in (replog.h; the work of a step that is not drawn has the same
+ * rule). With them a load can end a field sooner, so an old
+ * recording replayed with them on lost its inputs' places: a replay takes the recording's state unless a key names one.
+ * The 3DS's half cannot be built here: its two lines are looked for in the source. */
+static int src_has(const char *path, const char *line) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { printf("%s: not found (run from the checkout's root)\n", path); return 0; }
+    char b[512];
+    int n = 0;
+    while (fgets(b, sizeof b, f)) n += strstr(b, line) != NULL;
+    fclose(f);
+    return n;
+}
+static void t_replay_state(void) {
+    for (int dflt = 0; dflt < 2; dflt++) {
+        check(replog_trifar_state(-1, 0, -1, dflt) == dflt && !replog_trifar_no_cpu(dflt, 0, -1),
+              "far triangles: a run that is no replay has the build's default");
+        check(replog_trifar_state(-1, 1, -1, dflt) == 0, "far triangles: off for a recording from before the rule");
+        check(replog_trifar_state(-1, 1, 0, dflt) == 0 && replog_trifar_state(-1, 1, 1, dflt) == 1,
+              "far triangles: a replay runs in its recording's state");
+        int named = 1, cpu = 1;
+        for (int key = 0; key < 2; key++)
+            for (int rec = -1; rec < 2; rec++) {
+                named &= replog_trifar_state(key, 1, rec, dflt) == key && replog_trifar_state(key, 0, rec, dflt) == key;
+                cpu &= replog_trifar_no_cpu(key, 1, rec) == (key != (rec > 0)) && !replog_trifar_no_cpu(key, 0, rec);
+            }
+        check(named, "far triangles: a key that names a state holds, in a replay too");
+        check(cpu, "far triangles: the CPU's hash is left out only by a replay in the other state");
+        for (int rec = -1; rec < 2; rec++)
+            check(!replog_trifar_no_cpu(replog_trifar_state(-1, 1, rec, dflt), 1, rec),
+                  "far triangles: a replay that names nothing compares the CPU too");
+    }
+    check(src_has("source/platform/3ds/hwsys.c", "g_cfg.trifar = -1;") == 1 &&
+          src_has("source/platform/3ds/main.c", "g_trifar_on = replog_trifar_state(g_cfg.trifar, replaying, tri_rec, 1);") == 1 &&
+          src_has("source/platform/3ds/main.c", "g_trifar_on = ") == 1 && !src_has("source/platform/3ds/hwsys.c", "g_trifar_on"),
+          "far triangles: the apps name no state by themselves, and one line sets it");
+    check(src_has("source/platform/3ds/hwsys.c", "g_cfg.hidden_draw = -1;") == 1 &&
+          src_has("source/platform/3ds/main.c",
+                  "g_hidden_on = replog_trifar_state(g_cfg.hidden_draw, replaying, hid_rec, 1) && g_hid_nmain;") == 1 &&
+          src_has("source/platform/3ds/main.c", "g_hidden_on = ") == 1 && !src_has("source/platform/3ds/hwsys.c", "g_hidden_on"),
+          "the work of a step that is not drawn: the same");
 }
 
 /* The results latch (scene.c): player 1's controller off with control on in a running level reads as a results
@@ -2781,6 +3359,93 @@ static void t_lost_more(void) {
           "A3: asked again from the target's own level: through a field again, never the bare act change");
 }
 
+/* Why a warp cannot be asked for (warp_why, warp_why_refused, warp_why_text): one table, every sentence pinned word for
+ * word (the Menu's Warp page shows them; a new reason needs its words here), can_arm is "no reason", the checks'
+ * order, every game mode outside a level, and every refusal code maps to a reason with a sentence. */
+static void t_why(void) {
+    static const char *const want[WARP_WHY_N] = {
+        "",
+        "Warps are not available in this session.",
+        "Warps are over until you start the game again.",
+        "Warps are over until you start the game again.",
+        "A warp is already under way.",
+        "The character you chose takes over when the story starts: start it, then warp.",
+        "The game is stuck in a level start or load. Hold START and SELECT for 2 s to quit.",
+        "The game is still starting: warps work once you play in a level or a field.",
+        "You are in the game's menus: start or continue a story (Adventure), then warp from a level or a field.",
+        "Warps work in Adventure only, not in Trial.",
+        "A story is starting: warps work once you can move in a level or a field.",
+        "The game is loading or between levels: warps work once you can move in a level or a field.",
+        "A title-screen demo is playing: no warps here.",
+        "This character cannot warp there.",
+        "You are already there.",
+        "The warp cannot start now. Try again from a level or a field.",
+    };
+    char what[160];
+    for (int w = 0; w < WARP_WHY_N; w++) {
+        const char *t = warp_why_text(w);
+        snprintf(what, sizeof what, "why: sentence %d word for word", w);
+        check(t && !strcmp(t, want[w]), what);
+        if (w) {
+            size_t n = strlen(t);
+            snprintf(what, sizeof what, "why: sentence %d is one plain sentence (ends with a full stop, <= 110)", w);
+            check(n > 0 && n <= 110 && t[n - 1] == '.', what);
+        }
+    }
+    check(!strcmp(warp_why_text(-1), want[WARP_WHY_OTHER]) && !strcmp(warp_why_text(WARP_WHY_N), want[WARP_WHY_OTHER]),
+          "why: an unknown reason reads as the general one");
+    WarpStatus s;
+    memset(&s, 0, sizeof s);
+    s.on = 1, s.state = WARP_IDLE, s.mode = 4;
+    check(warp_why(&s) == WARP_WHY_OK, "why: a level in a story is OK");
+    s.mode = 5;
+    check(warp_why(&s) == WARP_WHY_OK, "why: a field in a story is OK");
+    static const struct { u32 mode; int why; } modes[] = {{1, WARP_WHY_STARTING}, {8, WARP_WHY_STARTING},
+        {0xA, WARP_WHY_MENUS}, {0xB, WARP_WHY_MENUS}, {9, WARP_WHY_TRIAL}, {0x10, WARP_WHY_STORY_START},
+        {0x11, WARP_WHY_STORY_START}, {0x12, WARP_WHY_BETWEEN}, {0x13, WARP_WHY_BETWEEN}, {0, WARP_WHY_BETWEEN},
+        {6, WARP_WHY_BETWEEN}, {7, WARP_WHY_BETWEEN}, {0xC, WARP_WHY_BETWEEN}, {0x7F, WARP_WHY_BETWEEN}};
+    for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+        s.mode = modes[i].mode;
+        snprintf(what, sizeof what, "why: game mode %X gives reason %d", (unsigned)modes[i].mode, modes[i].why);
+        check(warp_why(&s) == modes[i].why, what);
+    }
+    s.mode = 4, s.demo = 1;
+    check(warp_why(&s) == WARP_WHY_DEMO, "why: a title-screen demo");
+    s.demo = 0, s.hung = 1;
+    check(warp_why(&s) == WARP_WHY_HUNG, "why: stuck");
+    s.bot = 1;
+    check(warp_why(&s) == WARP_WHY_OK, "why: stuck, but the bot's requests leave a hung start");
+    s.bot = 0, s.hung = 0, s.char_state = WARP_CHAR_PENDING;
+    check(warp_why(&s) == WARP_WHY_CHAR_PENDING, "why: a character waits for its story start");
+    s.char_state = 0, s.state = WARP_ARMED, s.mode = 0xB;
+    check(warp_why(&s) == WARP_WHY_BUSY, "why: a warp on its way wins over where the game is");
+    s.char_state = WARP_CHAR_RESTARTED;
+    check(warp_why(&s) == WARP_WHY_RESTARTED, "why: restarted wins over busy");
+    s.ended = 1;
+    check(warp_why(&s) == WARP_WHY_ENDED, "why: ended wins over restarted");
+    s.on = 0;
+    check(warp_why(&s) == WARP_WHY_OFF, "why: off wins over everything");
+    for (int r = 0; r < WARP_REF_N + 2; r++) {
+        memset(&s, 0, sizeof s);
+        s.on = 1, s.mode = 0xA;
+        int w = warp_why_refused(r, &s);
+        snprintf(what, sizeof what, "why: refusal %d has a reason with a sentence", r);
+        check(w >= 0 && w < WARP_WHY_N && (r == WARP_REF_OK) == (w == WARP_WHY_OK) &&
+                  (w == WARP_WHY_OK || warp_why_text(w)[0]),
+              what);
+    }
+    memset(&s, 0, sizeof s);
+    s.on = 1, s.mode = 0xA;
+    check(warp_why_refused(WARP_REF_NOT_STORY, &s) == WARP_WHY_MENUS, "why: not in a story, in the menus");
+    s.mode = 4;
+    check(warp_why_refused(WARP_REF_NOT_STORY, &s) == WARP_WHY_BETWEEN, "why: not in a story the status cannot explain");
+    check(warp_why_refused(WARP_REF_NOT_STORY, NULL) == WARP_WHY_BETWEEN, "why: not in a story, no status");
+    check(warp_why_refused(WARP_REF_THERE, &s) == WARP_WHY_THERE && warp_why_refused(WARP_REF_BUSY, &s) == WARP_WHY_BUSY &&
+              warp_why_refused(WARP_REF_HUNG, &s) == WARP_WHY_HUNG &&
+              warp_why_refused(WARP_REF_NOT_OFFERED, &s) == WARP_WHY_NOT_OFFERED,
+          "why: refusals with their own reasons");
+}
+
 int main(void) {
     t_story();
     t_refusals();
@@ -2793,6 +3458,9 @@ int main(void) {
     t_lost();
     t_lost_more();
     t_unplayed();
+    t_landed();
+    t_landed_dry();
+    t_notes();
     t_upgrades();
     t_upgrades_warped();
     t_upgrades_route();
@@ -2803,6 +3471,7 @@ int main(void) {
     t_demo();
     t_as();
     t_drive();
+    t_drive_movie();
     t_drive_bounds();
     t_dry();
     t_lost_dry();
@@ -2811,6 +3480,8 @@ int main(void) {
     t_door_table();
     t_doors_dry();
     t_lines();
+    t_replay_state();
+    t_why();
     printf("warp_check: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

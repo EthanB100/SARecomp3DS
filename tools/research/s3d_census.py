@@ -343,7 +343,7 @@ def check(d, table=None, nframes=20):
             bad += 1
     print("check 1: %d candidates, the Python port of pvr_s3d_class differs on %d" % (len(c), bad))
     ok = bad == 0
-    # (2) against stereo_soft.c's table (SA_S3D_TABLE, same run; its last column = the 3D build's class at the
+    # (2) against stereo_soft.c's table (SA_S3D_TABLE, same run; its last column = the 3DS's 3D class at the
     # table's Zc and P; this compares the census's class at P 0 for the candidates, and WORLD for the others)
     if table:
         cand_by = {}

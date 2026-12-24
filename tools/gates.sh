@@ -1,6 +1,6 @@
 #!/bin/bash
-# The PC checks of Sonic Adventure 3DS (docs/TESTING.md): runs of the host runner, one
-# after another, each in its own folder (the runner writes build/host/*
+# The PC checks of Sonic Adventure 3DS (docs/TESTING.md): runs of the host runner, one after another (--jobs 2: the
+# runs of a gate that do not need each other, two at once), each in its own folder (the runner writes build/host/*
 # relative to the folder it runs in). Prints one OK, FAIL or SKIP line per gate.
 #
 # Exit code: the number of failed gates; 2 when none failed but one was skipped or checked without its reference
@@ -9,9 +9,9 @@
 # movie-pace, native-exits, native-selftest) prints "SKIP <gate>: needs the maintainer's recording <file>" when the
 # file is missing. g5600 without --si and g5600-fast without --si-fast compare the engines and the last line only
 # (g5600-fast then writes --si-fast, which fast-probe needs); their OK line says so, and they count as skipped.
-# bot, warp-script, g5600-fps60, fps60-replay, lag-replay and sound-driver need no private file. Every gate also fails
-# when one of its runs has a hung sound driver (two 60-field reports in a row of 4 million or more ARM7 instructions
-# after field 1,500: run()).
+# bot, warp-script, g5600-fps60, fps60-replay, lag-replay, first-start, stripjob, stripidx, offscreen and sound-driver need no
+# private file. Every gate also fails when one of its runs has a hung sound driver (two 60-field reports in a row of 4 million or
+# more ARM7 instructions after field 1,500: run()).
 #
 # usage: tools/gates.sh [options] [gate ...]
 #   gates (default: g5600 replay replay-pf bot warp-script g5600-fps60 fps60-replay):
@@ -86,6 +86,44 @@
 #                      block, ARM7 accesses at 0x810000 and above after the arrival (the repaired walk ran)
 #                      (docs/design/sound.md "The ARM7's address space"). Needs no private file; run it for every
 #                      change to the sound side or the ARM7
+#     first-start      the app's first start with no start-up image in the content folder (SA_PREPARE,
+#                      core/hw/coldboot.h, docs/design/boot-and-hle.md), the way every new player comes in: the PC tool's
+#                      image (SA_COLDBOOT, as tools/setup.sh) and the app's are the same file, its hash the expected one
+#                      (gameid_tab.h GAMEID_COLD_FNV, FIRST_START_FNV here), and 5,600 fields are played after it in fast
+#                      mode; then a second start from that folder, which takes the file and does not make it again. All
+#                      5,600 lines equal, the last one FIRST_START_LAST. The images are deleted at the end (the game's
+#                      memory). Needs no private file; run it after any change to the core's start, the interpreter, the
+#                      disc, Maple, the card or coldboot.c
+#   optional, the render job:
+#     stripjob         the strips of the model draw left to the render job (core/video/ta.h "stripjob", SA_STRIPJOB): the
+#                      warp bot through three busy acts (SA_WARP, 900 bot frames each) in fast mode, six times: off and
+#                      on with every picture hashed at its STARTRENDER (SA_PVRHASH); both ways compared in one run
+#                      (SA_STRIPJOB=2) with the render job's own check and the frames completed on its thread
+#                      (SA_RJ_CHECK=1 SA_RJ_JFIRST=1); and the job alone, as on a console (SA_RJ_ALONE): the old way at
+#                      once, the new way with the deferred display lists only when the next picture was captured, and
+#                      that once more while the switch mixer turns every speed switch on or off from picture to picture
+#                      (SA_KEYMIX=1). The state lines of the first five equal; the mixed run's too but for the CPU's
+#                      column (the far triangles change the instruction count), and its registers. The pictures equal,
+#                      no difference in the checks, no switch turned inside a display list, records made in each of the
+#                      four runs with stripjob, every late job late, nothing made outside the range the renderer
+#                      cleans. Needs no private file; run it after any change to ta.c's strips, the capture contexts,
+#                      the job or the PC's check of it, and after a new row in the mixer's table
+#     stripidx         the opaque triangles of the model draw drawn by index numbers from where the strips were written
+#                      (core/video/ta.h "stripidx", SA_STRIPIDX), in the same three acts, six times: off and on with every
+#                      picture hashed at its STARTRENDER (SA_PVRHASH; nobody draws by index then, and the strips become
+#                      triangles after all); both ways compared in one run (SA_STRIPIDX=2); and the job alone, late
+#                      (SA_RJ_CHECK=2 SA_RJ_ALONE): off, on, and on with every speed switch mixed (as stripjob's last run).
+#                      Equal: the state lines, the picture as the GPU draws it, triangle by triangle, and the capture. And
+#                      every picture by index is the same as its triangles, nothing is drawn that the renderer does not
+#                      clean, and nothing is written over that the GPU of a console still reads. Then four planted faults (a
+#                      runner's SA_RJ_PLANT=index, busy, clean, plain) that these must find. Needs no private file; run it as stripjob
+#     offscreen        what lies outside the picture not sent to the chip (core/natives/offscreen.h, SA_OFFSCREEN=7, as the
+#                      apps have it), in the same three acts: off and on with every picture hashed at its STARTRENDER, and by
+#                      the job alone, late: off, on, on by index, and on with every speed switch mixed. The hashes leave out
+#                      every triangle that lies whole more than 31.9 dots beyond one edge (SA_PVRHASH_IN): equal, with the
+#                      range of depths and the order; and the state lines but for the TA's column, and the registers. The
+#                      control: with 200 dots instead the pictures must differ. Needs no private file; run it after any
+#                      change to the model draw's natives, the near clip or the TA's strips
 #   optional, the warp machine:
 #     warp-as          a warp as another character (warp_arm_as, the drive: core/game/warp.c) on the apps' engine
 #                      (SA_FAST=1), where the story start's game mode 0x10 lasts less than one field: a blank card,
@@ -97,7 +135,10 @@
 #                      module in the story start's mode, a black screen), the title left to the player. And a death
 #                      in the game frame after a request (fast mode, blank card, Chaos 0: the death at field 8440
 #                      takes the request of 8438): the warp withdraws its writes, waits for the restart and arrives;
-#                      recorded and replayed with the shadow check on both engines
+#                      recorded and replayed with the shadow check on both engines. And a warp as Knuckles with the
+#                      scene skip live (SA_SKIP=1, as in the apps): the drive's START ends his opening movie by the
+#                      skip's stop and he arrives at least 600 fields sooner than with the rule off
+#                      (SA_WARP_MOVIE_END=0, where nothing of it acts); replayed with the shadow check on both engines
 #     proven-waits     the fast runtime's proven waits (core/fast/fast.c, docs/design/fast-runtime.md "Waits the
 #                      table does not list"): the second Chao garden entry of a session (a blank card, Sonic's story,
 #                      a warp as Tails through the Station Square garden and back as Sonic through it, 6,500 fields,
@@ -107,12 +148,60 @@
 #                      without the instruction count (SA_STATELOG_REGS), pc and ex equal outside the parked wait; the
 #                      control differs. Needs no private file
 #   optional, the natives:
-#     walk-fuzz        the collision list walks' forged test (SA_WALK_FUZZ=200000: forged lists through the natives
-#                      gn_listc, gn_liste and g2_walk against the interpreter, every entry and ending, both rounding
-#                      modes; docs/design/natives.md "The list walks in closed form") on the runner and, when set, on
-#                      FAST_REF_EXE: exit 0, every built walk on, 0 mismatches, 0 needless declines, 0 RAM changes,
-#                      no cell under 1000 in a mode. The only check of the endings no recording reaches: run it
-#                      after any change to those three natives
+#     walk-fuzz        the forged test of the searches in closed form (SA_WALK_FUZZ=200000: forged data through the
+#                      natives gn_listc, gn_liste, gn_listd, g2_walk, gn_keys and gn_bsearch against the interpreter,
+#                      every entry and ending, both rounding modes; docs/design/natives.md "The searches in closed
+#                      form") on the runner and, when set, on FAST_REF_EXE: exit 0, every built search on, 0
+#                      mismatches (a changed instruction of a search's code that its native's guard misses is one), 0
+#                      needless declines, 0 RAM changes, no cell under 1000 in a mode. The only check of the endings no
+#                      recording reaches: run it after any change to those natives
+#     called-forms     the natives' called forms, by which the routines translated in one piece call them (core/whole.h
+#                      WholeCalled; platform/host/calledcheck.c), on a runner of the fast set with those routines: the warp
+#                      bot in Sky Deck act 3 with the routines off, sampled calls of every form beside the interpreter
+#                      and two more of each from a changed state (odd numbers and addresses, short slices, watched lines;
+#                      SA_CALLED_FORGE=2): 0 differ, the run's own state lines as without the check; three acts with every
+#                      call going through the forms (SA_CALLED_CHECK=2): the state lines of a plain run; five planted
+#                      faults (SA_CALLED_PLANT), each found. SKIP when the set has no such routines. Needs no private file
+#     trifar           the sphere query's far triangles (core/natives/trifar.h, docs/design/natives.md), which the apps
+#                      step over (config trifar) and this runner only with SA_TRIFAR=1: 400,000 forged triangles and
+#                      50,000 forged lists through the game's own code (SA_TRIFAR_FUZZ: exit 0, 0 mismatches), nine
+#                      planted faults (SA_TRIFAR_PLANT: each found), then two sessions of the warp bot in fast mode, as
+#                      Sonic and as Gamma, with the rule off and on: the same warpbot lines, and on every field main
+#                      RAM, sound RAM, pc, the TA stream, ex and the registers without the instruction count
+#                      (SA_STATELOG_REGS) equal; candidates stepped over. Needs no private file
+#     hidden           the drawing work of a step that is not drawn (core/natives/hidden.h, docs/design/natives.md),
+#                      which the apps leave out (config hidden_draw) and this runner only with SA_HIDDEN=1: every row of
+#                      the table with its stage's program loaded, on forged registers, stacks and object trees, against
+#                      the game's own code in the interpreter (SA_HIDDEN_FORGE: exit 0, 0 mismatches, every row came up
+#                      and accepted cases, a changed word of code turned its rows off); nine planted faults
+#                      (SA_HIDDEN_PLANT 1 to 4 and 6 to 10: each found there); then sessions of the warp bot in fast mode,
+#                      as Sonic and as Gamma: the shadow (SA_HIDDEN_SHADOW, on the interpreter: every piece runs and
+#                      leaves what its row says, 0 mismatches), and the rule off and on (SA_HIDDEN_MASK=1: the words
+#                      that nothing reads left out of main RAM's hash): the same warpbot lines, and on every field main
+#                      RAM, sound RAM, pc, the TA stream and ex equal; pieces left out; the same with the rule and every
+#                      other speed switch turned on or off from picture to picture (SA_KEYMIX=1); the tenth planted
+#                      fault (5, the drawn step's pieces left out too) differs. Needs the disc (python, NumPy), no
+#                      private file
+#     whole-shadow     the routines of the game translated in one piece (core/whole.h, docs/TESTING.md "Whole functions"),
+#                      on a runner of a set that has them (--exe): the warp bot through five acts in fast mode with the
+#                      functions off (SA_WHOLE=0), on, and on with a leave forced at one test in twenty
+#                      (SA_WHOLE_FORCE=20:7), with the switches that the apps have on (WHOLE_APPS): the state lines, the
+#                      registers and every picture equal. Then twice with the check (platform/host/wholecheck.c):
+#                      samples of all calls run beside the interpreter, with every way out forced, on changed words, in
+#                      storms, with callees that do what no routine need do and on changed code; and beside the blocks with
+#                      the apps' switches: no difference, at least WHOLE_LEAST functions compared. Needs no private
+#                      file; run it after any change to core/whole.h, core/whole.c, tools/recomp/sh4gen_whole.py, its two
+#                      lists or a native with a called form. With SA_WHOLE_PLANT set (0: no fault) only the check runs, to
+#                      its first fault: tools/test/whole_plants.py uses it
+#     pairs-forge      the pass over all pairs of objects (core/natives/routines.h rt_pairs, docs/design/natives.md) as a
+#                      whole, with the game's own code for the pairs that touch (SA_PAIRS_FORGE): in a session of the warp
+#                      bot, fast mode, 150 forged passes out of the game's objects at every 100th pass, native against
+#                      interpreter: exit 0, 0 wrong, every kind of pair met, six planted faults found. Run it after any
+#                      change to that native, to the way it is entered again, or to the lists it writes. Needs no private
+#                      file
+#   --jobs N     N runs at once at most (default 1). Only runs of one gate that need nothing of each other go side by side
+#                (a recording ends before its replays begin), the gates stay in order, and a gate gives its verdict
+#                when all its runs have ended. N processes, and N sets of the game's memory
 #   --exe EXE    the runner to test (default: tools/run_host.sh builds this tree into OUT/sarecomp-host.exe)
 #   --out DIR    the work folder (default build/gates): every run in DIR/<gate>/<run>/, made again
 #   --ref DIR    the --out folder of a reference (for example the base commit's): bot and warp-script must equal it
@@ -120,6 +209,14 @@
 #   --si FILE    the 5,600-field reference state lines (default build/host/si.txt; missing: g5600 checks the last
 #                line only)
 #   --si-fast FILE  the same in fast mode (default build/host/si_fast.txt; missing: g5600-fast writes it)
+#   --both       every state line by both hashes, the lines' own and the one they had before it (SA_STATELOG=both), and
+#                every expected last line by both (a run that carries the references from one hash to the other)
+#                The hash of the state lines changed once (core/hw/statehash.h). A runner prints "statelog: hash 3" when
+#                it has the new one; gates.sh takes the expected lines by that, so it also judges a runner of an older
+#                branch. Reference lines (--si, --si-fast) of either hash will do: a file whose first line is
+#                "statelog: hash 3" holds the new ones (its older lines beside it as NAME_old_hash.txt, for an older
+#                runner); for one with the older lines a new runner prints both, and a line says so: the older hash does
+#                not see two floats' signs that change in all engines. The same goes for --ref
 # env: CLANG, EXTRA_CFLAGS (the default build), CONTENT, GDI as tools/run_host.sh;
 #      GATE_LOCKS="DIR1 DIR2 ...": every emulator run first takes one of these mkdir locks (waiting
 #      until one is free) and gives it back when it ends; G5600_LAST overrides the expected last line;
@@ -134,12 +231,16 @@ OUTDIR=$REPO/build/gates
 TRACE=$REPO/build/trace
 SI=$REPO/build/host/si.txt
 SI_FAST=$REPO/build/host/si_fast.txt
+JOBS=1
+BOTH=
 EXE=
 REF=
 GATES=()
 while [ $# -gt 0 ]; do
     case $1 in
     --exe) EXE=$2; shift 2 ;;
+    --jobs) JOBS=$2; shift 2 ;;
+    --both) BOTH=1; shift ;;
     --out) OUTDIR=$2; shift 2 ;;
     --ref) REF=$2; shift 2 ;;
     --trace) TRACE=$2; shift 2 ;;
@@ -150,28 +251,43 @@ while [ $# -gt 0 ]; do
     *) GATES+=("$1"); shift ;;
     esac
 done
+case $JOBS in ''|*[!0-9]*|0) echo "gates.sh: --jobs N: N runs at once" >&2; exit 64 ;; esac
 [ ${#GATES[@]} -gt 0 ] || GATES=(g5600 replay replay-pf bot warp-script g5600-fps60 fps60-replay)
 # the expected last lines the caller set (they win over both tables below)
 LAST_VARS="G5600_LAST G5600_FPS60_LAST G5600_FAST_LAST G5600_50_LAST G5600_FAST_50_LAST"
-LAST_VARS="$LAST_VARS WARP_SCRIPT_50_LAST LAG_REPLAY_LAST"
+LAST_VARS="$LAST_VARS WARP_SCRIPT_50_LAST LAG_REPLAY_LAST PF_LAST FIRST_START_LAST"
 LAST_SET=" "
 for v in $LAST_VARS; do eval "[ -n \"\${$v+x}\" ]" && LAST_SET="$LAST_SET$v "; done
 # The "ex" column hashes the mixed audio: a change to the mix alone (output only, such as the AICA mix's headroom,
 # its interpolation or the listener's envelope, docs/design/sound.md) moves it and no other column.
-G5600_LAST=${G5600_LAST:-"state 5599 02255704 12015987 B63DA59D pc 8C65510C ta 45AA7EEC ex 587D9E50"}
-PF_LAST=${PF_LAST:-"state 77999 17D58A33 7F235E8F 3CC2C7C6 pc 8C641F98 ta B5EB8F20 ex 3DF6A7AF"}
+G5600_LAST=${G5600_LAST:-"state 5599 27B7891B D111013B 478134D9 pc 8C65510C ta 614D5E70 ex AB4DFBEC"}
+PF_LAST=${PF_LAST:-"state 77999 684D9230 80C8FE3A 3E006323 pc 8C641F98 ta C46DD867 ex F7E3254C"}
 # the 60 fps option's 5,600-field run (SA_FPS60=1) and mode 2's scripted wishes (9,400 fields: the Chaos 0
 # fight from field 8410 on, two switches back to 30 (one at the frame wait's render wait) and two to 60).
-G5600_FPS60_LAST=${G5600_FPS60_LAST:-"state 5599 348B36C5 2F8CF8C9 33ABC203 pc 8C654FE0 ta DD0846FB ex 2C7F2F69"}
+G5600_FPS60_LAST=${G5600_FPS60_LAST:-"state 5599 F3DCB29D 47341B31 E3E5ED03 pc 8C654FE0 ta 7B2C38FA ex 24DAB09D"}
 # the g5600 run in fast mode (FAST_ENGINE_ABI 3, FAST_YIELD_FIELDS 2): its last line; change its CPU, RAM, sound RAM,
 # pc and ta columns only with the fast runtime's rules (and then the engine abi); the ex column also moves with an
 # output-only change of the mix. Abi 2 runs the boot movie before the first START press on the movie clock
 # (docs/design/fast-runtime.md "Movies"); abi 3 decodes that movie's 54 pictures natively.
-G5600_FAST_LAST=${G5600_FAST_LAST:-"state 5599 C8B6BF06 3188D6F2 878A2FE6 pc 8C051794 ta EE462321 ex A054FC2F"}
+G5600_FAST_LAST=${G5600_FAST_LAST:-"state 5599 C1817B29 60EB3066 21AE7A81 pc 8C051794 ta FEFB9E15 ex 8FC5331F"}
 # the 50 Hz mode's 5,600-field runs (SA_VIDEO=50): exact mode (docs/TESTING.md's SA_VIDEO=50 line) and fast mode
-G5600_50_LAST=${G5600_50_LAST:-"state 5599 EC6374AC B16B7FC8 BED1E604 pc 8C051794 ta A6D4E58A ex E811BB8B"}
-G5600_FAST_50_LAST=${G5600_FAST_50_LAST:-"state 5599 E6477DC9 71E1514D 896D3029 pc 8C051794 ta CAB2DCD1 ex 77934DB1"}
-WARP_SCRIPT_50_LAST=${WARP_SCRIPT_50_LAST:-"state 27999 C9AEDA45 F6029502 413736FE pc 8C051794 ta 1FA2E13A ex FA9E4C5E"}
+G5600_50_LAST=${G5600_50_LAST:-"state 5599 EE19DFC8 5A7E3AA6 6081B548 pc 8C051794 ta F1E35006 ex 0F7467C5"}
+G5600_FAST_50_LAST=${G5600_FAST_50_LAST:-"state 5599 CC7A5BD3 60A48DBF 00172751 pc 8C051794 ta 2FD6F06B ex 9865BA3D"}
+WARP_SCRIPT_50_LAST=${WARP_SCRIPT_50_LAST:-"state 27999 9411C323 B9624DE4 71587CDB pc 8C051794 ta 667BD87A ex A8126C49"}
+# the g5600-fast run from the image the app prepares from the disc (first-start; g5600-fast on such a content folder)
+FIRST_START_LAST=${FIRST_START_LAST:-"state 5599 C1817B29 7DB7330A 21AE7A81 pc 8C051794 ta FEFB9E15 ex 8FC5331F"}
+# the same lines by the hash the state lines had before core/hw/statehash.h: for the runners of older branches, and for
+# --both. A change of the emulation that moves a line above moves its older one too: --both prints both. Where no new
+# line is written above or below ("": not made yet), the runs print both and the older line is the expected one.
+G5600_LAST_OLD="state 5599 02255704 12015987 B63DA59D pc 8C65510C ta 45AA7EEC ex 587D9E50"
+PF_LAST_OLD="state 77999 17D58A33 7F235E8F 3CC2C7C6 pc 8C641F98 ta B5EB8F20 ex 3DF6A7AF"
+G5600_FPS60_LAST_OLD="state 5599 348B36C5 2F8CF8C9 33ABC203 pc 8C654FE0 ta DD0846FB ex 2C7F2F69"
+G5600_FAST_LAST_OLD="state 5599 C8B6BF06 3188D6F2 878A2FE6 pc 8C051794 ta EE462321 ex A054FC2F"
+G5600_50_LAST_OLD="state 5599 EC6374AC B16B7FC8 BED1E604 pc 8C051794 ta A6D4E58A ex E811BB8B"
+G5600_FAST_50_LAST_OLD="state 5599 E6477DC9 71E1514D 896D3029 pc 8C051794 ta CAB2DCD1 ex 77934DB1"
+WARP_SCRIPT_50_LAST_OLD="state 27999 C9AEDA45 F6029502 413736FE pc 8C051794 ta 1FA2E13A ex FA9E4C5E"
+FIRST_START_LAST_OLD="state 5599 C8B6BF06 CAA7ABAD 878A2FE6 pc 8C051794 ta EE462321 ex A054FC2F"
+LAG_REPLAY_LAST_OLD="state 9399 F4C63905 BA703388 E61A109A pc 8C051794 ta 98EAABB2 ex 633B8E26"
 FPS60_WANT="8600:30;8800:60;9000:30;9200:60"
 FPS60_FIELDS=9400
 # the lag step's scripted wishes (lag-replay): on before Station Square (field 1176, the twin GameFrame), then off, on,
@@ -180,7 +296,7 @@ LAG_WANT="1000:1;8200:0;8600:1;9000:0"
 LAG_FIELDS=9400
 LAG_FROM=500 # armed before field 500, as the play app arms it when the player turns the row On; the replay arms at 0
 # the recording's last state line and its lag pictures (lag-replay): a change that moves the lag pictures' state fails
-LAG_REPLAY_LAST=${LAG_REPLAY_LAST:-"state 9399 F4C63905 BA703388 E61A109A pc 8C051794 ta 98EAABB2 ex 633B8E26"}
+LAG_REPLAY_LAST=${LAG_REPLAY_LAST:-"state 9399 99737448 8AE23A6E EA3A075E pc 8C051794 ta 3F2E2D51 ex 88D05BB3"}
 LAG_REPLAY_STEPS=${LAG_REPLAY_STEPS:-358}
 WARP_SCRIPT="1100:char 3;12000:warp 5,2;16000:warp 7,1;20000:warp 16,0;24000:warp 26,1"
 # warp-as: warps as Big (Twinkle Park), back as Sonic (Emerald Coast), as Knuckles (Casinopolis); and no card
@@ -191,7 +307,18 @@ WARP_AS_NOCARD_FIELDS=9000
 # warp-as's death case: to Chaos 0, then a warp whose request falls in the game frame before Sonic's death there
 WARP_DEATH_SCRIPT="3000:warp 15,0;8408:warp 1,0"
 WARP_DEATH_FIELDS=9400
+# warp-as's movie case: as Knuckles from Sonic's story, his opening movie ended by the drive (and the rule off)
+WARP_MOVIE_SCRIPT="1400:warp 9,0,3"
+WARP_MOVIE_FIELDS=10600
 CHAIN="0:s@300;8,2@600;5,0@300;26,1@300"
+# trifar: as Sonic in Sky Deck act 3, Windy Valley act 2 and Final Egg act 2, as Gamma in Final Egg act 3 and Windy
+# Valley act 1
+TRIFAR_BOTS="sonic|0:6,2@1500;2,1@1500;10,1@1500 gamma|6:10,2@1500;2,0@1500"
+# hidden: as Sonic in Speed Highway act 3, Windy Valley acts 2 and 1, Final Egg act 2, Lost World act 1, Emerald Coast
+# act 2 and Station Square, as Gamma in Final Egg act 3 and Windy Valley act 1
+HIDDEN_BOTS="sonic|0:4,2@1200;2,1@1200;2,0@600;10,1@1200;7,0@600;1,1@600;26,1@500 gamma|6:10,2@1200;2,0@1200"
+# pairs-forge: Sky Deck act 3, Speed Highway act 3, Windy Valley act 2 and Final Egg act 2
+PAIRS_BOT="0:6,2@600;4,2@600;2,1@600;10,1@600"
 
 mkdir -p "$OUTDIR" || exit 64
 OUTDIR=$(cd "$OUTDIR" && pwd)
@@ -212,13 +339,20 @@ GDI_W=$(cygpath -m "$GDI")
 IMAGE=$(python -I "$(cygpath -m "$REPO/tools/disc/checkdisc.py")" --kind "$CONTENT_W" 2>/dev/null)
 if [ "$IMAGE" = prepared ]; then
     for kv in \
-        "G5600_LAST=state 5599 02255704 2FD358AC B63DA59D pc 8C65510C ta 45AA7EEC ex 587D9E50" \
-        "G5600_FPS60_LAST=state 5599 348B36C5 5A4703B6 33ABC203 pc 8C654FE0 ta DD0846FB ex 2C7F2F69" \
-        "G5600_FAST_LAST=state 5599 C8B6BF06 CAA7ABAD 878A2FE6 pc 8C051794 ta EE462321 ex A054FC2F" \
-        "G5600_50_LAST=state 5599 EC6374AC 5CD6CEBB BED1E604 pc 8C051794 ta A6D4E58A ex E811BB8B" \
-        "G5600_FAST_50_LAST=state 5599 E6477DC9 3884E46A 896D3029 pc 8C051794 ta CAB2DCD1 ex 77934DB1" \
-        "WARP_SCRIPT_50_LAST=state 27999 C9AEDA45 75B31017 413736FE pc 8C051794 ta 1FA2E13A ex FA9E4C5E" \
-        "LAG_REPLAY_LAST=state 9399 F4C63905 7A0E6D0F E61A109A pc 8C051794 ta 98EAABB2 ex 633B8E26"; do
+        "G5600_LAST=state 5599 27B7891B D9431BE1 478134D9 pc 8C65510C ta 614D5E70 ex AB4DFBEC" \
+        "G5600_FPS60_LAST=state 5599 F3DCB29D D6F50F47 E3E5ED03 pc 8C654FE0 ta 7B2C38FA ex 24DAB09D" \
+        "G5600_FAST_LAST=$FIRST_START_LAST" \
+        "G5600_50_LAST=state 5599 EE19DFC8 75CDB158 6081B548 pc 8C051794 ta F1E35006 ex 0F7467C5" \
+        "G5600_FAST_50_LAST=state 5599 CC7A5BD3 7779A85D 00172751 pc 8C051794 ta 2FD6F06B ex 9865BA3D" \
+        "WARP_SCRIPT_50_LAST=state 27999 9411C323 7B7C1C3C 71587CDB pc 8C051794 ta 667BD87A ex A8126C49" \
+        "LAG_REPLAY_LAST=state 9399 99737448 74B5287E EA3A075E pc 8C051794 ta 3F2E2D51 ex 88D05BB3" \
+        "G5600_LAST_OLD=state 5599 02255704 2FD358AC B63DA59D pc 8C65510C ta 45AA7EEC ex 587D9E50" \
+        "G5600_FPS60_LAST_OLD=state 5599 348B36C5 5A4703B6 33ABC203 pc 8C654FE0 ta DD0846FB ex 2C7F2F69" \
+        "G5600_FAST_LAST_OLD=$FIRST_START_LAST_OLD" \
+        "G5600_50_LAST_OLD=state 5599 EC6374AC 5CD6CEBB BED1E604 pc 8C051794 ta A6D4E58A ex E811BB8B" \
+        "G5600_FAST_50_LAST_OLD=state 5599 E6477DC9 3884E46A 896D3029 pc 8C051794 ta CAB2DCD1 ex 77934DB1" \
+        "WARP_SCRIPT_50_LAST_OLD=state 27999 C9AEDA45 75B31017 413736FE pc 8C051794 ta 1FA2E13A ex FA9E4C5E" \
+        "LAG_REPLAY_LAST_OLD=state 9399 F4C63905 7A0E6D0F E61A109A pc 8C051794 ta 98EAABB2 ex 633B8E26"; do
         case "$LAST_SET" in *" ${kv%%=*} "*) ;; *) eval "${kv%%=*}=\${kv#*=}" ;; esac
     done
     echo "gates: the content folder holds the image prepared from the disc: its own expected last lines" \
@@ -248,6 +382,57 @@ fi
 [ -f "$EXE" ] || { echo "gates.sh: no runner $EXE" >&2; exit 64; }
 EXE=$(cd "$(dirname "$EXE")" && pwd)/$(basename "$EXE")
 
+# which hash the runner's state lines have (see --both), and the expected lines and reference files that go with it
+LINE_NEW='statelog: hash 3' # core/hw/statehash.h SH_LINE
+new_hash() { grep -aqs "$LINE_NEW" "$1"; } # a runner, a run's out.txt, a reference file
+for f in "$EXE" "$SI" "$SI_FAST"; do # one with a number of its own (a trial of the hash) can be judged by nothing here
+    ! grep -aqs 'statelog: hash [0-9]' "$f" || new_hash "$f" ||
+        { echo "gates.sh: $f has state lines of a hash this script does not know ($(grep -aom1 'statelog: hash [0-9]*' "$f"), not $LINE_NEW)" >&2; exit 64; }
+done
+if new_hash "$EXE"; then
+    HASH=new
+    [ -z "$REF" ] || [ -n "$BOTH" ] || for f in "$REF"/*/*/out.txt "$REF"/*/*/*/out.txt; do
+        [ ! -s "$f" ] || new_hash "$f" || BOTH=1
+    done
+else
+    HASH=old
+    [ -z "$BOTH" ] || { echo "gates.sh: --both: this runner knows only the older hash" >&2; exit 64; }
+    for v in $LAST_VARS; do
+        case "$LAST_SET" in *" $v "*) ;; *) eval "$v=\$${v}_OLD" ;; esac
+    done
+    ! new_hash "$SI" || SI=${SI%.txt}_old_hash.txt
+    ! new_hash "$SI_FAST" || SI_FAST=${SI_FAST%.txt}_old_hash.txt
+    echo "gates: a runner whose state lines have the older hash: the older expected lines" >&2
+fi
+# by_old GATE: no line of the new hash is written down for this gate
+by_old() {
+    local v=${1^^}
+    v=${v//-/_}_LAST
+    case $1 in replay-pf) v=PF_LAST ;; scene-skip) v=G5600_LAST ;; esac
+    [ $HASH = new ] && [ -n "${!v+x}" ] && [ -z "${!v}" ]
+}
+# lines_for FILE: the SA_STATELOG a run needs to be compared with the reference lines in FILE
+lines_for() { if [ $HASH = new ] && [ -s "$1" ] && ! new_hash "$1"; then echo SA_STATELOG=both; else echo SA_STATELOG=1; fi; }
+# si_same RUN FILE COPY: the run's state lines equal the reference lines in FILE, by FILE's hash
+si_same() {
+    grep '^state ' "$2" > "$3"
+    if [ $HASH = new ] && ! new_hash "$2"; then
+        same "$1/old.txt" "$3" || return 1
+        case $1 in */fast-probe/*) return 0 ;; esac
+        echo "gates: $2 holds lines of the older hash, which does not see two floats' signs that change in all engines;" \
+             "when this gate is OK, ${1#$OUTDIR/}/out.txt can take its place (the older one beside it as" \
+             "$(basename "${2%.txt}")_old_hash.txt)" >&2
+    else same "$1/state.txt" "$3"; fi
+}
+# last_is RUN VAR: the run's last state line is $VAR; when its lines came by the older hash too (--both, or no $VAR
+# written down), that one is $VAR_OLD
+last_is() {
+    local o=${2}_OLD
+    [ -s "$1/old.txt" ] || { [ -n "${!2}" ] && [ "$(last_state "$1")" = "${!2}" ]; return; }
+    [ "$(tail -1 "$1/old.txt")" = "${!o}" ] && { [ -z "${!2}" ] || [ "$(last_state "$1")" = "${!2}" ]; }
+}
+last_was() { echo "last line '$(last_state "$1")'$([ ! -s "$1/old.txt" ] || echo " and by the older hash '$(tail -1 "$1/old.txt")'")"; }
+
 HELD=
 lock_take() {
     [ -n "$GATE_LOCKS" ] || return 0
@@ -261,30 +446,56 @@ lock_take() {
 }
 lock_give() { [ -z "$HELD" ] || rmdir "$HELD" 2>/dev/null; HELD=; }
 trap 'lock_give' EXIT
-trap 'lock_give; exit 130' INT TERM
+trap 'lock_give; kill $(jobs -p) 2>/dev/null; exit 130' INT TERM
 
-# run DIR FRAMES [VAR=value ...]: the runner EXE (or $RUN_EXE) in DIR, emptied first, with only the given
-# SA_ switches; its output in DIR/out.txt, its exit code in DIR/rc, its state lines in DIR/state.txt
-run() {
+# run DIR FRAMES [VAR=value ...]: the runner EXE (or $RUN_EXE) on the content folder (or $RUN_CONTENT) in DIR, emptied
+# first, with only the given SA_ switches; its output in DIR/out.txt, its exit code in DIR/rc, its state lines in
+# DIR/state.txt. When it returns, this run and every one before it have ended.
+# side (the same words): a run whose results nothing reads before the next run or ended: with --jobs 2 or more it goes
+# on beside what follows
+run() { side "$@"; ended; }
+SIDE=() # the folders of the runs whose verdicts (hung driver, no recompiled blocks) are not taken in yet
+side() {
+    if [ "$JOBS" = 1 ]; then run1 "$@"
+    else
+        while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
+        run1 "$@" &
+    fi
+    SIDE+=("$1")
+}
+ended() {
+    local d
+    wait
+    for d in "${SIDE[@]}"; do
+        EMPTY=$EMPTY$(cat "$d/empty" 2>/dev/null)
+        HUNG=$HUNG$(cat "$d/hung" 2>/dev/null)
+        [ -f "$d/rc" ] || CUT="$CUT ${d#$OUTDIR/}"
+    done
+    SIDE=()
+}
+run1() {
     local d=$1 n=$2 v clean=()
     shift 2
     rm -rf "$d"
     mkdir -p "$d"
     for v in $(compgen -e); do case $v in SA_*) clean+=(-u "$v") ;; esac; done
+    v=${d#$OUTDIR/}
+    if [ -n "$BOTH" ] || by_old "${v%%/*}"; then set -- "${@/#SA_STATELOG=1/SA_STATELOG=both}"; fi
     lock_take
     local t0=$SECONDS
-    (cd "$d" && env "${clean[@]}" "$@" "${RUN_EXE:-$EXE}" "$CONTENT_W" "$GDI_W" "$n" > out.txt 2>&1)
+    (cd "$d" && env "${clean[@]}" "$@" "${RUN_EXE:-$EXE}" "${RUN_CONTENT:-$CONTENT_W}" "$GDI_W" "$n" > out.txt 2>&1)
     local rc=$?
     lock_give
-    echo "$rc" > "$d/rc"
     grep '^state ' "$d/out.txt" > "$d/state.txt"
+    ! grep -q '^oldstate ' "$d/out.txt" || sed -n 's/^oldstate /state /p' "$d/out.txt" > "$d/old.txt"
+    echo "$rc" > "$d/rc"
     echo "  ${d#$OUTDIR/}: exit $rc, $(wc -l < "$d/state.txt") state lines, $((SECONDS - t0)) s" >&2
     # a recompiled run needs a runner with recompiled blocks ('run: ... recomp blocks N', N > 0): with a
     # RECOMP_EMPTY runner (--exe, or GATES_ALLOW_EMPTY=1) it is the interpreter and proves nothing
     case " $* " in *" SA_NO_RECOMP=1 "*) ;; *)
         local nb
         nb=$(grep -m1 -o 'recomp blocks [0-9]*' "$d/out.txt" | grep -o '[0-9]*$')
-        [ "${nb:-0}" -gt 0 ] || EMPTY="$EMPTY ${d#$OUTDIR/}(${nb:-no run: line})" ;;
+        [ "${nb:-0}" -gt 0 ] || echo -n " ${d#$OUTDIR/}(${nb:-no run: line})" > "$d/empty" ;;
     esac
     # a hung sound driver in any run (docs/design/sound.md "The ARM7's address space"): two 60-field reports in a row
     # with HUNG_ARM or more ARM7 instructions after field 1,500 (a level load gives one such report, a driver stuck in
@@ -296,7 +507,7 @@ run() {
             if (pi && f > 1500 && i - pi >= max) { if (++row >= 2 && !at) at = f } else row = 0
             pi = i }
         END { if (at) print at }' "$d/out.txt")
-    [ -z "$hung" ] || HUNG="$HUNG ${d#$OUTDIR/}(from field about $hung)"
+    [ -z "$hung" ] || echo -n " ${d#$OUTDIR/}(from field about $hung)" > "$d/hung"
 }
 HUNG_ARM=4000000
 rc_of() { cat "$1/rc" 2>/dev/null || echo "?"; }
@@ -304,7 +515,9 @@ last_state() { tail -1 "$1/state.txt"; }
 FAILS=0
 HUNG= # the current gate's runs with a hung sound driver (run)
 EMPTY= # the current gate's recompiled runs without recompiled blocks (run)
+CUT=   # the current gate's runs that ended without an exit code (ended)
 ok() {
+    if [ -n "$CUT" ]; then fail "${1%%:*}: cut off:$CUT"; return; fi
     if [ -n "$HUNG" ]; then
         fail "${1%%:*}: the sound driver hung (two reports in a row of $HUNG_ARM or more ARM7 instructions):$HUNG"
         return
@@ -317,10 +530,10 @@ ok() {
     echo "OK   $*${EMPTY:+ (GATES_ALLOW_EMPTY: no recompiled blocks in$EMPTY)}"
     EMPTY=
 }
-fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); EMPTY=; HUNG=; }
+fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); EMPTY=; HUNG=; CUT=; }
 SKIPS=0   # gates skipped: a private input is missing
 PARTIAL=0 # gates checked without their reference file (g5600, g5600-fast)
-skip() { echo "SKIP $*"; SKIPS=$((SKIPS + 1)); EMPTY=; HUNG=; }
+skip() { echo "SKIP $*"; SKIPS=$((SKIPS + 1)); EMPTY=; HUNG=; CUT=; }
 # partial MSG: the OK line of a gate checked without its reference file, counted (exit 2 when nothing failed)
 partial() {
     local f0=$FAILS
@@ -339,47 +552,59 @@ need() {
 }
 # same A B: the two files are identical (missing or empty counts as different)
 same() { [ -s "$1" ] && [ -s "$2" ] && cmp -s "$1" "$2"; }
+# lines_same RUN RUN: the state lines of two runs are the same, by every hash that both printed
+lines_same() {
+    same "$1/state.txt" "$2/state.txt" || return 1
+    [ ! -s "$1/old.txt" ] || [ ! -s "$2/old.txt" ] || same "$1/old.txt" "$2/old.txt"
+}
 # ref_same FILE (relative to the work folder): equal to the reference's, or no --ref
-ref_same() { [ -z "$REF" ] || same "$OUTDIR/$1" "$REF/$1"; }
+ref_same() {
+    local a=$OUTDIR/$1 b=$REF/$1
+    [ -n "$REF" ] || return 0
+    case $1 in */state.txt) # by the reference's hash; a reference of the new hash and an older runner cannot be compared
+        if [ $HASH = new ] && ! new_hash "${b%state.txt}out.txt"; then a=${a%state.txt}old.txt
+        else lines_same "${a%/state.txt}" "${b%/state.txt}"; return; fi ;;
+    esac
+    same "$a" "$b"
+}
 replay_line() { grep -m1 '^replay: \(OK\|FAILED\)' "$1/out.txt"; }
 
 gate_g5600() {
     local g=$OUTDIR/g5600 e=(SA_RTC_BASE=2400000000 SA_PRESS_START40=1 SA_NO_RENDER=1 SA_STATELOG=1)
-    run "$g/interp" 5600 "${e[@]}" SA_NO_RECOMP=1
-    run "$g/recomp" 5600 "${e[@]}"
+    side "$g/interp" 5600 "${e[@]}" SA_NO_RECOMP=1 $(lines_for "$SI")
+    side "$g/recomp" 5600 "${e[@]}"
     run "$g/aica" 5600 "${e[@]}" SA_AICA_THREAD=1
     local why= nosi=
     [ "$(wc -l < "$g/interp/state.txt")" -eq 5600 ] || why="$why; interpreter $(wc -l < "$g/interp/state.txt") lines"
-    same "$g/interp/state.txt" "$g/recomp/state.txt" || why="$why; recompiled != interpreter"
-    same "$g/interp/state.txt" "$g/aica/state.txt" || why="$why; sound thread != interpreter"
+    lines_same "$g/interp" "$g/recomp" || why="$why; recompiled != interpreter"
+    lines_same "$g/interp" "$g/aica" || why="$why; sound thread != interpreter"
     if [ -s "$SI" ]; then
-        grep '^state ' "$SI" > "$g/si.txt"
-        same "$g/interp/state.txt" "$g/si.txt" || why="$why; != $SI"
+        si_same "$g/interp" "$SI" "$g/si.txt" || why="$why; != $SI"
     else
         nosi=1 # without the reference lines: the engines and the last line only
     fi
-    [ "$(last_state "$g/interp")" = "$G5600_LAST" ] || why="$why; last line '$(last_state "$g/interp")'"
+    last_is "$g/interp" G5600_LAST || why="$why; $(last_was "$g/interp")"
     for k in interp recomp aica; do [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k exit $(rc_of "$g/$k")"; done
     if [ -n "$why" ]; then fail "g5600:${why#;}"
-    elif [ -z "$nosi" ]; then ok "g5600: interpreter == recompiled == sound thread == si.txt (5,600 lines); $G5600_LAST"
-    else partial "g5600: interpreter == recompiled == sound thread (5,600 lines); $G5600_LAST; not compared line by" \
+    elif [ -z "$nosi" ]; then ok "g5600: interpreter == recompiled == sound thread == si.txt (5,600 lines); $(last_state "$g/interp")"
+    else partial "g5600: interpreter == recompiled == sound thread (5,600 lines); $(last_state "$g/interp"); not compared line by" \
                  "line: no $SI (the maintainer's reference lines; --si FILE)"
     fi
 }
 
 gate_g5600_fps60() {
     local g=$OUTDIR/g5600-fps60 e=(SA_RTC_BASE=2400000000 SA_PRESS_START40=1 SA_NO_RENDER=1 SA_STATELOG=1 SA_FPS60=1)
-    run "$g/interp" 5600 "${e[@]}" SA_NO_RECOMP=1
+    side "$g/interp" 5600 "${e[@]}" SA_NO_RECOMP=1
     run "$g/recomp" 5600 "${e[@]}"
     local why=
     [ "$(wc -l < "$g/interp/state.txt")" -eq 5600 ] || why="$why; interpreter $(wc -l < "$g/interp/state.txt") lines"
-    same "$g/interp/state.txt" "$g/recomp/state.txt" || why="$why; recompiled != interpreter"
+    lines_same "$g/interp" "$g/recomp" || why="$why; recompiled != interpreter"
     for k in interp recomp; do grep '^fps60: field ' "$g/$k/out.txt" > "$g/$k/fps60.txt"; done
     same "$g/interp/fps60.txt" "$g/recomp/fps60.txt" || why="$why; fps60 switch lines differ (or none)"
-    [ "$(last_state "$g/interp")" = "$G5600_FPS60_LAST" ] || why="$why; last line '$(last_state "$g/interp")'"
+    last_is "$g/interp" G5600_FPS60_LAST || why="$why; $(last_was "$g/interp")"
     for k in interp recomp; do [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k exit $(rc_of "$g/$k")"; done
     if [ -z "$why" ]; then
-        ok "g5600-fps60: interpreter == recompiled (5,600 lines, $(grep -c ' cadence ' "$g/recomp/fps60.txt") switches); $G5600_FPS60_LAST"
+        ok "g5600-fps60: interpreter == recompiled (5,600 lines, $(grep -c ' cadence ' "$g/recomp/fps60.txt") switches); $(last_state "$g/interp")"
     else fail "g5600-fps60:${why#;}"; fi
 }
 
@@ -390,7 +615,7 @@ gate_fps60_replay() {
         SA_FPS60_WANT="$FPS60_WANT" SA_FRAMELOG=.
     local lw
     lw=$(cygpath -m "$rec/log.txt")
-    run "$g/recomp" $FPS60_FIELDS SA_REPLAY="$lw" SA_STATELOG=1 SA_NO_RENDER=1
+    side "$g/recomp" $FPS60_FIELDS SA_REPLAY="$lw" SA_STATELOG=1 SA_NO_RENDER=1
     run "$g/interp" $FPS60_FIELDS SA_REPLAY="$lw" SA_STATELOG=1 SA_NO_RENDER=1 SA_NO_RECOMP=1
     local nw ns n30
     nw=$(grep -c '^fps60: frame .* want ' "$rec/log.txt")
@@ -401,7 +626,7 @@ gate_fps60_replay() {
         local l
         l=$(replay_line "$g/$k")
         case $l in "replay: OK"*"fps60 switches (0 bad)"*) ;; *) why="$why; $k: ${l:-no verdict (exit $(rc_of "$g/$k"))}" ;; esac
-        same "$rec/state.txt" "$g/$k/state.txt" || why="$why; $k state lines != the recording's"
+        lines_same "$rec" "$g/$k" || why="$why; $k state lines != the recording's"
     done
     if [ -z "$why" ]; then ok "fps60-replay: mode 2, $nw wishes, $ns switches ($n30 back to 30); $(replay_line "$g/recomp" | sed 's/ \[.*//');" \
                           "state lines equal on both engines ($FPS60_FIELDS)"
@@ -411,10 +636,15 @@ gate_fps60_replay() {
 gate_replay() {
     local g=$OUTDIR/replay why= res= name n want
     need replay "$TRACE/movie1_log.txt" "$TRACE/play3b_log.txt" "$TRACE/attract1_log.txt" || return
-    for x in "movie1 15000 5" "play3b 31835 10" "attract1 78000 26"; do
+    for x in "movie1 15000" "play3b 31835" "attract1 78000"; do
         set -- $x
-        name=$1 n=$2 want=$3
-        run "$g/$name" "$n" SA_REPLAY="$(cygpath -m "$TRACE/${name}_log.txt")" SA_NO_RENDER=1
+        name=$1 n=$2
+        side "$g/$name" "$n" SA_REPLAY="$(cygpath -m "$TRACE/${name}_log.txt")" SA_NO_RENDER=1
+    done
+    ended
+    for x in "movie1 5" "play3b 10" "attract1 26"; do
+        set -- $x
+        name=$1 want=$2
         local l
         l=$(replay_line "$g/$name")
         case $l in
@@ -432,15 +662,15 @@ gate_replay_pf() {
     local g=$OUTDIR/replay-pf why= r
     need replay-pf "$TRACE/attract1_log.txt" || return
     r=SA_REPLAY="$(cygpath -m "$TRACE/attract1_log.txt")"
-    run "$g/recomp" 78000 "$r" SA_NO_RENDER=1 SA_STATELOG=1
+    side "$g/recomp" 78000 "$r" SA_NO_RENDER=1 SA_STATELOG=1
     run "$g/interp" 78000 "$r" SA_NO_RENDER=1 SA_STATELOG=1 SA_NO_RECOMP=1
     [ "$(wc -l < "$g/recomp/state.txt")" -eq 78000 ] || why="$why; $(wc -l < "$g/recomp/state.txt") lines"
-    same "$g/recomp/state.txt" "$g/interp/state.txt" || why="$why; recompiled != interpreter"
-    [ "$(last_state "$g/recomp")" = "$PF_LAST" ] || why="$why; last line '$(last_state "$g/recomp")'"
+    lines_same "$g/recomp" "$g/interp" || why="$why; recompiled != interpreter"
+    last_is "$g/recomp" PF_LAST || why="$why; $(last_was "$g/recomp")"
     for k in recomp interp; do
         case $(replay_line "$g/$k") in "replay: OK, 26 of 26"*) ;; *) why="$why; $k: $(replay_line "$g/$k")" ;; esac
     done
-    if [ -z "$why" ]; then ok "replay-pf: attract1 recompiled == interpreter on 78,000 lines; $PF_LAST"
+    if [ -z "$why" ]; then ok "replay-pf: attract1 recompiled == interpreter on 78,000 lines; $(last_state "$g/recomp")"
     else fail "replay-pf:${why#;}"; fi
 }
 
@@ -453,11 +683,11 @@ gate_bot() {
     for x in "k523 5,2,3" "b837 8,3,7" "chain $CHAIN"; do
         set -- $x
         local name=$1 w=$2
-        run "$g/$name/recomp" 200000 "${e[@]}" SA_WARP="$w"
+        side "$g/$name/recomp" 200000 "${e[@]}" SA_WARP="$w"
         run "$g/$name/interp" 200000 "${e[@]}" SA_WARP="$w" SA_NO_RECOMP=1
         bot_lines "$g/$name/recomp"
         bot_lines "$g/$name/interp"
-        same "$g/$name/recomp/state.txt" "$g/$name/interp/state.txt" || why="$why; $name: recompiled != interpreter"
+        lines_same "$g/$name/recomp" "$g/$name/interp" || why="$why; $name: recompiled != interpreter"
         same "$g/$name/recomp/warpbot_common.txt" "$g/$name/interp/warpbot_common.txt" ||
             why="$why; $name: warpbot lines differ"
         grep -q '^warpbot: summary' "$g/$name/recomp/out.txt" || why="$why; $name: no warpbot summary"
@@ -479,7 +709,7 @@ gate_warp_script() {
     grep -E '^(rtc|video|vmu|input|hash|warp|poke):' "$rec/log.txt" > "$rec/log_det.txt" 2>/dev/null
     local lw
     lw=$(cygpath -m "$rec/log.txt")
-    run "$g/recomp" 28000 SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1
+    side "$g/recomp" 28000 SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1
     run "$g/interp" 28000 SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 SA_NO_RECOMP=1
     for k in recomp interp; do
         local l s
@@ -489,7 +719,7 @@ gate_warp_script() {
         case $l in "replay: OK"*) case $l in *"not reached"*) why="$why; $k: $l" ;; esac ;;
                    *) why="$why; $k: ${l:-no verdict (exit $(rc_of "$g/$k"))}" ;; esac
         case $s in "shadow: OK"*) ;; *) why="$why; $k: ${s:-no shadow verdict}" ;; esac
-        same "$rec/state.txt" "$g/$k/state.txt" || why="$why; $k state lines != the recording's"
+        lines_same "$rec" "$g/$k" || why="$why; $k state lines != the recording's"
     done
     [ "$(wc -l < "$rec/state.txt")" -eq 28000 ] || why="$why; recording: $(wc -l < "$rec/state.txt") state lines"
     for f in record/state.txt record/log_det.txt recomp/verdict.txt interp/verdict.txt; do
@@ -514,7 +744,7 @@ gate_warp_as() {
     [ "$(grep -c ' story_index$' "$rec/log.txt")" -eq 3 ] || why="$why; not 3 story_index pokes"
     grep -qE '^warp: .* (failed|cancelled|at the title|buttons back)' "$rec/log.txt" &&
         why="$why; $(grep -m1 -E '^warp: .* (failed|cancelled|at the title|buttons back)' "$rec/log.txt")"
-    run "$g/recomp" $WARP_AS_FIELDS SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1
+    side "$g/recomp" $WARP_AS_FIELDS SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1
     run "$g/interp" $WARP_AS_FIELDS SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 SA_NO_RECOMP=1
     for k in recomp interp; do
         local l s
@@ -524,7 +754,7 @@ gate_warp_as() {
                    *) why="$why; $k: ${l:-no verdict (exit $(rc_of "$g/$k"))}" ;; esac
         case $s in "shadow: OK"*) ;; *) why="$why; $k: ${s:-no shadow verdict}" ;; esac
         grep -q "^replay: a fast build's recording" "$g/$k/out.txt" || why="$why; $k: not replayed in fast mode"
-        same "$rec/state.txt" "$g/$k/state.txt" || why="$why; $k state lines != the recording's"
+        lines_same "$rec" "$g/$k" || why="$why; $k state lines != the recording's"
     done
     # no card, exact engine: the quit's last field starts the title's blocking load, so the first boundary in game
     # mode 0xA is inside it: no write there; the title runs and is left to the player
@@ -549,21 +779,62 @@ gate_warp_as() {
         why="$why; death: $(grep -m1 -E '^warp: .* (failed|cancelled)' "$dr/log.txt")"
     lw=$(cygpath -m "$dr/log.txt")
     for k in recomp interp; do
-        local l s x=
+        local x=
         [ $k = interp ] && x=SA_NO_RECOMP=1
-        run "$g/death-$k" $WARP_DEATH_FIELDS SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 $x
+        side "$g/death-$k" $WARP_DEATH_FIELDS SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 $x
+    done
+    ended
+    for k in recomp interp; do
+        local l s
         l=$(replay_line "$g/death-$k")
         s=$(grep -m1 '^shadow: \(OK\|MISMATCH\)' "$g/death-$k/out.txt")
         case $l in "replay: OK"*) case $l in *"not reached"*) why="$why; death-$k: $l" ;; esac ;;
                    *) why="$why; death-$k: ${l:-no verdict (exit $(rc_of "$g/death-$k"))}" ;; esac
         case $s in "shadow: OK"*) ;; *) why="$why; death-$k: ${s:-no shadow verdict}" ;; esac
-        same "$dr/state.txt" "$g/death-$k/state.txt" || why="$why; death-$k state lines != the recording's"
+        lines_same "$dr" "$g/death-$k" || why="$why; death-$k state lines != the recording's"
+    done
+    # the drive ends a story movie of its opening (warp.c open_step, warp_set_movie_end): a warp as Knuckles from
+    # Sonic's story with the scene skip live (SA_SKIP=1, as in the apps), against the same warp with the rule off
+    # (SA_WARP_MOVIE_END=0): the movie stopped by the skip's own write after the drive's START, the arrival earlier;
+    # the recording replayed with the shadow check on both engines
+    local mv=$g/movie mo=$g/movie-off am ao
+    side "$mv" $WARP_MOVIE_FIELDS SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_UPGRADES=2 \
+        SA_SKIP=1 SA_WARP_SCRIPT="$WARP_MOVIE_SCRIPT" SA_FRAMELOG=. SA_STATELOG=1 SA_NO_RENDER=1
+    run "$mo" $WARP_MOVIE_FIELDS SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_UPGRADES=2 \
+        SA_SKIP=1 SA_WARP_MOVIE_END=0 SA_WARP_SCRIPT="$WARP_MOVIE_SCRIPT" SA_FRAMELOG=. SA_STATELOG=1 SA_NO_RENDER=1
+    grep -q '^warp: frame 0 movie end on$' "$mv/log.txt" || why="$why; movie: no 'movie end on' line"
+    grep -q "^warp: .* press START (the story's movie)" "$mv/log.txt" || why="$why; movie: the drive pressed no START"
+    grep -qE '^skip: frame [0-9]+ movie$' "$mv/log.txt" || why="$why; movie: the skip did not stop the movie"
+    grep -qE "^warp: .* press START \(the story's movie\)|^skip: frame [0-9]+ movie$|movie end" "$mo/log.txt" &&
+        why="$why; movie-off: the rule acted while off"
+    am=$(grep -m1 -oE '^warp: frame [0-9]+ req 1 arrived level 9 act 0 char 3 ' "$mv/log.txt" | grep -oE '[0-9]+' | head -1)
+    ao=$(grep -m1 -oE '^warp: frame [0-9]+ req 1 arrived level 9 act 0 char 3 ' "$mo/log.txt" | grep -oE '[0-9]+' | head -1)
+    if [ -z "$am" ] || [ -z "$ao" ]; then why="$why; movie: no arrival as Knuckles (on ${am:-?}, off ${ao:-?})"
+    elif [ $((ao - am)) -lt 600 ]; then why="$why; movie: arrived at $am with the rule, $ao without (600 fields less wanted)"; fi
+    grep -qE '^warp: .* (failed|cancelled|at the title|buttons back)' "$mv/log.txt" &&
+        why="$why; movie: $(grep -m1 -E '^warp: .* (failed|cancelled|at the title|buttons back)' "$mv/log.txt")"
+    lw=$(cygpath -m "$mv/log.txt")
+    for k in recomp interp; do
+        local x=
+        [ $k = interp ] && x=SA_NO_RECOMP=1
+        side "$g/movie-$k" $WARP_MOVIE_FIELDS SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 $x
+    done
+    ended
+    for k in recomp interp; do
+        local l s
+        l=$(replay_line "$g/movie-$k")
+        s=$(grep -m1 '^shadow: \(OK\|MISMATCH\)' "$g/movie-$k/out.txt")
+        case $l in "replay: OK"*) case $l in *"not reached"*) why="$why; movie-$k: $l" ;; esac ;;
+                   *) why="$why; movie-$k: ${l:-no verdict (exit $(rc_of "$g/movie-$k"))}" ;; esac
+        case $s in "shadow: OK"*) ;; *) why="$why; movie-$k: ${s:-no shadow verdict}" ;; esac
+        lines_same "$mv" "$g/movie-$k" || why="$why; movie-$k state lines != the recording's"
     done
     if [ -z "$why" ]; then
         ok "warp-as: 3 arrivals (Big, Sonic, Knuckles) in fast mode;" \
            "$(replay_line "$g/recomp" | sed 's/ \[.*//'); $(grep -m1 '^shadow: OK' "$g/recomp/out.txt");" \
            "state lines equal; no card: no write inside the title's load, the title left to the player;" \
-           "a death after the request: withdrawn, armed again, arrived ($(replay_line "$g/death-recomp" | sed 's/ \[.*//'))"
+           "a death after the request: withdrawn, armed again, arrived ($(replay_line "$g/death-recomp" | sed 's/ \[.*//'));" \
+           "Knuckles' opening movie ended by the drive: arrived at $am, $ao without ($(replay_line "$g/movie-recomp" | sed 's/ \[.*//'))"
     else fail "warp-as:${why#;}"; fi
 }
 
@@ -578,8 +849,8 @@ gate_proven_waits() {
     local e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_LIVES=0 SA_WARP_UPGRADES=2
              SA_SKIP=1 SA_SKIP_AUTO=60 SA_WARP_SCRIPT="$PROVEN_SCRIPT" SA_FRAMELOG=. SA_STATELOG=1 SA_STATELOG_REGS=1
              SA_NO_RENDER=1)
-    run "$g/off" $PROVEN_FIELDS "${e[@]}" SA_FAST_PROVEN=0
-    run "$g/on" $PROVEN_FIELDS "${e[@]}"
+    side "$g/off" $PROVEN_FIELDS "${e[@]}" SA_FAST_PROVEN=0
+    side "$g/on" $PROVEN_FIELDS "${e[@]}"
     run "$g/unsafe" $PROVEN_UNSAFE_FIELDS "${e[@]}" SA_FAST_PROVEN=unsafe
     l=$(python -I "$(cygpath -m "$REPO/tools/reports/proven_ab.py")" "$(cygpath -m "$g/off")" "$(cygpath -m "$g/on")" \
         "$(cygpath -m "$g/unsafe")" 2>&1 | tail -1)
@@ -587,6 +858,193 @@ gate_proven_waits() {
                "FAIL "*) fail "${l#FAIL }" ;;
                *) fail "proven-waits: no verdict (${l:-nothing}; exits $(rc_of "$g/off") $(rc_of "$g/on") $(rc_of "$g/unsafe"))" ;;
     esac
+}
+
+# stripjob: the model draw's strips made by the render job (core/video/ta.c "Strip records"), off against on: Sonic in
+# Sky Deck act 3, Final Egg act 2 and Speed Highway act 3
+STRIPJOB_CHAIN="0:6,2@900;10,1@900;4,2@900"
+STRIPJOB_RECORDS=10000 # each run with stripjob must have made at least this many, and the check compared them
+STRIPJOB_MIXED=1000    # and the run whose switches are mixed this many (strips in every other picture or so)
+gate_stripjob() {
+    local g=$OUTDIR/stripjob why= k c c0 r n l m
+    local e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_WARP="$STRIPJOB_CHAIN" SA_BOT_LIVES=1 SA_STATELOG=1
+             SA_NO_RENDER=1 SA_STRIPIDX=0)
+    side "$g/off" 200000 "${e[@]}" SA_STRIPJOB=0 SA_PVRHASH=pictures.txt SA_STATELOG_REGS=1
+    side "$g/on" 200000 "${e[@]}" SA_STRIPJOB=1 SA_PVRHASH=pictures.txt
+    side "$g/both" 200000 "${e[@]}" SA_STRIPJOB=2 SA_TA_DEFER=1 SA_RJ_CHECK=1 SA_RJ_JFIRST=1
+    side "$g/job-off" 200000 "${e[@]}" SA_STRIPJOB=0 SA_TA_DEFER=0 SA_RJ_CHECK=1 SA_RJ_ALONE=pictures.txt
+    side "$g/job-on" 200000 "${e[@]}" SA_STRIPJOB=1 SA_TA_DEFER=1 SA_RJ_CHECK=2 SA_RJ_ALONE=pictures.txt
+    run "$g/job-mixed" 200000 "${e[@]}" "${MIXED[@]}"
+    for k in off on both job-off job-on job-mixed; do
+        [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k: exit $(rc_of "$g/$k")"
+        [ $k = job-mixed ] || lines_same "$g/off" "$g/$k" || why="$why; $k: state lines != off's"
+    done
+    why="$why$(mixed_differs "$g")"
+    m=$(mixed_rows "$g")
+    grep -q '^warpbot: summary' "$g/off/out.txt" || why="$why; no warpbot summary"
+    same "$g/off/pictures.txt" "$g/on/pictures.txt" || why="$why; the pictures on != off"
+    same "$g/job-off/pictures.txt" "$g/job-on/pictures.txt" || why="$why; the job alone: the pictures on != off"
+    same "$g/job-off/pictures.txt" "$g/job-mixed/pictures.txt" || why="$why; the job alone: the pictures mixed != off"
+    n=$(wc -l < "$g/off/pictures.txt" 2>/dev/null)
+    [ "$n" = "$(wc -l < "$g/job-on/pictures.txt" 2>/dev/null)" ] || why="$why; the job alone made another number of pictures"
+    c=$(grep -m1 '^stripjob check: ' "$g/both/out.txt" | tr -d '\r')
+    case $c in *": differences: vertices 0, polygon index 0, z range 0") ;; *) why="$why; both: ${c:-no check line}" ;; esac
+    c=${c#stripjob check: }
+    c=${c%% *}
+    [ "${c:-0}" -ge $STRIPJOB_RECORDS ] || why="$why; both: ${c:-0} records compared, fewer than $STRIPJOB_RECORDS"
+    for k in on job-on job-mixed; do # the mode did what it is for
+        l=$(sed -n 's/^stripjob: mode [01]: .* in \([0-9]*\) records of .*/\1/p' "$g/$k/out.txt" | head -1)
+        c0=$STRIPJOB_RECORDS; [ $k = job-mixed ] && c0=$STRIPJOB_MIXED
+        [ "${l:-0}" -ge $c0 ] || why="$why; $k: ${l:-0} records made, fewer than $c0"
+    done
+    r=$(grep -m1 '^rjcheck: .* differ' "$g/both/out.txt" | tr -d '\r')
+    case $r in *" compared, 0 differ") ;; *) why="$why; both: ${r:-no rjcheck line}" ;; esac
+    for k in job-on job-mixed; do # every job but the last (which has no next render) began only when the next render came
+        l=$(sed -n 's/^rjcheck: late: \([0-9]*\) of \([0-9]*\) jobs .*/\1 \2/p' "$g/$k/out.txt" | head -1)
+        [ "$l" = "$((${n:-0} - 1)) $((${n:-0} - 1))" ] || why="$why; $k: the job was not late every time (${l:-no line} of ${n:-0})"
+    done
+    for k in job-off job-on job-mixed; do
+        l=$(grep -m1 '^rjcheck: cleaning: ' "$g/$k/out.txt" | tr -d '\r')
+        case $l in *", 0 made outside") ;; *) why="$why; $k: ${l:-no cleaning line}" ;; esac
+    done
+    if [ -z "$why" ]; then
+        ok "stripjob: $n pictures equal on and off, at the STARTRENDER and made late by the job alone, there also with $m" \
+           "switches mixed; $c records compared, 0 differences; ${r#rjcheck: }; state lines equal ($(wc -l < "$g/off/state.txt"))"
+    else fail "stripjob:${why#;}"; fi
+}
+
+# The switches of the mixer's table (core/keymix.h), all on at the start and mixed, with the job alone and late
+MIXED=(SA_KEYMIX=1 SA_STRIPJOB=1 SA_NJ_DRAW=15 SA_TRIFAR=1 SA_TA_DEFER=1 SA_RJ_CHECK=2 SA_RJ_ALONE=pictures.txt SA_STATELOG_REGS=1)
+mixed_rows() { # GATE-DIR: how many switches its run job-mixed mixed
+    grep -m1 '^keymix: pattern ' "$1/job-mixed/out.txt" | grep -o 'rows .*' | wc -w | awk '{print int(($1 - 1) / 2)}'
+}
+mixed_differs() { # GATE-DIR [SED]: how the game of its run job-mixed differs from off's (both with SA_STATELOG_REGS), and the
+    # mixer's faults; SED: what else of a state line does not count
+    local k m
+    for k in off job-mixed; do # every column but the CPU's, whose hash has the instruction count in it
+        sed -n "${2:+$2;}"'s/^\(state [0-9]* \)[0-9A-F]* /\1/p; /^regs /p' "$1/$k/out.txt" > "$1/$k/common.txt"
+        [ "$(grep -c '^regs ' "$1/$k/common.txt")" -gt 1000 ] || printf '; %s: no register lines' $k
+    done
+    same "$1/off/common.txt" "$1/job-mixed/common.txt" || printf '; job-mixed: differs from off at %s' \
+        "$(diff "$1/off/common.txt" "$1/job-mixed/common.txt" | grep -m1 -o '^[<>] [a-z]* [0-9]*')"
+    m=$(mixed_rows "$1")
+    [ "${m:-0}" -ge 16 ] || printf '; job-mixed: only %s switches mixed' "${m:-0}"
+    grep -q '^keymix: OK: ' "$1/job-mixed/out.txt" ||
+        printf '; job-mixed: %s' "$(grep -m1 '^keymix: FAULT' "$1/job-mixed/out.txt" || echo no verdict of the mixer)"
+}
+
+# stripidx: the opaque triangles drawn by index numbers from the arena (core/video/ta.h), off against on, in stripjob's acts
+STRIPIDX_PICTURES=3000 # drawn by index in the run with the job alone, at least
+STRIPIDX_MIXED=1000    # and in the run whose switches are mixed (in every other picture or so)
+gate_stripidx() {
+    local g=$OUTDIR/stripidx why= k c r n l m found=
+    local e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_BOT_LIVES=1 SA_STATELOG=1 SA_NO_RENDER=1)
+    local w=(SA_WARP="$STRIPJOB_CHAIN") j=(SA_TA_DEFER=1 SA_RJ_CHECK=2 SA_RJ_ALONE=pictures.txt)
+    side "$g/off" 200000 "${e[@]}" "${w[@]}" SA_STRIPIDX=0 SA_PVRHASH=pictures.txt SA_STATELOG_REGS=1
+    side "$g/on" 200000 "${e[@]}" "${w[@]}" SA_STRIPIDX=1 SA_PVRHASH=pictures.txt
+    side "$g/both" 200000 "${e[@]}" "${w[@]}" SA_STRIPIDX=2 SA_TA_DEFER=1 SA_RJ_CHECK=1 SA_RJ_JFIRST=1
+    side "$g/job-off" 200000 "${e[@]}" "${w[@]}" "${j[@]}" SA_STRIPIDX=0
+    side "$g/job-on" 200000 "${e[@]}" "${w[@]}" "${j[@]}" SA_STRIPIDX=1
+    run "$g/job-mixed" 200000 "${e[@]}" "${w[@]}" "${MIXED[@]}" SA_STRIPIDX=1
+    for k in off on both job-off job-on job-mixed; do
+        [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k: exit $(rc_of "$g/$k")"
+        [ $k = job-mixed ] || lines_same "$g/off" "$g/$k" || why="$why; $k: state lines != off's"
+    done
+    why="$why$(mixed_differs "$g")"
+    m=$(mixed_rows "$g")
+    grep -q '^warpbot: summary' "$g/off/out.txt" || why="$why; no warpbot summary"
+    same "$g/off/pictures.txt" "$g/on/pictures.txt" || why="$why; the pictures on != off"
+    # job, field, triangles, the picture as the GPU draws it, the capture (what the job built has other index numbers)
+    for k in job-off job-on job-mixed; do cut -d' ' -f1-11 "$g/$k/pictures.txt" > "$g/$k/drawn.txt" 2>/dev/null; done
+    same "$g/job-off/drawn.txt" "$g/job-on/drawn.txt" || why="$why; the job alone: the pictures on != off"
+    same "$g/job-off/drawn.txt" "$g/job-mixed/drawn.txt" || why="$why; the job alone: the pictures mixed != off"
+    n=$(wc -l < "$g/off/pictures.txt" 2>/dev/null)
+    [ "$n" = "$(wc -l < "$g/job-on/drawn.txt" 2>/dev/null)" ] || why="$why; the job alone made another number of pictures"
+    c=$(grep -m1 '^stripidx check: ' "$g/both/out.txt" | tr -d '\r')
+    case $c in *": differences: vertices 0, polygon index 0, z range 0") ;; *) why="$why; both: ${c:-no check line}" ;; esac
+    r=$(grep -m1 '^rjcheck: .* differ' "$g/both/out.txt" | tr -d '\r')
+    case $r in *" compared, 0 differ") ;; *) why="$why; both: ${r:-no rjcheck line}" ;; esac
+    for k in both job-on job-mixed; do
+        l=$(stripidx_found "$g/$k")
+        [ -z "$l" ] || why="$why; $k:$l"
+    done
+    l=$(grep -m1 '^rjcheck: cleaning: ' "$g/job-mixed/out.txt" | tr -d '\r') # its pictures as triangles, made by the job
+    case $l in *", 0 made outside") ;; *) why="$why; job-mixed: ${l:-no cleaning line}" ;; esac
+    c=$(by_index "$g/job-mixed")
+    [ "${c:-0}" -ge $STRIPIDX_MIXED ] || why="$why; job-mixed: ${c:-0} pictures by index, fewer than $STRIPIDX_MIXED"
+    l=$(by_index "$g/job-on")
+    [ "${l:-0}" -ge $STRIPIDX_PICTURES ] || why="$why; job-on: ${l:-0} pictures by index, fewer than $STRIPIDX_PICTURES"
+    # the planted faults: one act, shorter
+    for k in index busy clean plain; do
+        run "$g/plant-$k" 200000 "${e[@]}" SA_WARP="0:6,2@200" SA_TA_DEFER=1 SA_RJ_CHECK=2 SA_RJ_ALONE=pictures.txt \
+            SA_STRIPIDX=1 SA_RJ_PLANT=$k
+        [ -n "$(stripidx_found "$g/plant-$k")" ] && found="$found $k" || why="$why; planted fault '$k' not found"
+    done
+    if [ -z "$why" ]; then
+        ok "stripidx: $n pictures equal on and off, at the STARTRENDER and drawn by the job alone, there also with $m switches" \
+           "mixed; $l of them by index, equal to their triangles, all of it cleaned, nothing written over that is read; state" \
+           "lines equal ($(wc -l < "$g/off/state.txt")); planted faults found (${found# })"
+    else fail "stripidx:${why#;}"; fi
+}
+by_index() { sed -n 's/^rjcheck: by index: \([0-9]*\) pictures .*/\1/p' "$1/out.txt" | head -1; } # RUN: its pictures by index
+stripidx_found() { # RUN: what the checks of pictures by index (host/rjcheck.c) found in it, nothing if all is well
+    local a b
+    a=$(grep -m1 '^rjcheck: by index: ' "$1/out.txt" | tr -d '\r')
+    b=$(grep -m1 '^rjcheck: gpu: ' "$1/out.txt" | tr -d '\r')
+    case $a in *", 0 differ; "*", 0 corners drawn that nobody cleaned") ;; *) echo " ${a:-no line of the pictures by index}" ;; esac
+    case $b in *", 0 changed meanwhile; "*) ;; *) echo " ${b:-no line of the GPU}" ;; esac
+}
+
+# offscreen: what lies outside the picture not sent to the chip (core/natives/offscreen.h), off against on, in stripjob's acts
+OFFSCREEN_MIN=1000     # models left out by the run "on", and cut triangles, at least
+NO_TA='s/^\(state .*\) ta [0-9A-F]* /\1 /' # the state line without the column of the bytes sent to the TA
+gate_offscreen() {
+    local g=$OUTDIR/offscreen why= k l m n s
+    local e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_BOT_LIVES=1 SA_STATELOG=1 SA_STATELOG_REGS=1 SA_NO_RENDER=1)
+    local w=(SA_WARP="$STRIPJOB_CHAIN") j=(SA_TA_DEFER=1 SA_RJ_CHECK=2 SA_RJ_ALONE=pictures.txt SA_PVRHASH_IN=31.9)
+    local h=(SA_PVRHASH=pictures.txt SA_PVRHASH_IN=31.9) c=(SA_WARP="0:6,2@200" SA_PVRHASH=pictures.txt SA_PVRHASH_IN=200)
+    side "$g/off" 200000 "${e[@]}" "${w[@]}" "${h[@]}"
+    side "$g/on" 200000 "${e[@]}" "${w[@]}" "${h[@]}" SA_OFFSCREEN=7
+    side "$g/job-off" 200000 "${e[@]}" "${w[@]}" "${j[@]}"
+    side "$g/job-on" 200000 "${e[@]}" "${w[@]}" "${j[@]}" SA_OFFSCREEN=7
+    side "$g/job-index" 200000 "${e[@]}" "${w[@]}" "${j[@]}" SA_OFFSCREEN=7 SA_STRIPIDX=1
+    run "$g/job-mixed" 200000 "${e[@]}" "${w[@]}" "${MIXED[@]}" SA_PVRHASH_IN=31.9 SA_OFFSCREEN=7 SA_STRIPIDX=1
+    side "$g/wide-off" 200000 "${e[@]}" "${c[@]}"
+    run "$g/wide-on" 200000 "${e[@]}" "${c[@]}" SA_OFFSCREEN=7
+    for k in off on job-off job-on job-index job-mixed wide-off wide-on; do
+        [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k: exit $(rc_of "$g/$k")"
+        sed -n "$NO_TA;/^state /p;/^regs /p" "$g/$k/out.txt" > "$g/$k/common.txt"
+        case $k in job-mixed|wide-*) ;; *) same "$g/off/common.txt" "$g/$k/common.txt" || why="$why; $k: the game differs from off's at $(
+            diff "$g/off/common.txt" "$g/$k/common.txt" | grep -m1 -o '^[<>] [a-z]* [0-9]*')" ;; esac
+        # what lies inside the picture: the number, the field, the counts and the hashes
+        cut -d' ' -f1-$(case $k in job-*) echo 11 ;; *) echo 10 ;; esac) "$g/$k/pictures.txt" > "$g/$k/inside.txt" 2>/dev/null
+    done
+    why="$why$(mixed_differs "$g" "$NO_TA")"
+    m=$(mixed_rows "$g")
+    grep -q '^warpbot: summary' "$g/off/out.txt" || why="$why; no warpbot summary"
+    same "$g/off/inside.txt" "$g/on/inside.txt" || why="$why; the pictures on != off"
+    for k in job-on job-index job-mixed; do
+        same "$g/job-off/inside.txt" "$g/$k/inside.txt" || why="$why; the job alone: the pictures of $k != job-off's"
+    done
+    n=$(wc -l < "$g/off/inside.txt" 2>/dev/null)
+    [ "${n:-0}" -gt 1000 ] && [ "$n" = "$(wc -l < "$g/job-on/inside.txt" 2>/dev/null)" ] || why="$why; ${n:-no} pictures"
+    # the control: with a margin of 200 dots what is not sent counts as inside, so the comparison must see that it is missing
+    same "$g/wide-off/common.txt" "$g/wide-on/common.txt" || why="$why; wide: the game differs"
+    ! same "$g/wide-off/inside.txt" "$g/wide-on/inside.txt" || why="$why; the control: pictures without what lies near the edges are equal"
+    for k in on job-on job-index job-mixed; do
+        l=$(sed -n 's/^offscreen: \([0-9]*\) models left out, \([0-9]*\) triangles of them; \([0-9]*\) triangles cut .*; \([0-9]*\) pictures of another size.*/\1 \2 \3 \4/p' \
+            "$g/$k/out.txt")
+        [ $k != on ] || s=$l
+        set -- ${l:-0 0 0 1}
+        [ $1 -ge $((OFFSCREEN_MIN / 2)) ] && [ $3 -ge $((OFFSCREEN_MIN / 2)) ] && [ $4 = 0 ] || why="$why; $k: left out ${l:-nothing}"
+    done
+    grep -q '^offscreen: ' "$g/off/out.txt" && why="$why; off: ran with the rule"
+    if [ -z "$why" ]; then
+        set -- $s
+        ok "offscreen: $1 models with $2 triangles and $3 cut triangles not sent, all outside: what is inside $n pictures is equal," \
+           "at the STARTRENDER and drawn by the job alone, there also by index and with $m switches mixed; the game equal" \
+           "($(grep -c '^state ' "$g/on/common.txt") state lines without the TA's column); the control differs"
+    else fail "offscreen:${why#;}"; fi
 }
 
 SKIP_SESSION=(SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_SCRIPT="1100:char 5" SA_WARP_LIVES=0
@@ -600,7 +1058,13 @@ gate_scene_skip() {
     grep -E '^skip: [0-9]' "$g/record/out.txt" > "$g/record/summary.txt"
     grep -q '^skip: [0-9]* presses, 2 scenes, 1 movies skipped, 0 refused' "$g/record/summary.txt" ||
         why="$why; recording: $(cat "$g/record/summary.txt")"
-    run "$g/recomp" $n SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1
+    # a drifted recording: the first scene skip's record and writes 100 fields earlier (before its scene began)
+    local sf
+    sf=$(grep -m1 '^skip: frame [0-9]* scene ' "$g/record/log.txt" | cut -d' ' -f3)
+    awk -v f="$sf" '($1 == "skip:" || ($1 == "poke:" && $NF ~ /^scene_skip:/)) && $3 == f { $3 = f - 100 } { print }' \
+        "$g/record/log.txt" > "$g/drift.txt"
+    side "$g/drift" $n SA_REPLAY="$(cygpath -m "$g/drift.txt")" SA_STATELOG=1 SA_NO_RENDER=1
+    side "$g/recomp" $n SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1
     run "$g/interp" $n SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 SA_NO_RECOMP=1
     for k in recomp interp; do
         l=$(replay_line "$g/$k")
@@ -608,14 +1072,8 @@ gate_scene_skip() {
         grep -q '^replay skip: 2 scene records (2 written, 0 refused), 1 movie stops' "$g/$k/out.txt" ||
             why="$why; $k: $(grep -m1 '^replay skip:' "$g/$k/out.txt")"
         grep -q '^shadow: OK' "$g/$k/out.txt" || why="$why; $k: no shadow OK"
-        same "$g/record/state.txt" "$g/$k/state.txt" || why="$why; $k state lines != the recording's"
+        lines_same "$g/record" "$g/$k" || why="$why; $k state lines != the recording's"
     done
-    # a drifted recording: the first scene skip's record and writes 100 fields earlier (before its scene began)
-    local sf
-    sf=$(grep -m1 '^skip: frame [0-9]* scene ' "$g/record/log.txt" | cut -d' ' -f3)
-    awk -v f="$sf" '($1 == "skip:" || ($1 == "poke:" && $NF ~ /^scene_skip:/)) && $3 == f { $3 = f - 100 } { print }' \
-        "$g/record/log.txt" > "$g/drift.txt"
-    run "$g/drift" $n SA_REPLAY="$(cygpath -m "$g/drift.txt")" SA_STATELOG=1 SA_NO_RENDER=1
     grep -q '^replay skip MISMATCH' "$g/drift/out.txt" && grep -q '^replay: FAILED' "$g/drift/out.txt" ||
         why="$why; drifted replay: $(replay_line "$g/drift")"
     # the player's own card (SA_SKIP_REAL=1), its image written (SA_VMU=file): Amy's proven scene EV0060 and her story
@@ -625,7 +1083,7 @@ gate_scene_skip() {
     # file's CRC (0x18E46-47) and the directory's time stamp (0x1FA15-16)
     local c
     rm -f "$g/real.card" "$g/watched.card"
-    run "$g/real" 13000 "${SKIP_SESSION[@]}" SA_SKIP=1 SA_SKIP_AUTO=60 SA_SKIP_REAL=1 \
+    side "$g/real" 13000 "${SKIP_SESSION[@]}" SA_SKIP=1 SA_SKIP_AUTO=60 SA_SKIP_REAL=1 \
         SA_VMU="$(cygpath -m "$g/real.card")" SA_VMU_RW=1
     run "$g/watched" 13000 "${SKIP_SESSION[@]}" SA_VMU="$(cygpath -m "$g/watched.card")" SA_VMU_RW=1
     grep -q '^skip: 2 presses, 1 scenes, 1 movies skipped, 0 refused' "$g/real/out.txt" &&
@@ -639,8 +1097,10 @@ gate_scene_skip() {
             *) why="$why; real card: the card differs from the watched one at $k ($c)"; break ;; esac; done
         case " $c " in *" 18A80 "*) ;; *) why="$why; real card: the play time is equal ($c): no save after the skips?" ;; esac
     else why="$why; real card: no card image (no save)"; fi
+    side "$g/realS" 6000 "${SKIP_SESSION[@]/1100:char 5/1100:char 0}" SA_SKIP=1 SA_SKIP_AUTO=60 SA_SKIP_REAL=1
+    run "$g/realK" 3600 "${SKIP_SESSION[@]/1100:char 5/1100:char 3}" SA_SKIP=1 SA_SKIP_AUTO=1 SA_SKIP_REAL=1 \
+        SA_FRAMELOG=.
     # Sonic's opening on the player's card: EV0001 skipped (with its flag repair); EV002B (no row) plays
-    run "$g/realS" 6000 "${SKIP_SESSION[@]/1100:char 5/1100:char 0}" SA_SKIP=1 SA_SKIP_AUTO=60 SA_SKIP_REAL=1
     grep -q '^skip: 1 presses, 1 scenes, 0 movies skipped, 0 refused' "$g/realS/out.txt" &&
         grep -q 'scene_skip:flag_01$' "$g/realS/out.txt" ||
         why="$why; real card, Sonic: $(grep -m1 '^skip: [0-9]' "$g/realS/out.txt")"
@@ -651,8 +1111,6 @@ gate_scene_skip() {
     # after the press); the story movie that follows the cut (open there too) is stopped as well; the recording
     # replays on the interpreter with the shadow check (the stops and the cut where they were, state lines equal to
     # the recording's)
-    run "$g/realK" 3600 "${SKIP_SESSION[@]/1100:char 5/1100:char 3}" SA_SKIP=1 SA_SKIP_AUTO=1 SA_SKIP_REAL=1 \
-        SA_FRAMELOG=.
     grep -q '^skip: 3 presses, 1 scenes, 2 movies skipped, 0 refused' "$g/realK/out.txt" ||
         why="$why; real card, Knuckles: $(grep -m1 '^skip: [0-9]' "$g/realK/out.txt")"
     local kp kc
@@ -660,30 +1118,30 @@ gate_scene_skip() {
     kc=$(grep -m1 '^skip: frame [0-9]* scene EV0080 char 3' "$g/realK/out.txt" | cut -d' ' -f3)
     [ -n "$kp" ] && [ -n "$kc" ] && [ $((kc - kp)) -ge 60 ] ||
         why="$why; real card, Knuckles: EV0080 pressed at '$kp', cut at '$kc' (not deferred past the level's start)"
-    run "$g/realKr" 3600 SA_REPLAY="$(cygpath -m "$g/realK/log.txt")" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 \
+    side "$g/realKr" 3600 SA_REPLAY="$(cygpath -m "$g/realK/log.txt")" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 \
         SA_NO_RECOMP=1
+    local m7=(SA_FAST=1 SA_POKE16=8170:8C7A7F1C=7 SA_SKIP=1)
+    side "$g/m7closed" 8400 "${SKIP_SESSION[@]/1100:char 5/1100:char 3;8300:skip}" "${m7[@]}"
+    side "$g/m7real" 8400 "${SKIP_SESSION[@]/1100:char 5/1100:char 3;8300:skip}" "${m7[@]}" SA_SKIP_REAL=1
+    side "$g/m7watch" 8400 "${SKIP_SESSION[@]/1100:char 5/1100:char 3}" SA_FAST=1 SA_POKE16=8170:8C7A7F1C=7
+    side "$g/g5600" 5600 SA_RTC_BASE=2400000000 SA_PRESS_START40=1 SA_NO_RENDER=1 SA_STATELOG=1 SA_SKIP=1
+    run "$g/pad" 10 SA_PRESS_START40=1 SA_SKIP=1 SA_SKIP_PAD=1 SA_NO_RECOMP=1 # refused before the first field
     case $(replay_line "$g/realKr") in "replay: OK"*) ;; *) why="$why; real card, Knuckles' replay: $(replay_line "$g/realKr")" ;; esac
     grep -q '^replay skip: 1 scene records (1 written, 0 refused), 2 movie stops' "$g/realKr/out.txt" ||
         why="$why; real card, Knuckles' replay: $(grep -m1 '^replay skip:' "$g/realKr/out.txt")"
-    same "$g/realK/state.txt" "$g/realKr/state.txt" || why="$why; real card, Knuckles: replay state lines != the recording's"
+    lines_same "$g/realK" "$g/realKr" || why="$why; real card, Knuckles: replay state lines != the recording's"
     # movie 7 (file index 8) on the player's card: Knuckles' story in fast mode, the game's own player path made to
     # play it by a poke of the movie queue word (7 for the game's 2 at boundary 8170), a script press at 8300: not
     # taken on the player's card, stopped on a closed one (so it plays there); the press not taken leaves the game as
     # the same session with no skip module and no press (m7watch: state lines equal)
-    local m7=(SA_FAST=1 SA_POKE16=8170:8C7A7F1C=7 SA_SKIP=1)
-    run "$g/m7closed" 8400 "${SKIP_SESSION[@]/1100:char 5/1100:char 3;8300:skip}" "${m7[@]}"
-    run "$g/m7real" 8400 "${SKIP_SESSION[@]/1100:char 5/1100:char 3;8300:skip}" "${m7[@]}" SA_SKIP_REAL=1
-    run "$g/m7watch" 8400 "${SKIP_SESSION[@]/1100:char 5/1100:char 3}" SA_FAST=1 SA_POKE16=8170:8C7A7F1C=7
-    same "$g/m7real/state.txt" "$g/m7watch/state.txt" ||
+    lines_same "$g/m7real" "$g/m7watch" ||
         why="$why; movie 7, real card: the press not taken changed the game (state lines != the session without it)"
     grep -q '^skip: 1 presses, 0 scenes, 1 movies skipped, 0 refused' "$g/m7closed/out.txt" ||
         why="$why; movie 7, closed card: $(grep -m1 '^skip: [0-9]' "$g/m7closed/out.txt")"
     grep -q '^skip: 0 presses, 0 scenes, 0 movies skipped, 0 refused' "$g/m7real/out.txt" ||
         why="$why; movie 7, real card: $(grep -m1 '^skip: [0-9]' "$g/m7real/out.txt")"
     # g5600 with the module live and no press
-    run "$g/g5600" 5600 SA_RTC_BASE=2400000000 SA_PRESS_START40=1 SA_NO_RENDER=1 SA_STATELOG=1 SA_SKIP=1
-    [ "$(last_state "$g/g5600")" = "$G5600_LAST" ] || why="$why; g5600 with SA_SKIP=1: '$(last_state "$g/g5600")'"
-    run "$g/pad" 10 SA_PRESS_START40=1 SA_SKIP=1 SA_SKIP_PAD=1 SA_NO_RECOMP=1 # refused before the first field
+    last_is "$g/g5600" G5600_LAST || why="$why; g5600 with SA_SKIP=1: $(last_was "$g/g5600")"
     grep -q 'SA_SKIP_PAD takes skip presses from the pad' "$g/pad/out.txt" && [ "$(rc_of "$g/pad")" != 0 ] ||
         why="$why; SA_SKIP_PAD with SA_PRESS_START40 not refused"
     if [ -z "$why" ]; then
@@ -697,25 +1155,23 @@ gate_scene_skip() {
 
 gate_g5600_fast() {
     local g=$OUTDIR/g5600-fast e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_PRESS_START40=1 SA_NO_RENDER=1 SA_STATELOG=1) why= k
-    run "$g/interp" 5600 "${e[@]}" SA_NO_RECOMP=1
-    run "$g/recomp" 5600 "${e[@]}"
+    side "$g/interp" 5600 "${e[@]}" SA_NO_RECOMP=1 $(lines_for "$SI_FAST")
+    side "$g/recomp" 5600 "${e[@]}"
     run "$g/aica" 5600 "${e[@]}" SA_AICA_THREAD=1
     [ "$(wc -l < "$g/interp/state.txt")" -eq 5600 ] || why="$why; interpreter $(wc -l < "$g/interp/state.txt") lines"
-    same "$g/interp/state.txt" "$g/recomp/state.txt" || why="$why; recompiled != interpreter"
-    same "$g/interp/state.txt" "$g/aica/state.txt" || why="$why; sound thread != interpreter"
+    lines_same "$g/interp" "$g/recomp" || why="$why; recompiled != interpreter"
+    lines_same "$g/interp" "$g/aica" || why="$why; sound thread != interpreter"
     for k in interp recomp aica; do
         [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k exit $(rc_of "$g/$k")"
         grep -q '^fast: watchdog' "$g/$k/out.txt" && why="$why; $k: a watchdog line"
         grep -q '^fast: 5600 fields' "$g/$k/out.txt" || why="$why; $k: not in fast mode"
     done
-    [ -z "$G5600_FAST_LAST" ] || [ "$(last_state "$g/interp")" = "$G5600_FAST_LAST" ] ||
-        why="$why; last line '$(last_state "$g/interp")'"
+    last_is "$g/interp" G5600_FAST_LAST || why="$why; $(last_was "$g/interp")"
     local ref="written to $SI_FAST"
     if [ -s "$SI_FAST" ]; then
-        grep '^state ' "$SI_FAST" > "$g/si_fast.txt"
-        same "$g/interp/state.txt" "$g/si_fast.txt" && ref="== $SI_FAST" || why="$why; != $SI_FAST"
+        si_same "$g/interp" "$SI_FAST" "$g/si_fast.txt" && ref="== $SI_FAST" || why="$why; != $SI_FAST"
     elif [ -z "$why" ]; then
-        mkdir -p "$(dirname "$SI_FAST")" && cp "$g/interp/state.txt" "$SI_FAST" || why="$why; cannot write $SI_FAST"
+        mkdir -p "$(dirname "$SI_FAST")" && grep '^statelog: \|^state ' "$g/interp/out.txt" > "$SI_FAST" || why="$why; cannot write $SI_FAST"
     fi
     if [ -n "$why" ]; then fail "g5600-fast:${why#;}"
     elif [ "$ref" = "== $SI_FAST" ]; then
@@ -724,6 +1180,41 @@ gate_g5600_fast() {
         partial "g5600-fast: interpreter == recompiled == sound thread (5,600 lines, $ref); $(last_state "$g/interp");" \
                 "not compared line by line: there was no $SI_FAST (the maintainer's reference lines; --si-fast FILE)"
     fi
+}
+
+FIRST_START_FNV=A4D70978
+gate_first_start() {
+    local g=$OUTDIR/first-start why= l k img=postpal-main-ram.bin
+    local e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_PRESS_START40=1 SA_NO_RENDER=1 SA_STATELOG=1)
+    rm -rf "$g"
+    mkdir -p "$g/tool-files" "$g/app-files"
+    side "$g/tool" 1 SA_COLDBOOT="$(cygpath -m "$g/tool-files")"
+    RUN_CONTENT=$(cygpath -m "$g/app-files") run "$g/first" 5600 "${e[@]}" SA_PREPARE=1
+    cp "$g/app-files/$img" "$g/app-files/first.bin" 2>/dev/null
+    RUN_CONTENT=$(cygpath -m "$g/app-files") run "$g/second" 5600 "${e[@]}" SA_PREPARE=1
+    EMPTY=$(cat "$g/first/empty" "$g/second/empty" 2>/dev/null) # (the tool ends before a run's "recomp blocks" line)
+    l=$(grep -m1 '^coldboot: stop in field ' "$g/tool/out.txt" | tr -d '\r')
+    case $l in *"fnv $FIRST_START_FNV, expected $FIRST_START_FNV: equal"*) ;; *) why="$why; the tool: ${l:-no 'coldboot: stop' line} (exit $(rc_of "$g/tool"))" ;; esac
+    l=$(grep -m1 '^prepare: image ready ' "$g/first/out.txt" | tr -d '\r')
+    case $l in *"fnv $FIRST_START_FNV (expected $FIRST_START_FNV)"*) ;; *) why="$why; the app's first start: ${l:-no 'image ready' line}" ;; esac
+    grep -q '^prepare: wrote' "$g/first/out.txt" || why="$why; first start: the image was not written"
+    grep -q '^prepare: ' "$g/second/out.txt" && why="$why; second start: the image was made again"
+    same "$g/tool-files/$img" "$g/app-files/$img" || why="$why; the tool's image != the app's"
+    same "$g/app-files/first.bin" "$g/app-files/$img" || why="$why; the second start changed the image"
+    [ "$(wc -c < "$g/app-files/$img" 2>/dev/null)" -eq 16777216 ] || why="$why; the image is not 16 MB"
+    rm -f "$g"/tool-files/*.bin "$g"/app-files/*.bin # (the game's memory: not left lying about)
+    for k in tool first second; do [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k: exit $(rc_of "$g/$k")"; done
+    for k in first second; do
+        grep -q '^fast: watchdog' "$g/$k/out.txt" && why="$why; $k start: a watchdog line"
+        grep -q '^fast: 5600 fields' "$g/$k/out.txt" || why="$why; $k start: not in fast mode"
+    done
+    [ "$(wc -l < "$g/first/state.txt")" -eq 5600 ] || why="$why; first start: $(wc -l < "$g/first/state.txt") lines"
+    lines_same "$g/first" "$g/second" || why="$why; the two starts play differently"
+    last_is "$g/first" FIRST_START_LAST || why="$why; $(last_was "$g/first")"
+    if [ -z "$why" ]; then
+        ok "first-start: the image made from the disc is $FIRST_START_FNV, by the tool and by the app" \
+           "($(grep -m1 -o 'image ready in [0-9]* fields' "$g/first/out.txt")), written, then read (5,600 lines equal); $(last_state "$g/first")"
+    else fail "first-start:${why#;}"; fi
 }
 
 gate_fast_probe() {
@@ -735,13 +1226,15 @@ gate_fast_probe() {
         skip "fast-probe: needs the reference state lines $SI_FAST (g5600-fast writes them when they are missing: run it first)"
         return
     fi
-    run "$g/clinks" 5600 "${e[@]}" SA_LOOKUP_PROBE=clinks
+    e+=($(lines_for "$SI_FAST"))
+    side "$g/clinks" 5600 "${e[@]}" SA_LOOKUP_PROBE=clinks
     run "$g/table8" 5600 "${e[@]}" SA_LOOKUP_PROBE=table/8 SA_LOOKUP_PROBE_ALL=1
-    grep '^state ' "$SI_FAST" > "$g/si_fast.txt"
     for k in clinks table8; do
         [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k exit $(rc_of "$g/$k")"
         grep -q '^lookup probe: [1-9]' "$g/$k/out.txt" || why="$why; $k: no lookup probe (a runner without it, or no such PCs)"
-        same "$g/$k/state.txt" "$g/si_fast.txt" || why="$why; $k != $SI_FAST from $(diff "$g/si_fast.txt" "$g/$k/state.txt" | grep -m1 -o '^> state [0-9]*' | sed 's/> state /field /')"
+        local l=state
+        case "${e[*]}" in *=both) l=old ;; esac
+        si_same "$g/$k" "$SI_FAST" "$g/si_fast.txt" || why="$why; $k != $SI_FAST from $(diff "$g/si_fast.txt" "$g/$k/$l.txt" | grep -m1 -o '^> state [0-9]*' | sed 's/> state /field /')"
     done
     if [ -z "$why" ]; then ok "fast-probe: g5600-fast with lookups nobody asked for (clinks, table/8) == $SI_FAST; $(grep -h -m1 '^lookup probe: .*passes' "$g/table8/out.txt")"
     else fail "fast-probe:${why#;}"; fi
@@ -765,7 +1258,7 @@ gate_fast_replay() {
     card=$(grep -m1 '^vmu: end' "$g/record/out.txt" | grep -o 'hash [0-9A-F]*')
     local lw
     lw=$(cygpath -m "$g/record/log.txt")
-    run "$g/recomp" 31835 SA_REPLAY="$lw" SA_NO_RENDER=1
+    side "$g/recomp" 31835 SA_REPLAY="$lw" SA_NO_RENDER=1
     run "$g/interp" 31835 SA_REPLAY="$lw" SA_NO_RENDER=1 SA_NO_RECOMP=1
     for k in recomp interp; do
         case $(replay_line "$g/$k") in "replay: OK, $nh of $nh checkpoints match"*) ;;
@@ -785,16 +1278,16 @@ gate_fast_replay() {
 # line sets the mode; no SA_VIDEO in the replays). Neither has a line-by-line reference file: the engines are
 # compared with each other on every line, and the last line with G5600_50_LAST / G5600_FAST_50_LAST /
 # WARP_SCRIPT_50_LAST.
-gate_g5600_50_run() { # gate_g5600_50_run NAME LAST [SA_FAST=1]
+gate_g5600_50_run() { # gate_g5600_50_run NAME LAST_VAR [SA_FAST=1]
     local name=$1 last=$2 g=$OUTDIR/$1 why= k
     shift 2
     local e=(SA_VIDEO=50 SA_RTC_BASE=2400000000 SA_PRESS_START40=1 SA_NO_RENDER=1 SA_STATELOG=1 "$@")
-    run "$g/interp" 5600 "${e[@]}" SA_NO_RECOMP=1
-    run "$g/recomp" 5600 "${e[@]}"
+    side "$g/interp" 5600 "${e[@]}" SA_NO_RECOMP=1
+    side "$g/recomp" 5600 "${e[@]}"
     run "$g/aica" 5600 "${e[@]}" SA_AICA_THREAD=1
     [ "$(wc -l < "$g/interp/state.txt")" -eq 5600 ] || why="$why; interpreter $(wc -l < "$g/interp/state.txt") lines"
-    same "$g/interp/state.txt" "$g/recomp/state.txt" || why="$why; recompiled != interpreter"
-    same "$g/interp/state.txt" "$g/aica/state.txt" || why="$why; sound thread != interpreter"
+    lines_same "$g/interp" "$g/recomp" || why="$why; recompiled != interpreter"
+    lines_same "$g/interp" "$g/aica" || why="$why; sound thread != interpreter"
     for k in interp recomp aica; do
         [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k exit $(rc_of "$g/$k")"
         grep -qE '^video: mode 50( |$)' "$g/$k/out.txt" || why="$why; $k: no 'video: mode 50' line"
@@ -803,12 +1296,12 @@ gate_g5600_50_run() { # gate_g5600_50_run NAME LAST [SA_FAST=1]
             grep -q '^fast: 5600 fields' "$g/$k/out.txt" || why="$why; $k: not in fast mode" ;;
         esac
     done
-    [ "$(last_state "$g/interp")" = "$last" ] || why="$why; last line '$(last_state "$g/interp")'"
-    if [ -z "$why" ]; then ok "$name: interpreter == recompiled == sound thread (5,600 lines, 50 Hz); $last"
+    last_is "$g/interp" "$last" || why="$why; $(last_was "$g/interp")"
+    if [ -z "$why" ]; then ok "$name: interpreter == recompiled == sound thread (5,600 lines, 50 Hz); $(last_state "$g/interp")"
     else fail "$name:${why#;}"; fi
 }
-gate_g5600_50() { gate_g5600_50_run g5600-50 "$G5600_50_LAST"; }
-gate_g5600_fast_50() { gate_g5600_50_run g5600-fast-50 "$G5600_FAST_50_LAST" SA_FAST=1; }
+gate_g5600_50() { gate_g5600_50_run g5600-50 G5600_50_LAST; }
+gate_g5600_fast_50() { gate_g5600_50_run g5600-fast-50 G5600_FAST_50_LAST SA_FAST=1; }
 
 gate_warp_script_50() {
     local g=$OUTDIR/warp-script-50 why= k
@@ -821,7 +1314,7 @@ gate_warp_script_50() {
     local lw na
     lw=$(cygpath -m "$rec/log.txt")
     na=$(grep -c '^warp: .* arrived ' "$rec/log.txt")
-    run "$g/recomp" 28000 SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1
+    side "$g/recomp" 28000 SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1
     run "$g/interp" 28000 SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 SA_NO_RECOMP=1
     for k in recomp interp; do
         local l s
@@ -833,11 +1326,11 @@ gate_warp_script_50() {
         grep -qE '^video: mode 50( |$)' "$g/$k/out.txt" || why="$why; $k: not replayed in 50 Hz"
         grep -q "^replay: a fast build's recording" "$g/$k/out.txt" || why="$why; $k: not replayed in fast mode"
         grep -q '^fast: watchdog' "$g/$k/out.txt" && why="$why; $k: a watchdog line"
-        same "$rec/state.txt" "$g/$k/state.txt" || why="$why; $k state lines != the recording's"
+        lines_same "$rec" "$g/$k" || why="$why; $k state lines != the recording's"
     done
     [ "$(wc -l < "$rec/state.txt")" -eq 28000 ] || why="$why; recording: $(wc -l < "$rec/state.txt") state lines"
     [ "$na" -ge 4 ] || why="$why; $na arrivals in the recording"
-    [ "$(last_state "$rec")" = "$WARP_SCRIPT_50_LAST" ] || why="$why; last line '$(last_state "$rec")'"
+    last_is "$rec" WARP_SCRIPT_50_LAST || why="$why; $(last_was "$rec")"
     if [ -z "$why" ]; then
         ok "warp-script-50: $(replay_line "$g/recomp" | sed 's/ \[.*//');" \
            "$(grep -m1 '^shadow: OK' "$g/recomp/out.txt");" \
@@ -864,8 +1357,12 @@ gate_sound_driver() {
     local g=$OUTDIR/sound-driver why= r name wv seed summ=
     for r in $SNDDRV_RUNS; do
         IFS='|' read -r name wv seed <<< "$r"
-        run "$g/$name" $SNDDRV_FIELDS SA_FAST=1 SA_AUDIO_CLOCK=real SA_NO_RENDER=1 SA_RTC_BASE=2400000000 \
+        side "$g/$name" $SNDDRV_FIELDS SA_FAST=1 SA_AUDIO_CLOCK=real SA_NO_RENDER=1 SA_RTC_BASE=2400000000 \
             "SA_WARP=$wv" SA_BOT_FRAMES=5000 SA_BOT_SEED=$seed
+    done
+    ended
+    for r in $SNDDRV_RUNS; do
+        name=${r%%|*}
         local o=$g/$name/out.txt at
         [ "$(rc_of "$g/$name")" = 0 ] || why="$why; $name: exit $(rc_of "$g/$name")"
         at=$(grep -m1 -o 'warp: frame [0-9]* req [0-9]* [a-z-]*arrived level 38 ' "$o" | awk '{ print $3 }')
@@ -907,7 +1404,7 @@ gate_lag_replay() {
         SA_LAGSTEP=2 SA_LAGSTEP_FROM=$LAG_FROM SA_LAGSTEP_WANT="$LAG_WANT" SA_FRAMELOG=.
     local lw
     lw=$(cygpath -m "$rec/log.txt")
-    run "$g/recomp" $LAG_FIELDS SA_REPLAY="$lw" SA_STATELOG=1 SA_NO_RENDER=1
+    side "$g/recomp" $LAG_FIELDS SA_REPLAY="$lw" SA_STATELOG=1 SA_NO_RENDER=1
     # the interpreter's replay also logs every entry of the sound library's server (SA_CALLS) and the step count of
     # every gameplay field (SA_LAG_TRACE), logging only: the server is the vsync callback's zero branch's work that
     # step 1 skipped (lagstep.h)
@@ -928,8 +1425,7 @@ gate_lag_replay() {
         why="$why; recording: ${endl:-no lag: end line} (want 100+ steps, 1+ in the twin, all fired, 0 missed)"
     [ "$(wc -l < "$rec/state.txt")" -eq $LAG_FIELDS ] || why="$why; recording: $(wc -l < "$rec/state.txt") state lines"
     [ "$steps" = "$LAG_REPLAY_STEPS" ] || why="$why; recording: $steps lag pictures (the reference: $LAG_REPLAY_STEPS)"
-    [ "$(tail -n 1 "$rec/state.txt")" = "$LAG_REPLAY_LAST" ] ||
-        why="$why; recording: last state line $(tail -n 1 "$rec/state.txt") (the reference: $LAG_REPLAY_LAST)"
+    last_is "$rec" LAG_REPLAY_LAST || why="$why; recording: $(last_was "$rec") (the reference: ${LAG_REPLAY_LAST:-$LAG_REPLAY_LAST_OLD by the older hash})"
     grep -q "^lag: mode 2 .*" "$rec/log.txt" && [ "$(grep -c '^lag: mode ' "$rec/log.txt")" = 1 ] ||
         why="$why; recording: not one mode line"
     grep -q '^lag: mode 2 effective 2 code ok step 2' "$rec/log.txt" || why="$why; recording: no step 2 mode line"
@@ -939,7 +1435,7 @@ gate_lag_replay() {
         case $l in "replay: OK"*"lag switches (0 bad)"*) ;;
             *) why="$why; $k: ${l:-no verdict (exit $(rc_of "$g/$k"))}" ;; esac
         grep -q '^replay: a fast build.s recording' "$g/$k/out.txt" || why="$why; $k: not replayed in fast mode"
-        same "$rec/state.txt" "$g/$k/state.txt" || why="$why; $k state lines != the recording's"
+        lines_same "$rec" "$g/$k" || why="$why; $k state lines != the recording's"
     done
     # the sound server in lag runs: a field inside a run of lag pictures (the step count rose over the 3 fields before
     # it and over the 3 after it) gets the server about once a lag picture of 3 fields; step 1 gave it none
@@ -969,10 +1465,10 @@ gate_movie_pace() {
         name=${x% *}
         n=${x#* }
         local r=SA_REPLAY="$(cygpath -m "$TRACE/${name}_log.txt")"
-        RUN_EXE=$FAST_REF_EXE run "$g/$name-exact" "$n" "$r" SA_NO_RENDER=1 SA_MOVIELOG=ml.txt
+        RUN_EXE=$FAST_REF_EXE side "$g/$name-exact" "$n" "$r" SA_NO_RENDER=1 SA_MOVIELOG=ml.txt
+        run "$g/$name-fast" "$n" "$r" SA_NO_RENDER=1 SA_MOVIELOG=ml.txt SA_FAST=1
         grep -q '^fast: fast mode on' "$g/$name-exact/out.txt" &&
             why="$why; $name: the exact run ran in fast mode (--exe links an untimed set: set FAST_REF_EXE)"
-        run "$g/$name-fast" "$n" "$r" SA_NO_RENDER=1 SA_MOVIELOG=ml.txt SA_FAST=1
         grep -q '^fast: watchdog' "$g/$name-fast/out.txt" && why="$why; $name: a watchdog line"
         python -I "$(cygpath -m "$REPO/tools/reports/movie_pace.py")" "$(cygpath -m "$g/$name-exact/ml.txt")" \
             "$(cygpath -m "$g/$name-fast/ml.txt")" "$name" > "$g/$name.txt" 2>&1 ||
@@ -991,11 +1487,12 @@ gate_test_build() { # gate_test_build NAME CFLAG: movie1 on a test build, recomp
     build "$g/runner.exe" "$flag" || { fail "$name: the $flag build failed"; return; }
     local r
     r=SA_REPLAY="$(cygpath -m "$TRACE/movie1_log.txt")"
+    [ "$name" != native-exits ] ||
+        RUN_EXE=$g/runner.exe side "$g/interp" 15000 "$r" SA_NO_RENDER=1 SA_STATELOG=1 SA_NO_RECOMP=1
     RUN_EXE=$g/runner.exe run "$g/recomp" 15000 "$r" SA_NO_RENDER=1 SA_STATELOG=1
     case $(replay_line "$g/recomp") in "replay: OK, 5 of 5"*) ;; *) why="$why; $(replay_line "$g/recomp")" ;; esac
     if [ "$name" = native-exits ]; then
-        RUN_EXE=$g/runner.exe run "$g/interp" 15000 "$r" SA_NO_RENDER=1 SA_STATELOG=1 SA_NO_RECOMP=1
-        same "$g/recomp/state.txt" "$g/interp/state.txt" || why="$why; recompiled != interpreter"
+        lines_same "$g/recomp" "$g/interp" || why="$why; recompiled != interpreter"
     else
         local m
         m=$(grep -c '^selftest MISMATCH' "$g/recomp/out.txt")
@@ -1010,7 +1507,7 @@ gate_test_build() { # gate_test_build NAME CFLAG: movie1 on a test build, recomp
     else fail "$name:${why#;}"; fi
 }
 
-gate_walk_fuzz() { # the forged test of the list walks in closed form, on --exe and on FAST_REF_EXE when set
+gate_walk_fuzz() { # the forged test of the searches in closed form, on --exe and on FAST_REF_EXE when set
     local g=$OUTDIR/walk-fuzz why= x name exe sum
     mkdir -p "$g"
     for x in "runner|$EXE" ${FAST_REF_EXE:+"ref|$FAST_REF_EXE"}; do
@@ -1026,10 +1523,243 @@ gate_walk_fuzz() { # the forged test of the list walks in closed form, on --exe 
             why="$why; $name: ${sum:-no summary line}"
     done
     if [ -z "$why" ]; then
-        ok "walk-fuzz: 200,000 forged cases per walk$( [ -n "$FAST_REF_EXE" ] && echo " on both runners"), 0 mismatches;" \
+        ok "walk-fuzz: 200,000 forged cases per search$( [ -n "$FAST_REF_EXE" ] && echo " on both runners"), 0 mismatches;" \
            "answered $(grep -h '^walk fuzz [a-z0-9_]*: ' "$g/runner/out.txt" | sed 's/^walk fuzz \([a-z0-9_]*\): .*answered \([0-9]*\).*/\1 \2/' |
                tr '\n' ',' | sed 's/,$//; s/,/, /g')"
     else fail "walk-fuzz:${why#;}"; fi
+}
+
+# called-forms: Sonic in Sky Deck act 3, and Final Egg act 2 and Speed Highway act 3 behind it
+CALLED_CHAIN="0:6,2@900;10,1@900;4,2@900"
+CALLED_LEAST=30 # forms that must have come up
+gate_called_forms() { # the natives' called forms: samples beside the interpreter, whole runs through them, planted faults
+    local g=$OUTDIR/called-forms why= k n sum changed found=
+    local e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_BOT_LIVES=1 SA_STATELOG=1 SA_NO_RENDER=1 SA_WHOLE=0)
+    run "$g/plain" 200000 "${e[@]}" SA_WARP="$CALLED_CHAIN"
+    if ! grep -q '^whole: key 0, ' "$g/plain/out.txt"; then
+        skip "called-forms: the runner has no routines translated in one piece (--exe with one of the fast set, docs/BUILDING.md)"
+        return
+    fi
+    side "$g/check" 200000 "${e[@]}" SA_WARP="${CALLED_CHAIN%%;*}" SA_CALLED_CHECK=1 SA_CALLED_FORGE=2 SA_CALLED_FIRST=2 \
+        SA_CALLED_EVERY=8192
+    side "$g/act" 200000 "${e[@]}" SA_WARP="${CALLED_CHAIN%%;*}"
+    side "$g/all" 200000 "${e[@]}" SA_WARP="$CALLED_CHAIN" SA_CALLED_CHECK=2
+    for k in 1 2 3 4 5; do
+        side "$g/plant$k" 1200 SA_FAST=1 SA_RTC_BASE=2400000000 SA_PRESS_START40=1 SA_NO_RENDER=1 SA_WHOLE=0 \
+            SA_CALLED_CHECK=1 SA_CALLED_FORGE=2 SA_CALLED_FIRST=1 SA_CALLED_EVERY=0 SA_CALLED_PLANT=$k
+    done
+    ended
+    grep -q '^warpbot: summary: .* 0 failed' "$g/plain/out.txt" || why="$why; plain: a target failed"
+    for k in plain check act all; do [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k: exit $(rc_of "$g/$k")"; done
+    same "$g/act/state.txt" "$g/check/state.txt" ||
+        why="$why; the check changed the run at $(diff "$g/act/state.txt" "$g/check/state.txt" | grep -m1 -o '^[<>] state [0-9]*')"
+    same "$g/plain/state.txt" "$g/all/state.txt" ||
+        why="$why; every call through the forms: another game at $(diff "$g/plain/state.txt" "$g/all/state.txt" | grep -m1 -o '^[<>] state [0-9]*')"
+    sum=$(grep '^called check: .* forms from ' "$g/check/out.txt")
+    n=$(echo "$sum" | sed -n 's/^called check: \([0-9]*\) forms from .*, 0 differ$/\1/p')
+    [ "${n:-0}" -ge $CALLED_LEAST ] || why="$why; samples: ${sum:-no summary line}$(grep -m1 ', form/reference:' "$g/check/out.txt" | cut -c1-200)"
+    changed=$(sed -n 's/^called check: \([0-9]*\) of the calls from changed states, [0-9]* answered$/\1/p' "$g/check/out.txt")
+    [ "${changed:-0}" -ge 1000 ] || why="$why; ${changed:-no} calls from changed states"
+    for k in 1 2 3 4 5; do
+        sum=$(sed -n 's/^called check: .* forms from .*, \([1-9][0-9]*\) differ$/\1/p' "$g/plant$k/out.txt")
+        [ -n "$sum" ] || why="$why; the planted fault $k is not found"
+        found="$found $sum"
+    done
+    if [ -z "$why" ]; then
+        ok "called-forms: $(sed -n 's/^called check: \([0-9]* forms from [0-9]* places, [0-9]* calls\) tried, .*/\1/p' "$g/check/out.txt")" \
+           "beside the interpreter, $changed of them from changed states, 0 differ; $(wc -l < "$g/all/state.txt") fields with every" \
+           "call through the forms: the same lines; planted faults found (${found# })"
+    else fail "called-forms:${why#;}"; fi
+}
+
+gate_trifar() { # the sphere query's far triangles: forged cases, planted faults, sessions with the rule off and on
+    local g=$OUTDIR/trifar why= x k name sum res= found= e
+    mkdir -p "$g"
+    side "$g/forged" 1 SA_TRIFAR_FUZZ=400000
+    for k in 1 2 3 4 5 6 7 8 9; do
+        side "$g/plant$k" 1 SA_TRIFAR_FUZZ=60000 SA_TRIFAR_PLANT=$k
+    done
+    ended
+    sum=$(grep -m1 '^tri fuzz: [0-9-]* mismatches$' "$g/forged/out.txt")
+    [ "$(rc_of "$g/forged")" = 0 ] && [ "$sum" = "tri fuzz: 0 mismatches" ] ||
+        why="$why; forged cases: exit $(rc_of "$g/forged"), ${sum:-no summary line}"
+    EMPTY= # as walk-fuzz: these runs exit after boot, before the run's "recomp blocks" line
+    for k in 1 2 3 4 5 6 7 8 9; do
+        sum=$(grep -m1 '^tri fuzz: [1-9][0-9]* mismatches$' "$g/plant$k/out.txt")
+        [ "$(rc_of "$g/plant$k")" = 1 ] && [ -n "$sum" ] || why="$why; the planted fault $k is not found"
+        found="$found$(echo "$sum" | sed 's/.*: \([0-9]*\) .*/ \1/')"
+    done
+    for x in $TRIFAR_BOTS; do
+        name=${x%%|*}
+        e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_NO_RENDER=1 SA_STATELOG=1 SA_STATELOG_REGS=1 SA_BOT_LIVES=1 SA_WARP="${x#*|}")
+        side "$g/$name-off" 1000000 "${e[@]}"
+        run "$g/$name-on" 1000000 "${e[@]}" SA_TRIFAR=1
+        for k in off on; do # every column but the CPU's, whose hash has the instruction count in it
+            sed -n 's/^\(state [0-9]* \)[0-9A-F]* /\1/p; /^regs /p' "$g/$name-$k/out.txt" > "$g/$name-$k/common.txt"
+            bot_lines "$g/$name-$k"
+            grep -q '^warpbot: summary: .* 0 failed' "$g/$name-$k/out.txt" || why="$why; $name $k: a target failed"
+            [ "$(grep -c '^regs ' "$g/$name-$k/common.txt")" -gt 1000 ] || why="$why; $name $k: no register lines"
+        done
+        same "$g/$name-off/common.txt" "$g/$name-on/common.txt" ||
+            why="$why; $name: off and on differ from $(diff "$g/$name-off/common.txt" "$g/$name-on/common.txt" | grep -m1 -o '^[<>] [a-z]* [0-9]*')"
+        same "$g/$name-off/warpbot_common.txt" "$g/$name-on/warpbot_common.txt" || why="$why; $name: warpbot lines differ"
+        grep -q '^fast: trifar on' "$g/$name-off/out.txt" && why="$why; $name off: ran with the rule on"
+        sum=$(sed -n 's/^fast: trifar: \([0-9]* candidate triangles run, [1-9][0-9]* stepped over\)$/\1/p' "$g/$name-on/out.txt")
+        [ -n "$sum" ] || why="$why; $name: nothing stepped over"
+        res="$res; $name $(grep -c '^state ' "$g/$name-on/common.txt") fields equal, $sum"
+    done
+    if [ -z "$why" ]; then
+        ok "trifar: 400,000 forged triangles, 50,000 forged lists, 0 mismatches; planted faults found (${found# })$res"
+    else fail "trifar:${why#;}"; fi
+}
+
+gate_hidden() { # the work of a step that is not drawn: every row forged, planted faults, sessions shadowed, off and on
+    local g=$OUTDIR/hidden why= x k name sum res= found= e img part
+    mkdir -p "$g"
+    img=$(cygpath -m "$g/images")
+    python -I "$(cygpath -m "$REPO/tools/recomp/hiddentab.py")" images --gdi "$GDI_W" --content "$CONTENT_W" \
+        --work "$(cygpath -m "$REPO/build/hidden")" --out "$img" > "$g/images.txt" 2>&1 ||
+        { fail "hidden: the programs of the disc could not be read ($g/images.txt)"; return; }
+    run "$g/forged" 1 SA_HIDDEN_FORGE="$img"
+    ! grep -q '^hidden forge: this runner has no table' "$g/forged/out.txt" ||
+        { skip "hidden: needs the table source/recomp/hidden_table.inc in the runner (tools/make_set.sh makes it)"; return; }
+    sum=$(grep -m1 '^hidden forge: [0-9]* mismatches' "$g/forged/out.txt")
+    [ "$(rc_of "$g/forged")" = 0 ] && case $sum in "hidden forge: 0 mismatches:"*) ;; *) false ;; esac &&
+        grep -q '^hidden forge: .* rows (0 of the table never came up, 0 never accepted)' "$g/forged/out.txt" &&
+        grep -q '^hidden forge: [0-9]* vertex welds, the first inverse left out of [1-9][0-9]*, [1-9][0-9]* of.*, [1-9][0-9]* followed' \
+            "$g/forged/out.txt" ||
+        why="$why; forged cases: exit $(rc_of "$g/forged"), ${sum:-no summary line}"
+    for k in 1 2 3 4 6 7 8 9 10 11; do
+        run "$g/plant$k" 1 SA_HIDDEN_FORGE="$img" SA_HIDDEN_PLANT=$k
+        sum=$(grep -m1 '^hidden forge: [1-9][0-9]* mismatches' "$g/plant$k/out.txt")
+        [ "$(rc_of "$g/plant$k")" = 1 ] && [ -n "$sum" ] || why="$why; the planted fault $k is not found"
+        found="$found$(echo "$sum" | sed 's/hidden forge: \([0-9]*\) .*/ \1/')"
+    done
+    EMPTY= # as walk-fuzz: these runs exit after boot, before the run's "recomp blocks" line
+    for x in $HIDDEN_BOTS; do
+        name=${x%%|*}
+        e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_NO_RENDER=1 SA_BOT_LIVES=1 SA_WARP="${x#*|}")
+        run "$g/$name-shadow" 1000000 "${e[@]}" SA_NO_RECOMP=1 SA_HIDDEN_SHADOW=1
+        sum=$(grep -m1 '^hidden shadow: [0-9]* mismatches' "$g/$name-shadow/out.txt")
+        [ "$(rc_of "$g/$name-shadow")" = 0 ] && case $sum in "hidden shadow: 0 mismatches:"*) ;; *) false ;; esac ||
+            why="$why; $name shadowed: exit $(rc_of "$g/$name-shadow"), ${sum:-no summary line}"
+        grep -q "^hidden shadow: [1-9][0-9]* judged calls without a piece inside, [1-9][0-9]* returns from a scene's wait" \
+            "$g/$name-shadow/out.txt" || why="$why; $name shadowed: no judged call or no scene's wait came up"
+        e+=(SA_STATELOG=1 SA_STATELOG_REGS=1 SA_HIDDEN_MASK=1)
+        side "$g/$name-off" 1000000 "${e[@]}"
+        side "$g/$name-on" 1000000 "${e[@]}" SA_HIDDEN=1
+        side "$g/$name-mixed" 1000000 "${e[@]}" SA_HIDDEN=1 SA_KEYMIX=1
+        run "$g/$name-drawn" 1000000 "${e[@]}" SA_HIDDEN=1 SA_HIDDEN_PLANT=5
+        for k in off on mixed drawn; do # every column but the CPU's, whose hash has the instruction count in it; its registers
+            sed -n 's/^\(state [0-9]* \)[0-9A-F]* /\1/p;/^regs /p' "$g/$name-$k/out.txt" > "$g/$name-$k/common.txt"
+            bot_lines "$g/$name-$k"
+        done
+        for k in off on mixed; do
+            grep -q '^warpbot: summary: .* 0 failed' "$g/$name-$k/out.txt" || why="$why; $name $k: a target failed"
+            [ $k = off ] || same "$g/$name-off/common.txt" "$g/$name-$k/common.txt" ||
+                why="$why; $name: off and $k differ from $(diff "$g/$name-off/common.txt" "$g/$name-$k/common.txt" | grep -m1 -o '^[<>] [a-z]* [0-9]*')"
+            same "$g/$name-off/warpbot_common.txt" "$g/$name-$k/warpbot_common.txt" || why="$why; $name $k: warpbot lines differ"
+        done
+        grep -q '^keymix: pattern .* hidden_draw' "$g/$name-mixed/out.txt" && grep -q '^keymix: OK: ' "$g/$name-mixed/out.txt" ||
+            why="$why; $name mixed: $(grep -m1 '^keymix: FAULT' "$g/$name-mixed/out.txt" || echo the rule was not mixed)"
+        part=$(sed -n 's/^fast: hidden: \([1-9][0-9]*\) pieces left out, .*/\1/p' "$g/$name-mixed/out.txt")
+        same "$g/$name-off/common.txt" "$g/$name-drawn/common.txt" && why="$why; $name: the planted fault 5 is not found"
+        grep -q '^fast: hidden on' "$g/$name-off/out.txt" && why="$why; $name off: ran with the rule on"
+        sum=$(sed -n 's/^fast: hidden: \([1-9][0-9]*\) pieces left out, .*, \([1-9][0-9]*\) inverses left out$/\1 pieces and \2 inverses/p' \
+            "$g/$name-on/out.txt")
+        [ "$sum" = "$(sed -n 's/^hidden shadow: .* \([0-9]*\) pieces left out by .*/\1/p' "$g/$name-shadow/out.txt") pieces and $(
+            sed -n 's/^hidden shadow: vertex welds: \([0-9]*\) first inverses left out .*/\1/p' "$g/$name-shadow/out.txt") inverses" ] ||
+            why="$why; $name: ${sum:-nothing} left out, not what the shadow counted"
+        [ "${part:-0}" -gt 0 ] && [ "$part" -lt "${sum%% *}" ] || why="$why; $name mixed: ${part:-no} pieces left out"
+        res="$res; $name $(grep -c '^state ' "$g/$name-on/common.txt") fields equal, $sum left out ($part pieces while mixed)"
+    done
+    if [ -z "$why" ]; then
+        ok "hidden: $(sed -n 's/^hidden forge: \([0-9]* programs, [0-9]* rows\) .*), \([0-9]* cases\) accepted.*/\1, \2/p' "$g/forged/out.txt")," \
+           "0 mismatches; planted faults found (${found# })$res"
+    else fail "hidden:${why#;}"; fi
+}
+
+# whole-shadow: the routines translated in one piece: Sonic in Sky Deck act 3, Final Egg act 2, Speed Highway act 3, Windy
+# Valley act 2 and Red Mountain act 1
+WHOLE_CHAIN=${WHOLE_CHAIN:-"0:6,2@400;10,1@400;4,2@400;2,1@400;5,0@400"}
+WHOLE_CHECK=(SA_WHOLE_SHADOW=1 SA_WHOLE_FIRST=24 SA_WHOLE_EVERY=4000 SA_WHOLE_BEND=4 SA_WHOLE_GOALS=8 SA_WHOLE_STORM=2
+             SA_WHOLE_FORGE=8 SA_WHOLE_PATCH=4)
+WHOLE_LEAST=${WHOLE_LEAST:-70}
+whole_say() { # the check's own lines of a run
+    grep '^whole\|^  [0-9A-F]\{8\} \|^  a forged callee:\|^  a callee that\|^  registers, \|^  memory: \|^  bent:' "$1/out.txt" | tr -d '\r'
+}
+WHOLE_APPS=(SA_TRIFAR=1 SA_HIDDEN=1) # what the apps have on by themselves and this runner has not
+gate_whole_shadow() {
+    local g=$OUTDIR/whole-shadow why= k l n m w
+    local e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_WARP="$WHOLE_CHAIN" SA_BOT_LIVES=1 SA_STATELOG=1
+             SA_NO_RENDER=1)
+    if [ -n "${SA_WHOLE_PLANT+x}" ]; then
+        run "$g/plant" 200000 "${e[@]}" "${WHOLE_CHECK[@]}" SA_WHOLE_END=1 SA_WHOLE_PLANT="$SA_WHOLE_PLANT"
+        [ "$(rc_of "$g/plant")" != 0 ] || run "$g/plant" 200000 "${e[@]}" "${WHOLE_APPS[@]}" "${WHOLE_CHECK[@]}" SA_WHOLE_REF=1 \
+            SA_WHOLE_END=1 SA_WHOLE_PLANT="$SA_WHOLE_PLANT"
+        whole_say "$g/plant"
+        if [ "$(rc_of "$g/plant")" = 0 ]; then ok "whole-shadow: SA_WHOLE_PLANT=$SA_WHOLE_PLANT: nothing found"
+        else fail "whole-shadow: SA_WHOLE_PLANT=$SA_WHOLE_PLANT: exit $(rc_of "$g/plant")"; fi
+        return
+    fi
+    run "$g/on" 200000 "${e[@]}" "${WHOLE_APPS[@]}" SA_STATELOG_REGS=1 SA_PVRHASH=pictures.txt
+    if grep -q '^whole: no whole functions in this build' "$g/on/out.txt"; then
+        skip "whole-shadow: the runner's set has no whole functions (docs/BUILDING.md)"
+        return
+    fi
+    side "$g/off" 200000 "${e[@]}" "${WHOLE_APPS[@]}" SA_STATELOG_REGS=1 SA_PVRHASH=pictures.txt SA_WHOLE=0
+    side "$g/force" 200000 "${e[@]}" "${WHOLE_APPS[@]}" SA_STATELOG_REGS=1 SA_PVRHASH=pictures.txt SA_WHOLE_FORCE=20:7
+    side "$g/plain" 200000 "${e[@]}" SA_WHOLE=0 # the interpreter's side has no such switches: check is compared with this one
+    side "$g/check" 200000 "${e[@]}" "${WHOLE_CHECK[@]}"
+    side "$g/check-apps" 200000 "${e[@]}" "${WHOLE_APPS[@]}" "${WHOLE_CHECK[@]}" SA_WHOLE_REF=1
+    ended
+    grep -q '^warpbot: summary: .* 0 failed' "$g/off/out.txt" || why="$why; off: a target failed"
+    for k in on off force check-apps plain check; do
+        [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k: exit $(rc_of "$g/$k")"
+        case $k in plain|check) m=plain ;; *) m=off ;; esac
+        same "$g/$m/state.txt" "$g/$k/state.txt" ||
+            why="$why; $k: differs from $m at $(diff "$g/$m/state.txt" "$g/$k/state.txt" | grep -m1 -o '^[<>] state [0-9]*')"
+    done
+    for k in on off force; do
+        grep '^regs ' "$g/$k/out.txt" > "$g/$k/regs.txt"
+        same "$g/off/regs.txt" "$g/$k/regs.txt" || why="$why; $k: the registers differ from off's"
+        same "$g/off/pictures.txt" "$g/$k/pictures.txt" || why="$why; $k: the pictures differ from off's"
+    done
+    # each way did what it is for
+    l=$(grep -m1 '^whole: key 0, ' "$g/off/out.txt"); case $l in *", entries 0, calls out 0, "*) ;; *) why="$why; off: ${l:-ran with the functions on}" ;; esac
+    n=$(sed -n 's/^whole: key 1, .* entries \([0-9]*\), .*/\1/p' "$g/on/out.txt" | head -1)
+    [ "${n:-0}" -ge 100000 ] || why="$why; on: ${n:-0} entries, fewer than 100,000"
+    m=$(sed -n 's/^whole: key 1, .* leaves \([0-9]*\), .*/\1/p' "$g/force/out.txt" | head -1)
+    [ "${m:-0}" -ge 10000 ] || why="$why; force: ${m:-0} leaves, fewer than 10,000"
+    for k in check-apps check; do
+        w=$(sed -n 's/^whole-shadow: functions [0-9]*, compared \([0-9]*\), .*/\1/p' "$g/$k/out.txt" | head -1)
+        [ "${w:-0}" -ge $WHOLE_LEAST ] || why="$why; $k: ${w:-0} functions compared, fewer than $WHOLE_LEAST"
+        grep -q '^whole-shadow: .*; functions with a fault: 0' "$g/$k/out.txt" ||
+            why="$why; $k: $(grep -m1 'WRONG' "$g/$k/out.txt" | cut -c1-200)"
+    done
+    if [ -z "$why" ]; then
+        ok "whole-shadow: $(wc -l < "$g/off/state.txt") fields and $(wc -l < "$g/off/pictures.txt") pictures equal with the" \
+           "functions off, on ($n entries) and leaving at random ($m leaves); beside the interpreter $w functions," \
+           "$(sed -n 's/^whole-shadow: .* in the shadow \([0-9]*\), .*/\1/p' "$g/check/out.txt" | head -1) calls, 0 differ"
+    else
+        whole_say "$g/check" | head -40
+        whole_say "$g/check-apps" | head -20
+        fail "whole-shadow:${why#;}"
+    fi
+}
+
+gate_pairs_forge() { # the pass over all pairs of objects with the game's own code for those that touch
+    local g=$OUTDIR/pairs-forge why= sum plants
+    run "$g" 1000000 SA_FAST=1 SA_RTC_BASE=2400000000 SA_NO_RENDER=1 SA_BOT_LIVES=1 SA_GD_THREAD=0 SA_WARP="$PAIRS_BOT" \
+        SA_PAIRS_FORGE=150:100
+    [ "$(rc_of "$g")" = 0 ] || why="$why; exit $(rc_of "$g")"
+    grep -q '^warpbot: summary: .* 0 failed' "$g/out.txt" || why="$why; a target failed"
+    sum=$(sed -n 's/^pairs forge: \([1-9][0-9]* passes at [0-9]* places of the game, 0 wrong\), .*; \([0-9]* pairs\)$/\1, \2/p' "$g/out.txt")
+    [ -n "$sum" ] || why="$why; $(grep -m1 '^pairs forge: [0-9]* passes' "$g/out.txt" || echo 'no pairs forge line')"
+    plants=$(sed -n 's/^pairs forge: planted faults, found in case: //p' "$g/out.txt")
+    grep -q '^pairs forge: OK$' "$g/out.txt" || why="$why; $(grep '^pairs forge: [nt]' "$g/out.txt" | tr '\n' ' ')planted faults: ${plants:-none}"
+    if [ -z "$why" ]; then ok "pairs-forge: $sum; planted faults found in case $plants"
+    else fail "pairs-forge:${why#;}"; fi
 }
 
 for gt in "${GATES[@]}"; do
@@ -1042,6 +1772,7 @@ for gt in "${GATES[@]}"; do
     g5600-fps60) gate_g5600_fps60 ;;
     fps60-replay) gate_fps60_replay ;;
     g5600-fast) gate_g5600_fast ;;
+    first-start) gate_first_start ;;
     fast-replay) gate_fast_replay ;;
     fast-probe) gate_fast_probe ;;
     lag-replay) gate_lag_replay ;;
@@ -1050,10 +1781,18 @@ for gt in "${GATES[@]}"; do
     warp-script-50) gate_warp_script_50 ;;
     warp-as) gate_warp_as ;;
     proven-waits) gate_proven_waits ;;
+    stripjob) gate_stripjob ;;
+    stripidx) gate_stripidx ;;
+    offscreen) gate_offscreen ;;
     movie-pace) gate_movie_pace ;;
     native-exits) gate_test_build native-exits -DNATIVE_TEST_EXITS ;;
     native-selftest) gate_test_build native-selftest -DNATIVE_SELFTEST ;;
     walk-fuzz) gate_walk_fuzz ;;
+    called-forms) gate_called_forms ;;
+    trifar) gate_trifar ;;
+    hidden) gate_hidden ;;
+    whole-shadow) gate_whole_shadow ;;
+    pairs-forge) gate_pairs_forge ;;
     scene-skip) gate_scene_skip ;;
     sound-driver) gate_sound_driver ;;
     *) fail "$gt: no such gate" ;;

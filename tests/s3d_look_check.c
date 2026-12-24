@@ -7,7 +7,8 @@
  *    Sky Chase cursor's exact 1/w on whole pixels is WORLD (SCREEN without the change), a neighbouring float is not
  *    affected; the Game Instruction modes 0x12 and 0x13 count as menus, other modes not; stereo_glow=2 sends the
  *    light's three elements to infinity in a sun level only (also when frame-wide), leaves the rings (other 1/w),
- *    non-additive layers, other texture sizes and untextured ones as glow 0, and the sun level list.
+ *    non-additive layers, other texture sizes and untextured ones as glow 0, and the sun level list. The levels that
+ *    are never shown in 3D (pvr_s3d_flat_place): the two of Sky Chase, and only while the game is in one.
  * 2. The looks (pvr_s3d_look.h): the kinds of scene from the game's state; A and K's Zc and P per kind; the keys;
  *    E's view depth and validity (behind the camera, not a unit direction, NaN, no player), its target and limits,
  *    the dead band, the time constant and the slew limit, cuts (depth ratio, camera move, level, kind, the menu
@@ -104,6 +105,16 @@ static void check_classes(void) {
           !pvr_s3d_sun_level(8) && !pvr_s3d_sun_level(15) && !pvr_s3d_sun_level(16) && !pvr_s3d_sun_level(17) &&
           !pvr_s3d_sun_level(9) && !pvr_s3d_sun_level(70), "the sun levels");
     CHECK(pvr_s3d_sun_at(1, -1) && !pvr_s3d_sun_at(1, 0x31) && !pvr_s3d_sun_at(5, -1), "the sun outside events only");
+    /* no 3D in Sky Chase: every game mode and level number; the menus after it (modes 0xA, 0xB) are in 3D again */
+    {
+        int bad = 0;
+        for (u32 mode = 0; mode < 32; mode++)
+            for (u32 lv = 0; lv < 0x10000; lv++) {
+                const int want = (lv == 36 || lv == 37) && (mode == 4 || mode == 5 || mode == 9);
+                if (pvr_s3d_flat_place(mode, lv) != want) bad++;
+            }
+        CHECK(!bad, "the levels without 3D: %d of 32 x 65536 wrong", bad);
+    }
     in.glow = 2, in.sun = 1;
     static const u32 lz[3] = {PVR_S3D_SUN_Z1, PVR_S3D_SUN_Z2, PVR_S3D_SUN_DISC};
     for (int k = 0; k < 3; k++) {
@@ -517,13 +528,19 @@ static void check_edges(void) {
     CHECK(pvr_s3d_win_px(0.0f, 0.5f, 100) == 0 && pvr_s3d_win_px(6.0f, 2.0f, 100) == 6, "frame in front: no strength, pop held");
     int below = 0, over = 0;
     for (int i = 0; i < 20000; i++) { /* any strength, any pop-out: never behind the front plane, at most 1 px more */
-        f32 s = 0.5f + 11.5f * (f32)(rnd() & 0xFFFF) / 65535.0f, pop = 0.5f * (f32)(rnd() & 0xFFFF) / 65535.0f;
+        f32 s = 0.5f + 23.5f * (f32)(rnd() & 0xFFFF) / 65535.0f, pop = 0.5f * (f32)(rnd() & 0xFFFF) / 65535.0f;
         f32 want = 2.0f * pvr_s3d_pprime(pop, s) * s;
         int n = pvr_s3d_win_px(s, pop, 100);
         if ((f32)n < want - 0.0101f) below++;
         if ((f32)n > want + 1.0f || n > 12) over++;
     }
     CHECK(!below && !over, "frame in front: %d below 2 P' S, %d too wide", below, over);
+    /* the stronger Depth steps: the frame in front at the slider's top and below it, from the shared pop-out */
+    CHECK(pvr_s3d_win_px(24.0f, 0.25f, 100) == 12 && pvr_s3d_win_px(24.0f, 0.5f, 100) == 12 &&
+              pvr_s3d_win_px(18.0f, pvr_s3d_pop_eff(0.5f, 18.0f), 100) == 12 &&
+              pvr_s3d_win_px(12.0f, pvr_s3d_pop_eff(0.5f, 24.0f), 100) == 6,
+          "frame in front at 18 and 24 px: %d %d %d %d", pvr_s3d_win_px(24.0f, 0.25f, 100), pvr_s3d_win_px(24.0f, 0.5f, 100),
+          pvr_s3d_win_px(18.0f, pvr_s3d_pop_eff(0.5f, 18.0f), 100), pvr_s3d_win_px(12.0f, pvr_s3d_pop_eff(0.5f, 24.0f), 100));
     int x0, x1;
     pvr_s3d_window(400, -1, 0, 6, 0, &x0, &x1);
     CHECK(x0 == 6 && x1 == 400, "the left eye's columns: %d..%d", x0, x1);
@@ -538,6 +555,7 @@ static void check_edges(void) {
     pvr_s3d_window(400, -1, 0, 0, 0, &x0, &x1);
     CHECK(x0 == 0 && x1 == 400, "Pop-out Off: the full picture: %d..%d", x0, x1);
     CHECK(fabsf(pvr_s3d_cull_pad(6.0f, 640.0f, 400.0f) - 10.6f) < 1e-4f && fabsf(pvr_s3d_cull_pad(12.0f, 640.0f, 320.0f) - 25.0f) < 1e-4f &&
+              fabsf(pvr_s3d_cull_pad(24.0f, 640.0f, 400.0f) - 39.4f) < 1e-4f &&
               pvr_s3d_cull_pad(0.0f, 640.0f, 400.0f) == 0.0f && pvr_s3d_cull_pad(6.0f, 640.0f, 0.0f) == 0.0f,
           "the cull's margin");
 }

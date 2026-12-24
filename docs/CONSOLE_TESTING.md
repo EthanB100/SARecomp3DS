@@ -10,6 +10,9 @@ Differences from the app:
 - It always logs and records, and never reads the app's `settings.txt`.
 - It reads `test_config.txt` instead of `config.txt` when that file exists, so a test doesn't depend on the player's
   settings. Every key is in [CONFIG.md](CONFIG.md).
+- Its top screen shows 400 dots across while the 3D slider is down, the app's 800: `top800=1` in the config or a run
+  file gives the app's picture. Such a run needs the slider all the way down, or `stereo=0`: with the slider up the
+  picture is in 3D, also with run files made when `top800=1` still switched 3D off.
 - A replay never touches your memory card. It uses the card the recording names: none, a blank card, or
   `replay_vmu.bin` if it is that session's card.
 - Started without `replay.txt`, it's normal play on the app's card, `vmu_a1.bin`. A `card=0` line keeps the card out.
@@ -22,8 +25,8 @@ Differences from the app:
 - The game files the app needs, set up as in the [README](../README.md#install) (`tools/setup.sh` lays them out in
   `dist/sdcard`).
 - A recording:
-  - the yardstick, made on the PC with `tools/yardstick.sh` ([TESTING.md](TESTING.md)); anyone can make it, but it
-    needs the fast PC runner;
+  - the yardstick, made on the PC with `SA_TRIFAR=1 SA_HIDDEN=1 tools/yardstick.sh` ([TESTING.md](TESTING.md)), so that
+    it runs as the app does; anyone can make it, but it needs the fast PC runner;
   - or a session you record with the app: turn on the Menu's Settings, Log, Session log and Bug-report recording,
     restart, play, and use the `log.txt` it writes (and its `log_vmu.bin`, if any).
 - About 50 MB free on the SD card for logs.
@@ -106,34 +109,54 @@ logs look for:
 - the `end:` line's `reason`: `done`, `quit`, `user`, `apt-exit`, `script` or `guard`.
 
 Shots of two runs of one replay must be byte-equal. Any other hash or picture difference means something isn't exact:
-stop and open an issue with both run folders.
+stop and open an issue with both run folders. One exception: two runs whose logs differ in the `fast: trifar on` or
+`off` line have other CPU hashes and instruction counts by design, and `hwlog.py` then compares their main and sound RAM;
+where their `fast: hidden on` or `off` lines differ it compares sound RAM alone.
 
 Lines you'll meet:
 
 | Line | Says |
 |---|---|
 | `disc:`, `game:` | which disc image was opened; the identity check ([MODS.md](MODS.md)) |
+| `boot:` | how long the start's own work took, and `ms a step:` each part of it: the opcode table, reading the memory image or its packed copy, hashing it, making the packed copy (once), the disc, then the links |
+| `probe:` | the test's speed tests at start (`probes`): processor, memory and SD card, there also requests of 16, 64 and 128 sectors from 12 places of the disc image and 512 sectors in a row; `probe: code`: cycles for a line of eight instructions that is not in the instruction cache, with the lines one behind the other and with a line between them that never runs ([design/code-order.md](design/code-order.md)) |
 | `sys: config ...`, `config: unknown keys:` | the values in force; keys or values not accepted |
 | `engine: fast N <tables>[ sound=real]` | the engine version and generated set; `sound=real` recordings don't replay |
 | `sys: replay.txt refused: ...` | why a recording wasn't used |
 | `perf:` | once a second: work fps, speed, instruction counts |
 | `flush:` | each write to the SD card; `thr 1` means the writer thread did it |
-| `aud:` | once a second: sound made per second (`queued`, 1000 is real time), queue depth, `underruns`, worker load (`busy`, `stalls`) |
+| `aud:` | once a second: sound made per second (`queued`, 1000 is real time), queue depth, `underruns`, worker load (`busy`, `stalls`); `dspfr`, how often the sound chip called libctru's thread (about 205 a second, more on the first line, which counts the start too), and `dspdrop`, the calls it got no answer to in time: 0, or the sound may have crackled there |
 | `sound: driver stuck?` | the sound driver stopped taking commands |
-| `gpu:` | GPU time per picture, flips and drops |
+| `gpu:` | GPU time per picture, flips and drops. `early`: pictures drawn before their turn (`present_early`), `ready`: those of them the chip had finished when the game asked for them, `nojob` and `nochip`: pictures drawn at their turn as the second core or the chip was not done; `swap A/N`: ms from the game's flip to the change of the screens, the mean of N pictures |
+| `rjob: frame` | once a second: the render job on core 2: its time, the longest job, `rest_min_ms` (the least time between a job's end and the moment core 0 wanted it, 0 when core 0 waited), and the strips left to it a picture (none without `stripjob=1`); `most` is the fullest arena so far, of 32,768 vertices, `old` the calls that went the old way; `by_index` the pictures drawn by index (`stripidx`) ([design/fast-apps.md](design/fast-apps.md)) |
+
+## Before a release
+
+The PC checks run the natives in C. Their ARM code runs only on a 3DS or in an emulator, and an emulator's chip is not
+the real one (it keeps the sign of a flushed zero, the console does not). So when a native, the generated code or the
+fast runtime changed since the last release, the hardware test of the same commit replays a recording on a New 3DS
+before the release is published. One run is enough, about nine minutes for 21,300 fields:
+
+1. Leave every switch as the game ships it: no `keymix`, `stripjob`, `stripidx`, `draw_skip`, `leaves`, `walkcf`,
+   `onepass`, `routines` or `njdraw` line in the config or the run file, and `trifar=1` for a recording made without it.
+   The log's `sys:` lines say what is in force.
+2. On the `end:` line every checkpoint must hold: `hashes N/N bad 0` when they were logged on a console from the same
+   start-up image. With the yardstick, which is made on the PC, field 7249 and no other may differ (above).
+3. `log.txt` must have `mx vmla: 1152 of 1152`: the matrix library's lean forms take two instructions for equal, and this
+   tries them on the chip.
 
 ## If something goes wrong
 
 - "Not enough memory ... Install and launch the CIA": you started a `.3dsx` from the Homebrew Launcher. Install the CIA.
-- "This release needs a New 3DS": there is no Old 3DS build.
+- "This release needs a New 3DS": there is no build for the Old 3DS or the original 2DS.
 - A crash screen: if it offers a dump, press A, power off, and copy the logs with that dump.
 - A freeze: wait a minute. The test writes `hang.txt` after 20 seconds without progress. If the GPU hung, the run
   folder also gets `gpu_cmdlist.bin`.
 - "Boot failed - see the log": the line under it gives the reason, such as a disc that isn't the European release or a
   missing track.
 - Several `.gdi` files: add `gdi=<file name>` to the config file, or rename yours to `sa.gdi`.
-- "Stopped: the memory guard after the emulated RAM changed": a store ran past the emulated RAM. Open an issue with the
-  run folder.
+- "Stopped: a memory guard changed": a store ran past the emulated RAM, or the main stack was too small. Open an issue with
+  the run folder.
 
 To mark a moment that looks wrong, press L and R together (or SELECT + R): the test saves a screenshot and logs the
 field.
@@ -146,11 +169,14 @@ keys override. The first `#` comment line of each run file is its label on that 
 as `# Run C: ssaa on`. The log says which run it was: `sys: run selector C file runC.txt found 1 ...`.
 
 For an A/B, give the run files one differing key. The same replay then gives the same hash checks and equal shots, and
-the difference in speed is the key's. Two keys change the game and need care:
+the difference in speed is the key's. Four keys need care:
 
 - `keep_speed`: a replay ignores it and runs as recorded. Compare recordings made with and without it, or play live.
 - `tails_follows=0` applies to any replay, but its checkpoints mismatch from the first one by design. Compare work per
   act, not hashes, and use the follower yardstick.
+- `trifar` and `hidden_draw`: a replay runs in its recording's state unless a file names the key, so name it in both run
+  files (`trifar=0` and `trifar=1`). The yardstick replays in both states of each; a recording in which a load ends a
+  field sooner does not ([TESTING.md](TESTING.md), "Recordings").
 
 ## Thread layout and defaults
 
@@ -224,8 +250,8 @@ All logging only; the app has none of them.
   counters.
 - `swait:` every 10 seconds: the emulation thread's waits for the sound side as a histogram, by kind (`sync`, `hold`,
   `qfull`). Waits bunched near 1 ms mean the worker was asleep.
-- The test key `ndsp_core` moves libctru's sound thread off the game's core, to measure what it costs
-  ([CONFIG.md](CONFIG.md), "Test keys").
+- libctru's sound thread runs on core 2 of a New 3DS, as in the app. `ndsp_core=0` puts it back on the game's core, to
+  measure what it costs there or to hear whether the sound differs ([CONFIG.md](CONFIG.md), "Threads and cores").
 
 ## The measuring key draw_skip
 
@@ -237,6 +263,150 @@ On the PC the game's memory stays equal at every logic step of the yardstick wit
 not for play. The replay's `check:` lines say `MISMATCH` with the key on, because the hashed memory includes the
 drawing's buffers; its pokes and arrivals must stay `0 bad`. Compare `perf:` work fps, `frames.csv` and the `nj` share
 of the two runs. The PC runner has the same switch, `SA_DRAW_SKIP`.
+
+## The first pictures drawn by index
+
+`stripidx=1` ([CONFIG.md](CONFIG.md)) tells the graphics chip to pass over four bytes between two corner points. The
+chip's descriptions allow it, and a New 3DS XL has drawn a whole replay that way. A chip that does not take it stops at
+the first picture, and no emulator shows that. So on any other model begin with one short run:
+
+1. Replay any recording up to its first stage, in 2D, with `stripidx=1` in the run file (`runA.txt`; `2` in `runB.txt`
+   and `0` in `runC.txt` save a trip to the PC), never in `config.txt`: an app that stops would stop at every start. The
+   line `c3d: frame N first picture drawn by index next` is on the card before that picture; from then on `by_index` in
+   the `rjob: frame` lines counts, and the top screen shows the game as ever.
+2. If it stops there, the log ends with that line or with `gpu: wait` lines a second later, and the run folder has the
+   chip's commands (`gpu_cmdlist.bin`). Then try `stripidx=2`. If that stops too, the key stays at `0`.
+3. If it draws, compare `gpu_us` of the three runs, and look at the last number of the line `c3d: at the start: gpu
+   regs` (`@4018B4`, how many finished corner points the chip keeps). `0` there means that it keeps none and works every
+   shared corner out again.
+
+On the New 3DS XL (2026-12-24) a picture took about 0.5 ms less on the main core and about 0.9 ms less on the chip. In
+14 shots up to 5 dots in a hundred differed from the replay without the key, 98 in a hundred of them by 1 or 2 of 255
+steps. The key is off because it takes up to 3.3 MB more memory and has had this one short run; its default is
+`HW_CFG_STRIPIDX` in `source/platform/3ds/hw.h`.
+
+## The measuring key keymix
+
+Two runs of the same build differ by about 0.1 ms a picture, so one switch at a time takes a run each and small savings
+stay hidden. With `keymix=1` one yardstick replay measures every switch of a table (`source/core/keymix.c`) at once:
+from picture to picture each one is on or off anew, by a fixed pattern. Both ways of these switches give the same game,
+so the checkpoints match as in any replay.
+
+1. Replay the yardstick with `keymix=1`, `trifar=1`, `njdraw=15`, `hidden_draw=1` and `whole=1` in the run file. A switch
+   that is off at the start stays off and is left out: without the second and the fourth key a recording from before those
+   rules runs with them off, the third brings in the lighting bit, and the fifth the routines translated in one piece,
+   which the test leaves off. With `hidden_draw` among the switches the checkpoints compare sound RAM alone. `stripidx`
+   and `stripjob`, off by default, come in with `stripidx=1` or `stripjob=1`; one of them, not both: `stripidx` goes
+   first, and with both on each does its work in only a part of the pictures. `stripidx` only on a console that has drawn
+   with it before ("The first pictures drawn by index").
+2. `python -I tools/reports/keymix.py <run folder>`. With `--plain <run folder>`, a replay of the same recording without
+   `keymix` (an older build's will do; several may be given), the ranges get a tenth to a fifth smaller.
+
+It prints what each switch saves in ms a picture, act by act and as the mean of the acts, with its 95% range; what the
+switch does to the picture after; and whether the parts add up: of every 16 pictures one has all switches on and one
+has none. In the first run on a console, with 16 switches, the range was 0.06 to 0.09 ms for the mean of five acts
+(0.14 for `trifar`, which changes the instruction count) and 0.1 to 0.2 ms in one act. More switches hardly widen it: 23
+instead of 16, by 1% (`tests/keymix_tool_check.py --switches`, with a plain console run).
+
+What to know when reading it:
+
+- Pictures far off the others are held down, as a hiccup of the console is no switch's work. A large saving in few
+  pictures looks the same and would read too small. So if any were held down there is a second pair of columns, "none
+  held down", whose range holds in either case. If a switch was on in nearly all of the held-down pictures (or in nearly
+  none), a line names it: read its second figure.
+- A switch's figure is its worth with half of the others on. Two switches that do the same work read half of it each, so
+  look at the line about pairs before dropping one. That line also says how large a pair's effect must be to show.
+- `stripjob` moves time into the next picture (0.9 ms saved, 1.0 lost there): read its "picture after" too. `stripidx`
+  saves in both, if it does what it is for. The table below says how much longer or shorter either makes the job, and
+  `--col gpu_us` what they do to the chip's time, which is logged a picture later. The two ways of `stripidx` (1 and 2)
+  take two runs without `keymix`: compare `gpu_us`.
+- `offscreen` (what lies outside the picture) also makes the job shorter and spares the chip work: read its "picture
+  after", the table below and `--col gpu_us` too.
+- `njdraw.8` (a mesh set's strips in one piece) does the work of `njdraw.1` too: with it on, that one hardly runs. The time
+  samples see its triangles as part of the submit (`nj_tex`), not as the capture's strips (`ta_strips`).
+- `routines.8`'s figure may be up to 0.015 ms too large: a door that only a mixed run has costs a little. For the same
+  reason `routines.768` (a sprite's header) and `routines.12288` (its drawing state and itself) read about 4% too high in
+  pictures full of sprites. A native that a whole function calls answers whatever its row says: where `whole` is on, such
+  rows count the calls from blocks only.
+- These two rows switch two bits at once. While `routines.12288` is on, `routines.768` has almost nothing left to answer, so
+  its figure comes from the pictures in which the other is off; and `leaves` also holds the calls with data named
+  `0x0C......`. A run tells what small sprites gain together, not what each part does. They are rare in most of the
+  yardstick's acts and come by the hundred in the last fight: the two figures say nothing about that fight.
+- `hidden_draw`'s figure is the switch alone. The look at every matrix push stays when the key is off, so both halves pay
+  for it; against a version from before the rule it saves less.
+- `walkcf.1`, `.2` and `.4` read too large: off, those three searches go step by step, slower than in any release
+  ([design/natives.md](design/natives.md), "One pass").
+- If the run did not reach its end, the first lines say so. The act that was cut short counts like a whole one.
+
+With the key on, `frames.csv` has a column `mix`, the switches that are on in hex, and the log names the bits
+(`keymix: pattern 1 mask 1F rows 1 walkcf.1 2 walkcf.2 ...`) and the scenes (`scene: frame N gameplay Sky Deck act 2`).
+Its last columns are about the render job: `extra`, the kind of extra work the picture's job will do (0 without
+`keymix=2` or `3`), then a job that has ended: `jobf`, the field in which it was given to the second core, `job_us`, how
+long it took, and `extra_us`, the extra work's part of that.
+
+## The price of work on another core
+
+Work that moves to the second core is not free. The cores share the larger cache and the memory, so the main core runs
+slower beside it: the strips' triangles (`stripjob`) took 0.88 ms a picture from the main core and cost it 0.99 ms in the
+next one. `keymix=2` measures what a millisecond of each kind of work costs. The render job of three pictures in four gets
+about 2 ms of useless work at its start, of one kind, by a fixed pattern: arithmetic only, reading from the shared cache,
+reading from the main memory, writing, writing and cleaning, or copying triangles as the strips did
+(`source/core/extrawork.h` has the amounts). The game, its pictures and its sound stay the same. `keymix=3` does it beside
+the mixed switches, in one run.
+
+1. Replay the yardstick with `keymix=3`, `trifar=1`, `njdraw=15`, `hidden_draw=1`, `whole=1` and `stripjob=0`. With the
+   strips on, a job may get both works at once, and `copy` reads triangles that the second core made itself. In a picture
+   drawn by index (`stripidx=1`) `copy` reads triangles that nobody made, from memory the main core has not just written:
+   leave it off when it is the price of copying you want.
+2. If you can, make a second replay on the same card without `keymix`, with the switches on.
+3. `python -I tools/reports/keymix.py <run folder> --plain <the second run's folder>`.
+
+A second table then has one column for each kind and for each switch that changes the job's work: how much longer the job
+was, what the main core lost in the next picture, and the price: what it loses for each millisecond of job, and for each
+KB read or written. The line under it says whether a job's price can be added up from its parts.
+
+- Read the lines "pictures without sound wait". The hardware test makes its sound in step with the game, so the main core
+  waits for it in most pictures, and while it waits a job costs it nothing. A player's game has no such wait. The second
+  replay (`--plain`) says which pictures these are. Without it only acts count here in which hardly a picture waits.
+- Look whose pictures those are. The heading counts them by act, and the report says so if one act has most of them: on
+  the yardstick's route four of five are Windy Valley act 1's, so the line is that act's price and would not show another
+  one elsewhere. Final Egg act 1 and Windy Valley act 0 have lines of their own, known to about 0.4 only; Sky Deck act 2
+  and Speed Highway act 2 have none.
+- To compare acts, let the title's demos run: the hardware test without `replay.txt`, with `keymix=2`, `audio_clock=real`,
+  `card=0` and `stop_at=63000`, about 20 minutes without a button, read without `--plain`. The sound then runs by the wall
+  time, as in the game, so no picture has that wait: the report says so, and every figure counts (tried in an emulator with
+  the first demo, not on a console). The demos are Speed Highway act 0, Ice Cap act 2, Red Mountain act 2, Hot Shelter
+  act 0, Windy Valley act 0 and Emerald Coast act 2. The test has no Menu and so no Warp page to other acts. A replay
+  cannot do this, because it always makes the sound in step with the game: in the four acts above the wait is 7 to 12 ms a
+  picture, and leaving out the mixing (`mix=0`) takes only about a quarter of it.
+- A price is known to about 0.05 over all pictures and 0.07 without the sound wait (95% range, ms for each ms).
+- "this picture" must be zero for the kinds of extra work: their jobs run beside the next picture. The tool says so if it
+  is not. If the picture after the next one is changed too, it says that as well.
+- `copy` is there as a check: its loss should be near the 0.99 ms of the strips. Two of three pictures in Speed Highway
+  act 2 are too small for it: it reads the same 75 to 130 KB of them more than once, so its price for each KB is too low
+  there.
+- A loss that sits in few pictures looks like a hiccup and is held down. If any picture was, the price stands there a
+  second time with none held down, and a line names the kind whose loss it is.
+- Leave the 3D slider down (or set `stereo=0`). In 3D the main core waits for the graphics chip at times, and that wait
+  would count as a price. The report says so if it ever waited.
+- The work needs 2.4 MB. If the log says `keymix: no extra work: not enough memory for its buffers`, there was none.
+- The run is slower than the game: do not read its speed as the game's.
+
+## Where the top screen's pictures lie
+
+`fbvram` ([CONFIG.md](CONFIG.md)) cannot change from picture to picture, so no mixed run measures it. Make two yardstick
+replays of one build on one card, `fbvram=0` in one run file and `fbvram=1` in the other, both with `top800=1` (at 400
+dots the screen reads half as much). The run file is read after the screens are made; the test then makes them again.
+`sys: top screen's pictures` in each log says where they lie. The shots and the `topcmd` columns must be the same.
+
+Read the time of the second logic step (`stamp:` and `st_ev`, "Stamps"), picture by picture: the chip has finished
+drawing by then, so the screen's reads are what is left beside it. Two equal runs differ there by about 0.1%. The first
+replay of this kind on a New 3DS XL (2026-12-24, at 400 dots, with `ndsp_core=2` as well) took 0.6 ms less for a
+picture. Its shots were the same but for single dots, and two runs without the key differ in such dots too.
+
+Then walk through the game on the console. A processor write to video memory ends the program there; the emulator lets it
+pass. The first start's page, the title, play, the slider up and down, HOME and back at 800 dots and in 3D, the lid, a
+save, the memory-card page, Settings, the exit.
 
 ## Probes
 
@@ -251,8 +421,9 @@ show how a game frame splits. The hardware test stamps the runtime's steps with 
 emulation (frame wait, step wait, render wait, other waits, idle loops, interrupts, yields), the ends of logic steps,
 and STARTRENDER. Stamps only read the clock; the game is the same with them on, and `whereprof=0` turns them off.
 
-`frames.csv` gets the columns `st_run,st_adv,st_fix,st_nrun,st_nadv,st_pf,st_ps,st_pk,st_po,st_rd,st_ev`; `st_ev` is
-the field's event list. Once a second the log has a `stamp:` line with the totals and the stamps' own cost.
+`frames.csv` gets the columns `st_run,st_adv,st_fix,st_nrun,st_nadv,st_pf,st_ps,st_pk,st_po,st_rd,st_lvl,st_ev`; `st_ev`
+is the field's event list, `st_lvl` the time in the task that draws the level's own geometry (`0x8C0519C0`), in us. Once
+a second the log has a `stamp:` line with the totals and the stamps' own cost.
 `python -I tools/reports/benchreport.py <run> --stamps --scenes <map>` splits a game frame per category into the
 emulation's parts and lists the intervals between stamped events.
 
@@ -278,4 +449,21 @@ the field. Every 10 seconds the log gets `wfield:` lines and a per-kind PC histo
   while you run, jumps ahead or never reaches the flag, with the stage, act and character.
 - GPU time (`gpu_us`, the `gpu:` lines) covers both screens and supersampling. For the top screen alone, run with
   `hud=top` and `ssaa=0`.
+- With `present_early` (the default) `prs`, `gpu_us` and the drawing's other columns stand in the field that drew the
+  picture, often one or two before the one that shows it, and a picture that was done before its turn lacks the copy to
+  the screen (about 0.5 ms) in `gpu_us`. In a replay the game then waits longer for the sound worker (`syncw`): the drawing
+  used to lie before that wait. The replay's time grows by it, the work does not; in play there is no such wait. Compare
+  with older logs at `present_early=0`.
 - A frame in `frames.csv` is one field, 1/59.94 s (1/50 s with `video=50`).
+- `frames.csv`'s `topcmd` and `topw` are the field's hash of the top screen's command words, with the words that
+  hold an address left out, and their number (`0,0`: no top picture in that field). Two builds that draw the same
+  pictures give the same values; a picture shown a field earlier or later in one run is a timing difference. A picture
+  drawn by index has other words than the same picture made of triangles: compare runs with the same `stripidx`. The
+  run's end has `s3d: entries` (how often each part of the 3D code ran, and what of it was made at the start; all
+  `0` in a build without 3D code) and `topcmd: end` (the run's sum). `hwlog.py <run> <run>` compares them.
+- The change between the flat picture at 800 dots and 3D without a hand on the slider: three runs of one replay, `flat`
+  (`top800=1`, `stereo=0`), `pair` (`top800=0`, `stereo_force=15`, the slider up) and `mix` (`top800=1`,
+  `top_switch=60`). `hwlog.py flat pair mix` says how many of the mix's pictures have the words of one or the other run.
+  About 5% of the fields differ between any two runs, because the bottom screen's redraw follows the clock. Beyond that
+  only the field of a change back to flat should match neither run: the last pair and the first flat picture both fall
+  into it, and the next picture's field has none.

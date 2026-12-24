@@ -3,7 +3,7 @@
 per program image (1ST_READ and the overlay images on the disc), merged with the call targets the census saw.
 
 usage: census_funcs.py --gdi FILE --work DIR --out DIR [--content DIR] [--trace-dir DIR] [--census DIR ...]
-  --gdi        the PAL v1.003 disc image
+  --gdi        the European release's disc image
   --work       a scratch folder: the disc's code files, PRS-decompressed (tools/recomp/sh4static.py's cache)
   --out        where the map goes (funcs.tsv, funcs_dynamic_only.tsv, funcs_modules.tsv): game-derived, never in git
   --content    the folder with the RAM snapshot (default SA_CONTENT, tools/local.env; tools/localenv.py)

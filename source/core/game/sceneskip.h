@@ -29,18 +29,20 @@
  * nothing and logs nothing.
  *
  * A press in a scene's start-up (design "A press in a scene's start-up"): while the scene's start task
- * (SK_STARTTASK) is in a task list or the level is in its start (SA_V_LSTATE == SK_LSTATE_START), a scene request is
- * kept and waits; the cut is taken at the first parked boundary after both have passed, on every kind of save. A
- * scene in a running level with no start task is not deferred.
+ * (SK_STARTTASK) is in a task list, the level is in its start (SA_V_LSTATE == SK_LSTATE_START) or its camera has no
+ * place of its own yet (SK_CAMSTART: Perfect Chaos), a scene request is kept and waits; the cut is taken at the first
+ * parked boundary after all three have passed, on every kind of save. A scene in a running level with no start task
+ * and a camera that has a place is not deferred.
  *
- * Field counts: a request waits at most SKIP_WAIT_MAX boundaries (the wait for the start task not counted); SELECT
- * must stay up SKIP_SETTLE fields after a press (START+SELECT quits the app). */
+ * Field counts: a request waits at most SKIP_WAIT_MAX boundaries (the wait for the start-up not counted, its camera's
+ * part at most SKIP_CAM_MAX); SELECT must stay up SKIP_SETTLE fields after a press (START+SELECT quits the app). */
 #include "core/types.h"
 #include "core/hw/dc_hw.h"
 
 #define SKIP_WAIT_MAX 120
 #define SKIP_SETTLE 2
 #define SKIP_NEUTRAL_MAX 600 /* the neutral pad after a scene skip ends after this many fields at most */
+#define SKIP_CAM_MAX 240     /* a press waits at most this many boundaries for the camera alone */
 
 /* the game's words the module reads and writes (PAL v1.003) */
 #define SK_HANDLE 0x8C7491ECu    /* u32 the scene's registration: the descriptor's address while a scene runs */
@@ -66,6 +68,20 @@
 #define SK_LSTATE_START 4u       /* the level state (SA_V_LSTATE) of a level's start (fade-in, title card, about 100
                                     frames): an exit asked for then is taken only at its end, by another path (a fade
                                     of about 120 fields after the player had control) */
+#define SK_CAMFRAMES 0x8C6B6FB8u /* u32 the frames of the level's camera, from 0 at a level's or an act's start (its
+                                    task 0x8C0197BA adds one a game frame, in scenes too) */
+#define SK_CAMSTART 60u          /* only after this many of them does the camera (0x8C01A078) pass smoothly from one
+                                    mode to the next; before, it stands at once where the new mode puts it. When a
+                                    scene ends the game takes the mode of the level's first camera region (0x8C01951E)
+                                    without the region's parameters. Most modes begin where the camera stands; one
+                                    with a start function goes by its parameters alone, and with none it stands
+                                    straight above the player: the direction to him is 0/0, and nothing of the level
+                                    is drawn from then on, in later levels too. A scene that is watched ends long
+                                    after these frames, so the game never meets it. Of the disc's camera files those
+                                    of Emerald Coast 1, Final Egg 3 and Perfect Chaos begin with such a mode; of the
+                                    three only Perfect Chaos begins with a scene */
+#define SK_CAMREGIONS 0x8C6B6FA4u /* -> the level's camera regions, 64 bytes each: +0 u8 the mode */
+#define SK_CAMMODES 0x8C6B6F94u  /* -> the camera's modes, 16 bytes each: +12 the start function, or 0 */
 
 enum { SKIP_NONE, SKIP_SCENE, SKIP_MOVIE };
 
@@ -128,7 +144,8 @@ void sceneskip_input(u32 frame, DcInput *in, int select_held, int closed, int pa
 /* A press from a script (the PC runner's "skip" command): a request if a skip is possible here. */
 void sceneskip_request(u32 frame, int closed);
 /* Boundary `frame`, after the warp machine's: the watch, then a pending request's checks and writes. busy: the
- * warp machine drives the game (warp_busy); room: the session log can take the record. */
+ * warp machine drives the game (warp_busy: no longer once a warp has reached its destination, so the scene a place
+ * begins with is taken from its first moment); room: the session log can take the record. */
 void sceneskip_boundary(u32 frame, const SkipCpu *cpu, int closed, int busy, int room);
 
 /* A replay applies a logged movie stop (replog.h): the stop fence, as the live skip has it */

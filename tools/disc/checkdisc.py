@@ -10,9 +10,9 @@ usage: python -I tools/disc/checkdisc.py --gdi FILE              the .gdi, its t
                                                                  image DIR/postpal-main-ram.bin is (whole-file FNV)
 
 The expected release comes from source/core/hw/gameid_tab.h, the table the app itself checks against
-(source/core/hw/gameid.c): the disc's IP.BIN must name product MK-5100050 version V1.003, and the snapshot's
-program text must have the table's hash. Prints one line per check; exits 1 with the reason when one fails.
-Standard library only.
+(source/core/hw/gameid.c): the disc's IP.BIN must name the European release (product MK-5100050 and its version),
+and the snapshot's program text must have the table's hash. Prints one line per check; exits 1 with the reason when
+one fails. Standard library only.
 """
 import argparse
 import os
@@ -75,9 +75,9 @@ def check_gdi(path, t):
     version = ip[0x4A:0x50].decode("latin-1")
     area = ip[0x30:0x38].decode("latin-1")
     if product != t["GAMEID_IP_PRODUCT"] or version != t["GAMEID_IP_VERSION"]:
-        fail("the disc is %r %r (area %r): this app runs only the European Sonic Adventure, %s %s"
-             % (product.strip(), version.strip(), area.strip(), t["GAMEID_IP_PRODUCT"], t["GAMEID_IP_VERSION"]))
-    print("disc: Sonic Adventure %s %s, %d tracks, %d MB" % (product, version, len(tracks), total >> 20))
+        fail("the disc is %r %r (area %r): this app runs only the European Sonic Adventure (PAL, %s)"
+             % (product.strip(), version.strip(), area.strip(), t["GAMEID_IP_PRODUCT"]))
+    print("disc: the European Sonic Adventure (PAL, %s), %d tracks, %d MB" % (product.strip(), len(tracks), total >> 20))
     return tracks
 
 
@@ -93,7 +93,7 @@ def check_snapshot(d, t, prepared=False):
     text = ram[t["GAMEID_TEXT_BASE"] - RAM_BASE:t["GAMEID_TEXT_END"] - RAM_BASE]
     h = fnv_words(text)
     if h != t["GAMEID_TEXT_FNV"]:
-        fail("%s is not the Sonic Adventure PAL v1.003 snapshot (program id %08X, want %08X)"
+        fail("%s is not the European release's snapshot (program id %08X, want %08X)"
              % (ram_p, h, t["GAMEID_TEXT_FNV"]))
     if not os.path.isfile(boot_p):
         fail("no boot.bin in %s (the PC steps need it next to the snapshot)" % d)
@@ -104,7 +104,7 @@ def check_snapshot(d, t, prepared=False):
         h = fnv_words(ram)
         if h != t["GAMEID_COLD_FNV"]:
             fail("%s is not the image prepared from the disc (fnv %08X, want %08X)" % (ram_p, h, t["GAMEID_COLD_FNV"]))
-    print("snapshot: %s is the PAL v1.003 snapshot, boot.bin matches" % d)
+    print("snapshot: %s is the European release's snapshot, boot.bin matches" % d)
 
 
 def main():

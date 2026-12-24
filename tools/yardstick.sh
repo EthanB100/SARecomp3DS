@@ -13,7 +13,8 @@
 # The recording uses a fixed clock base (SA_RTC_BASE=2400000000, as the g5600 gate): a re-recording with the same runner,
 # chain and frames is identical but for the host-timing lines (bench:, end:): grep -v them to compare. The replays read the base from the log.
 #
-# usage: tools/yardstick.sh --exe RUNNER [--out DIR] [--chain CHAIN] [--frames N] [--skip-record]   (--help: this text)
+# usage: tools/yardstick.sh --exe RUNNER [--out DIR] [--chain CHAIN] [--frames N] [--skip-record] [--keymix]
+#        tools/yardstick.sh --help   this text
 #   --exe RUNNER    the fast host runner (RECOMP_DIR=source/recomp_fast tools/run_host.sh --build-only ->
 #                   build/host-fast/sarecomp-host.exe); required
 #   --out DIR       work folder (default build/yardstick): record/, recomp/, interp/ (build/ is git-ignored: the
@@ -21,6 +22,11 @@
 #   --chain CHAIN   the SA_WARP chain (default "0:6,2@3000;10,1@3000;4,2@3000;2,0@3000;2,1@3000;5,0@3000")
 #   --frames N      the field limit of every run (default 27100; the bot stops the recording earlier)
 #   --skip-record   verify the existing DIR/record/log.txt only
+#   --keymix        one more replay, keymix/: the switch mixer turns every speed switch of its table on or off anew from
+#                   picture to picture (source/core/keymix.h), and the extra work for the render job is done beside it
+#                   (extrawork.h; SA_KEYMIX=3 is both); the same game, no change inside a display list, and nothing
+#                   written outside the extra work's buffers
+#                   (mixrec/, mixrec.replay/: also a short session that is recorded so, and its replay)
 # env:   CONTENT / GDI as for tools/run_host.sh (default: SA_CONTENT and SA_GDI from tools/local.env)
 #        SA_WARP_FOLLOWER=1  the follower yardstick: the recording gets the warp machine's follower setting (one
 #                      poke: line, event flag 0x48 at the first level start, so Tails follows Sonic in all six acts;
@@ -30,6 +36,13 @@
 #        SA_VIDEO=50   the route recorded in the game's 50 Hz mode (the play app's Settings row "Video mode": 50 Hz;
 #                      docs/design/video-timing.md); the replays take the mode from the log's "video: mode" line. A
 #                      60 Hz recording does not replay in 50 Hz and back: use another --out.
+#        SA_TRIFAR=1   the recording made as the 3DS apps run, with the sphere query's far triangles stepped over
+#                      (docs/design/natives.md); without it they all run, as in every recording from before that. The
+#                      log's "fast: trifar on|off" line says which, and a replay takes it, on the console too: use
+#                      another --out. The interpreter always runs them all, so its replay of such a recording compares
+#                      main and sound RAM.
+#        SA_HIDDEN=1   the same for the drawing work of a step that is not drawn, left out as the apps do ("fast: hidden
+#                      on|off"); the interpreter's replay then compares sound RAM. Both together: as the apps run.
 # output: one line "yardstick: OK|FAIL ..." with the checkpoint counts, the card hash and the arrival field of every
 #         target; details and the per-run out.txt are in DIR. Exit 0 on OK, 1 on FAIL, 2 on a usage error.
 # Pass criteria (as gate_fast_replay in tools/gates.sh): "replay: OK, N of N checkpoints match" with N the recording's
@@ -42,11 +55,15 @@ set -u
 cd "$(dirname "$0")/.." || exit 2
 REPO=$PWD
 . "$REPO/tools/localenv.sh"
-EXE= OUT=build/yardstick FRAMES=27100 SKIP=0
+EXE= OUT=build/yardstick FRAMES=27100 SKIP=0 MIX=
 FOLLOWER=${SA_WARP_FOLLOWER:-0}
 case $FOLLOWER in ''|0) FOLLOWER=0 ;; *) FOLLOWER=1 ;; esac
 VIDEO=${SA_VIDEO:-60}
 case $VIDEO in 50|60) ;; *) echo "yardstick.sh: SA_VIDEO must be 60 or 50" >&2; exit 2 ;; esac
+TRIFAR=${SA_TRIFAR:-0}
+case $TRIFAR in ''|0) TRIFAR=0 ;; *) TRIFAR=1 ;; esac
+HIDDEN=${SA_HIDDEN:-0}
+case $HIDDEN in ''|0) HIDDEN=0 ;; *) HIDDEN=1 ;; esac
 CHAIN="0:6,2@3000;10,1@3000;4,2@3000;2,0@3000;2,1@3000;5,0@3000"
 while [ $# -gt 0 ]; do
     case $1 in
@@ -55,6 +72,7 @@ while [ $# -gt 0 ]; do
         --chain) CHAIN=${2:-}; shift 2 ;;
         --frames) FRAMES=${2:-}; shift 2 ;;
         --skip-record) SKIP=1; shift ;;
+        --keymix) MIX=keymix; shift ;;
         *) echo "yardstick.sh: unknown option $1 (see the header for the usage)" >&2; exit 2 ;;
     esac
 done
@@ -89,6 +107,8 @@ if [ $SKIP = 0 ]; then
     fo=()
     [ $FOLLOWER = 1 ] && fo=(SA_WARP_FOLLOWER=1)
     [ $VIDEO = 50 ] && fo+=(SA_VIDEO=50)
+    [ $TRIFAR = 1 ] && fo+=(SA_TRIFAR=1)
+    [ $HIDDEN = 1 ] && fo+=(SA_HIDDEN=1)
     run "$REC" SA_FAST=1 SA_VMU=fresh SA_RTC_BASE=2400000000 SA_WARP="$CHAIN" SA_BOT_LIVES=1 SA_NO_RENDER=1 \
         SA_FRAMELOG=. SA_SCENELOG=map.txt "${fo[@]}"
     [ "$(cat "$REC/rc")" = 0 ] || why="$why; recording exit $(cat "$REC/rc")"
@@ -97,6 +117,8 @@ fi
 grep -q '^engine: fast ' "$REC/log.txt" || why="$why; the recording has no engine: fast line"
 grep -q '^vmu: a1 fresh' "$REC/log.txt" || why="$why; the recording has no fresh card"
 grep -qE "^video: mode $VIDEO( |$)" "$REC/log.txt" || why="$why; the recording is not in the $VIDEO Hz mode"
+[ $TRIFAR = 0 ] || grep -q '^fast: trifar on' "$REC/log.txt" || why="$why; SA_TRIFAR=1 but the recording has the far triangles run"
+[ $HIDDEN = 0 ] || grep -q '^fast: hidden on' "$REC/log.txt" || why="$why; SA_HIDDEN=1 but the recording has that work run"
 nf=$(grep -c '^poke: .* follower:story_flag_48$' "$REC/log.txt")
 if [ $FOLLOWER = 1 ]; then
     [ "$nf" -ge 1 ] || why="$why; SA_WARP_FOLLOWER=1 but the recording has no follower poke"
@@ -109,8 +131,20 @@ card=$(grep -m1 '^vmu: end' "$REC/out.txt" 2>/dev/null | grep -o 'hash [0-9A-F]*
 lasth=$(grep '^hash: ' "$REC/log.txt" | tail -1 | awk '{print $3}')
 arr=$(grep '^warp: .* arrived ' "$REC/log.txt" | awk '{printf "%s%s", (n++ ? "," : ""), $3}')
 LW=$(cygpath -m "$REC/log.txt")
-for k in recomp interp; do
+ALLON="SA_NJ_DRAW=15 SA_TRIFAR=1 SA_STRIPJOB=1 SA_STRIPIDX=1 SA_OFFSCREEN=7" # the mixer mixes what is on at the start: here also the switches whose default is off
+if [ -n "$MIX" ]; then # a short session recorded while the switches are mixed: its replay must know that, and hold
+    f=$FRAMES; FRAMES=6100
+    run "$OUT/mixrec" SA_FAST=1 SA_VMU=fresh SA_RTC_BASE=2400000000 SA_WARP="0:6,2@600" SA_BOT_LIVES=1 SA_NO_RENDER=1 \
+        SA_FRAMELOG=. SA_KEYMIX=3 $ALLON
+    run "$OUT/mixrec.replay" SA_REPLAY="$(cygpath -m "$OUT/mixrec/log.txt")" SA_NO_RENDER=1
+    FRAMES=$f
+    mh=$(grep -c '^hash: ' "$OUT/mixrec/log.txt")
+    [ "$mh" -ge 3 ] && grep -q "^replay: OK, $mh of $mh checkpoints match" "$OUT/mixrec.replay/out.txt" ||
+        why="$why; mixrec: $(grep -m1 '^replay: \(OK\|FAILED\)' "$OUT/mixrec.replay/out.txt" || echo no replay verdict) ($mh checkpoints)"
+fi
+for k in recomp interp $MIX; do
     if [ $k = interp ]; then run "$OUT/$k" SA_REPLAY="$LW" SA_NO_RENDER=1 SA_NO_RECOMP=1
+    elif [ $k = keymix ]; then run "$OUT/$k" SA_REPLAY="$LW" SA_NO_RENDER=1 SA_KEYMIX=3 $ALLON
     else run "$OUT/$k" SA_REPLAY="$LW" SA_NO_RENDER=1; fi
     o=$OUT/$k/out.txt
     r=$(grep -m1 '^replay: \(OK\|FAILED\)' "$o")
@@ -120,12 +154,14 @@ for k in recomp interp; do
     grep -q "^replay: a fast build's recording" "$o" || why="$why; $k: not replayed in fast mode"
     grep -qE "^video: mode $VIDEO( |$)" "$o" || why="$why; $k: not replayed in the ${VIDEO} Hz mode"
     grep -q '^fast: watchdog' "$o" && why="$why; $k: a watchdog line"
+    [ $k != keymix ] || grep -q '^keymix: OK: ' "$o" || why="$why; $k: $(grep -m1 '^keymix: FAULT' "$o" || echo no verdict of the mixer)"
 done
 [ "$nh" -ge 10 ] || why="$why; only $nh checkpoints"
 [ "$na" -eq 6 ] || [ "$CHAIN" != "0:6,2@3000;10,1@3000;4,2@3000;2,0@3000;2,1@3000;5,0@3000" ] || why="$why; $na arrivals, not 6"
 if [ -z "$why" ]; then
     hz=; [ $VIDEO = 50 ] && hz=" (50 Hz)"
-    echo "yardstick: OK: $nh of $nh checkpoints on both engines$hz (last at field $lasth), $np pokes, $na arrivals" \
+    mix=; [ -z "$MIX" ] || mix=" and with $(grep -m1 '^keymix: pattern ' "$OUT/keymix/out.txt" | grep -o 'rows .*' | wc -w | awk '{print ($1 - 1) / 2}') switches mixed"
+    echo "yardstick: OK: $nh of $nh checkpoints on both engines$mix$hz (last at field $lasth), $np pokes, $na arrivals" \
          "(fields $arr), card $card$([ "$nf" -gt 0 ] && echo ", follower pokes $nf")"
 else
     fail "$why (checkpoints $nh, arrivals at fields $arr, card $card)"

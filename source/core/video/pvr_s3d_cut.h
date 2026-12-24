@@ -65,7 +65,7 @@
 #define PVR_S3D_CUT_BATCHES 192    /* budget per picture: extra batches (as counted below) */
 #define PVR_S3D_CUT_PIECES (PVR_S3D_CUT_TRIS * 3)
 /* The thresholds tried, in px per eye at the full strength, when eps asks for more cuts than the budget holds (the
- * title's backdrop mesh at the highest Depth, a few dense pictures): the picture takes the smallest that fits. */
+ * title's backdrop mesh at the stronger strengths, a few dense pictures): the picture takes the smallest that fits. */
 #define PVR_S3D_CUT_NLEV 7         /* eps and the six below */
 #define PVR_S3D_CUT_LEVELS_PX {0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f}
 #define PVR_S3D_CUT_OFF_PX 1e30f   /* c->eps_px when no threshold fits: nothing is cut in the picture */
@@ -81,8 +81,9 @@ typedef struct PvrS3dCutParams {
     f32 lev_thr[PVR_S3D_CUT_NLEV], lev_px[PVR_S3D_CUT_NLEV];
 } PvrS3dCutParams;
 
-/* The parameters of one picture: s = the Depth step's full strength in px of the 400-pixel screen (the slider at
- * the top: the cut does not change with the slider, so both eyes and every slider position share it), zc = the
+/* The parameters of one picture: s = the full strength in px of the 400-pixel screen (the game's PVR_S3D_S_MAX,
+ * the slider at the top: the cut does not change with the slider, so both eyes and every slider position share
+ * it), zc = the
  * picture's Zc for WORLD polygons (after pvr_s3d_zc_at, or the look's), pop = the pop-out P (held by
  * pvr_s3d_pop_max), eps = the error allowed in px per eye (PVR_S3D_CUT_EPS; 0 cuts every crossing edge; negative:
  * no cut), frame_w / frame_h = the picture in frame pixels, px_scale = frame pixels per pixel of the 400-pixel

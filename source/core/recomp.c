@@ -26,6 +26,8 @@
 #include "core/idle_skip.h"
 #include "core/fast/fast.h"
 #include "core/fast/fast_sync.h"
+#include "core/keymix.h"
+#include "core/whole.h"
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -55,7 +57,7 @@ static u32 g_epoch_clock;
  * Exact to the word: a store counts only if it lands on block bytes (the game
  * keeps variables right after some code). */
 #if !SA_FIXED_TABLES
-u8 g_code_line[RECOMP_LINES]; /* 3DS: at a fixed address (mem.h) */
+u8 g_code_line[RECOMP_LINES + MEM_LINES_OVER]; /* 3DS: at a fixed address (mem.h) */
 #endif
 /* g_cpu.code_gen (sh4.h) is the code-watch generation: 1 after the first recomp_init */
 #if !SA_FIXED_TABLES
@@ -151,6 +153,7 @@ static inline int front_is_empty(u32 slot) { return RECOMP_SLOT(g_recomp_front[s
 
 static void front_empty_all(void) {
     CLINKS_KILL();
+    whole_kill();
     for (u32 i = 0; i < RECOMP_FRONT; i++) g_recomp_front[i].pc = FRONT_EMPTY;
     g_recomp_front[FRONT_EMPTY_SLOT].pc = FRONT_EMPTY2;
     g_fill_n = 0;
@@ -225,6 +228,7 @@ static void front_log_lookup(u32 pc, u32 slot) {
 
 void recomp_invalidate(void) {
     CLINKS_KILL(); /* the call links' entries are copies of front-cache answers (recomp.h RECOMP_CLINK) */
+    whole_kill();  /* and so are the cells of the whole functions' calls (whole.h) */
 #ifndef __3DS__
     g_front_log.emptied += g_fill_n > FILL_LOG ? RECOMP_FRONT : g_fill_n;
 #endif
@@ -370,9 +374,14 @@ static u32 range_epoch(u32 lo, u32 bytes) {
 /* Code check for native blocks (ninja_native.c): the same epochs, watch and
  * hash as a generated block below, for an arbitrary byte range. */
 int recomp_code_ok(u32 lo, u32 bytes, u32 hash, u32 *epoch, u8 *ok) {
+    g_code_checks++;
+    return recomp_range_ok(lo, bytes, hash, epoch, ok);
+}
+
+/* The check itself, for a verdict that no kept lookup depends on (whole.c asks again at each one). */
+int recomp_range_ok(u32 lo, u32 bytes, u32 hash, u32 *epoch, u8 *ok) {
     u32 hi = lo + bytes - 1;
     u32 ep = range_epoch(lo, bytes);
-    g_code_checks++;
     /* A reused verdict's words are still watched: the call that reached it marked them, and only code_line_written clears a mark, which also zeroes the chunk's epoch, so ep would differ (recomp_init renews every epoch). */
     if (!(*ok & 2) || *epoch != ep) {
         for (u32 w = (lo & 0xFFFFFFu) >> 2; w <= (hi & 0xFFFFFFu) >> 2; w++)
@@ -575,6 +584,17 @@ static RecompFn func_pick(u32 bi, RecompFn fn) {
     return g_recomp_funcs[f].fn;
 }
 
+#ifndef __3DS__
+/* The verdicts that lie on the heap (platform/host/wholecheck.c puts them back between its runs, with the epochs). */
+void recomp_host_state(void (*f)(void *p, size_t n)) {
+    f(g_blk_state, sizeof(u32) * (size_t)g_recomp_block_count);
+    if (g_func_n) {
+        f(g_func_gen, sizeof(u32) * (size_t)g_recomp_func_count);
+        f(g_func_ok, g_recomp_func_count);
+    }
+}
+#endif
+
 /* The second level's set for pc (Fibonacci hashing of pc >> 1: unlike the
  * front cache's slot, it spreads PCs that differ only in their high bits). */
 static inline L2Ent *l2_set(u32 pc) {
@@ -637,6 +657,19 @@ static void l2_check(u32 pc, u32 bi) {
 }
 #endif
 
+/* no block at pc: a test may stand there all the same (whole.h g_whole_pick_hook) */
+#if WHOLE_BUILT && !defined(__3DS__)
+static const RecompFront *none_at(u32 pc, RecompFront *fe) {
+    const RecompFn fn = UNLIKELY(g_whole_pick_hook != NULL) ? g_whole_pick_hook(pc, NULL) : NULL;
+    if (LIKELY(!fn)) return NULL;
+    fe->n = 1;
+    fe->fn = fn;
+    return fe;
+}
+#else
+#define none_at(pc, fe) NULL
+#endif
+
 const RecompFront *recomp_lookup_slow(u32 pc) {
     u32 slot = RECOMP_SLOT(pc);
     RecompFront *fe = &g_recomp_front[slot];
@@ -668,29 +701,35 @@ const RecompFront *recomp_lookup_slow(u32 pc) {
 #ifndef __3DS__
         if (UNLIKELY(g_front_log.check)) l2_check(pc, bi);
 #endif
-        if (bi == FRONT_BI_NONE) return NULL;
+        if (bi == FRONT_BI_NONE) return none_at(pc, fe);
         const RecompBlock *b = &g_recomp_blocks[bi];
         fe->n = b->n;
-        fe->fn = func_pick(bi, b->fn);
+        fe->fn = whole_pick(pc, func_pick(bi, b->fn));
         WH_FILL(fe, WH_GEN(b->fn, fe->fn));
         g_front_bi[slot] = bi;
         CLINK_NOTE(pc, fe); /* the call links' copy of this slot (recomp.h RECOMP_CLINK) */
+        whole_note(pc, fe); /* and the whole functions' */
         return fe;
     }
     const u32 checks = g_code_checks;
     /* Heads of idle polling passes get the idle-skip entry (idle_skip.c),
      * which runs the block found below whenever it does not skip. */
-    if (idle_skip_lookup(pc, fe)) { WH_FILL(fe, WH_IDLE); CLINK_NOTE(pc, fe); return fe; }
+    if (idle_skip_lookup(pc, fe)) { WH_FILL(fe, WH_IDLE); CLINK_NOTE(pc, fe); whole_note(pc, fe); return fe; }
     u32 longest = 0;
     const RecompFront *r = lookup_blocks(pc, fe, &g_front_bi[slot], &longest);
     if (r && g_front_bi[slot] != FRONT_BI_NONE) { /* a generated block: its function? */
         RecompFn own = fe->fn;
-        fe->fn = func_pick(g_front_bi[slot], own);
+        fe->fn = whole_pick(pc, func_pick(g_front_bi[slot], own));
         WH_FILL(fe, WH_GEN(own, fe->fn));
     }
     /* kept unless a native code check ran (its ranges are not the chunks kept) or a native block came back */
     if (g_code_checks == checks && (!r || g_front_bi[slot] != FRONT_BI_NONE)) l2_put(set, e, pc, longest, g_front_bi[slot]);
-    if (r) CLINK_NOTE(pc, fe);
+#ifndef __3DS__
+    if (r) whole_probe(pc, fe);
+#endif
+    if (!r) return none_at(pc, fe);
+    CLINK_NOTE(pc, fe);
+    whole_note(pc, fe);
     return r;
 }
 
@@ -784,6 +823,31 @@ const RecompFront *recomp_lookup_real(u32 pc, RecompFront *fe) {
     return lookup_blocks(pc, fe, &bi, &longest);
 }
 
+#if KEYMIX_BUILT
+/* What recomp_lookup_slow would give pc if no native stood in front of it, function-tier function included, into *fe
+ * (as above): the other way of a native that the lookup gives out by a switch (core/keymix.h, a door). */
+void recomp_lookup_behind(u32 pc, RecompFront *fe) {
+    u32 bi = FRONT_BI_NONE, longest = 0;
+    const int on = g_native_enabled;
+    fe->pc = pc;
+    fe->n = RECOMP_NONE;
+    fe->fn = NULL;
+    WH_FILL(fe, WH_INT);
+    if (!g_recomp_enabled || (pc & 0x1C000000u) != 0x0C000000u) return;
+    g_native_enabled = 0;
+    if (lookup_blocks(pc, fe, &bi, &longest) && bi != FRONT_BI_NONE) {
+        RecompFn own = fe->fn;
+        fe->fn = func_pick(bi, own);
+        WH_FILL(fe, WH_GEN(own, fe->fn));
+    }
+    g_native_enabled = on;
+}
+#endif
+
+#ifndef __3DS__
+int (*g_lookup_hook)(u32 pc, RecompFront *fe); /* host: a block of its own at an address (recomp.h) */
+#endif
+
 /* Native blocks, then generated ones, for pc into *fe; *bi = the table
  * index of the generated block found (left alone otherwise); *longest = the
  * bytes of the longest variant of pc examined (left alone when none was: the
@@ -792,6 +856,7 @@ static const RecompFront *lookup_blocks(u32 pc, RecompFront *fe, u32 *bi, u32 *l
 #ifndef __3DS__
     /* the step hash's E points (stephash.h; host, SA_STEPHASH): a one-instruction block at the two waits */
     if (UNLIKELY(g_stephash_on) && stephash_lookup(pc, fe)) return fe;
+    if (UNLIKELY(g_lookup_hook != NULL) && g_lookup_hook(pc, fe)) return fe; /* (host: SA_CAPTURE, capture.c) */
 #endif
 #if FAST_RT
     /* fast mode: nothing compiled or native starts in a sync range (the interpreter runs it and stops there) */
@@ -927,6 +992,8 @@ static void links_chunks(u32 pc, u32 bytes) {
         g_link_chunk[(ch & (RECOMP_CHUNKS - 1)) >> 3] |= (u8)(1u << (ch & 7));
 }
 
+void recomp_links_mark(u32 pc, u32 bytes) { links_chunks(pc, bytes); }
+
 /* Verify every target; first: also check what a lookup of its PC gives (once per fast-mode start). 1 = all good. */
 static int links_build(int first) {
     const u32 n = g_recomp_link_count;
@@ -979,6 +1046,7 @@ static int links_build(int first) {
         return 0;
     }
     if (first) g_links_checked = 1;
+    whole_links_built(); /* the whole functions' code is marked like the targets' */
     return 1;
 }
 
@@ -1257,6 +1325,7 @@ void recomp_fast_refresh(void) {
 #ifdef RECOMP_LINKS_ON
     recomp_links_refresh();
 #endif
+    whole_refresh();
     unsigned nf = g_recomp_func_count;
     if (!g_func_n || !nf) return;
     if (!g_func_fastbad) g_func_fastbad = (u8 *)calloc(nf, 1);

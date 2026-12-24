@@ -17,7 +17,7 @@
 # The steps, in order; each one is skipped or resumes when its work is done, so after a stop or Ctrl+C run the same
 # command again:
 #   programs   every program this needs; for a missing one it prints how to install it and stops
-#   disc       the .gdi, its tracks and the release (PAL v1.003; tools/disc/checkdisc.py)
+#   disc       the .gdi, its tracks and the release (the European one; tools/disc/checkdisc.py)
 #   snapshot   the RAM snapshot (step_snapshot below)
 #   settings   writes tools/local.env when there is none (never changes an existing one)
 #   set        tools/make_set.sh: the generated code from your disc (the long step)
@@ -122,6 +122,20 @@ step_programs() {
            "\"$dkp/msys2/usr/bin/bash.exe\" -lc \"pacman -S --needed 3ds-dev\""
     else
       echo "  devkitPro: $dkp (devkitARM, libctru, citro3d, picasso)"
+    fi
+    # the update check's libraries (the play apps link them; the hardware tests do not): 3ds-curl brings 3ds-mbedtls
+    # and 3ds-zlib with it
+    miss=$(MSYSTEM=MSYS "$dkpu/msys2/usr/bin/bash.exe" -lc '
+      for f in /opt/devkitpro/portlibs/3ds/lib/libcurl.a /opt/devkitpro/portlibs/3ds/lib/libmbedtls.a \
+               /opt/devkitpro/portlibs/3ds/lib/libmbedx509.a /opt/devkitpro/portlibs/3ds/lib/libmbedcrypto.a \
+               /opt/devkitpro/portlibs/3ds/lib/libz.a; do
+        [ -f "$f" ] || echo "$f"
+      done' 2>&1)
+    if [ -n "$miss" ]; then
+      need "devkitPro's 3DS curl, Mbed TLS and zlib, for the update check (missing: $(echo $miss))" \
+           "\"$dkp/msys2/usr/bin/bash.exe\" -lc \"pacman -S --needed 3ds-curl\""
+    else
+      echo "  devkitPro libraries: 3ds-curl, 3ds-mbedtls, 3ds-zlib"
     fi
   fi
 
@@ -282,7 +296,8 @@ estimate() {
     if [ -n "$QUICK" ]; then echo "about 45 minutes"; else echo "one and a half to three hours"; fi
   elif [ "$left" -gt 0 ]; then
     echo "about $((left * 7 / 2 + 25)) minutes ($left of $n warp-bot chains left to play)"
-  elif [ ! -f source/recomp_fast/recomp_table.c ] || [ ! -f build/make_set/links.sig ]; then
+  elif [ ! -f source/recomp_fast/recomp_table.c ] || [ ! -f build/make_set/links.sig ] || [ ! -f source/recomp/hidden_table.inc ] ||
+       [ ! -f source/recomp_fast/recomp_whole.c ]; then
     echo "about 20 to 30 minutes"
   elif app_fresh; then
     echo "a minute"

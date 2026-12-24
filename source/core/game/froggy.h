@@ -28,27 +28,37 @@
 #define FROG_LEVEL      38          /* Sand Hill (every act) */
 
 /* ---- where he turns (froggy_scene) ----
- * Sand Hill, every act and character: on the plain tone, every top picture (as he was first made).
+ * Sand Hill, every act and character: on the plain tone.
  * Big the Cat's action stages while the player is Big (warp_targets.c: Emerald Coast act 2, Twinkle Park act 1, Ice
  * Cap act 3, Hot Shelter act 0): over the stage's own bottom picture (or what the bottom screen shows there without
- * one), in the band between Big's HUD at the top and the lives and the place name at the bottom, and in steps
- * (FROG_BIG_STEPS a turn): Big's HUD barely changes, so the bottom screen is drawn only when his step changes. */
+ * one).
+ * The same Froggy in both: one size, one place, turning by the clock in every picture the game draws. */
 enum { FROG_NONE = 0, FROG_SAND_HILL = 1, FROG_BIG_STAGE = 2 };
 int froggy_scene(s32 level, s32 act, s32 character); /* FROG_*: the character is the game's (7 = Big) */
 
 /* ---- the look (one place to change) ---- */
 #define FROG_TURN_MS    2000        /* one turn every 2.0 s (30 turns a minute), by the wall clock */
 #define FROG_BG_RGB     0x18202Cu   /* the plain tone behind him (deep blue-grey), instead of the level's picture */
-#define FROG_SIZE_PX    160.0f      /* the model's longest side on the screen, in bottom-screen pixels (half its width) */
-#define FROG_CX         160.0f      /* the turning axis on the bottom screen (320x240, y down), through the middle */
-#define FROG_CY         139.0f      /*   of his box (froggy_decode's pivot): his turn sweeps (79,92)-(241,202), centred
-                                     *   left to right, below the time and rings and clear of the HUD's corners as
-                                     *   Sand Hill places them (tests/froggy_check.c checks both) */
-#define FROG_BIG_SIZE_PX 112.0f     /* on Big's stages: smaller, so that the level's picture shows around him */
-#define FROG_BIG_CX      160.0f     /*   centred left to right; his turn sweeps (103,95)-(217,172), the band between */
-#define FROG_BIG_CY      128.0f     /*   WEIGHT and the rings above and the lives below (tests/froggy_check.c checks
-                                     *   every pose against Big's HUD, the place name and the fps text) */
-#define FROG_BIG_STEPS   24         /* on Big's stages: 24 poses a turn (15 degrees each, 12 a second) */
+/* The turning axis goes through the middle of what a player sees of him: the point of the model (its own space: x along
+ * the body, y up, z across) that the middle of his drawn pixels stays nearest to over a whole turn. The middle of the
+ * box around body and tail lies 1.43 behind it in the thin tail: turning about that one, his drawn pixels' middle stood
+ * up to 23 pixels off the axis; about this one it is never more than 5 off, and on it over the turn
+ * (tests/froggy_check.c measures both). */
+#define FROG_AXIS_X     0.5555f
+#define FROG_AXIS_Y     (-0.0434f)
+#define FROG_AXIS_Z     0.0f
+/* His place (froggy_place), the axis on the bottom screen (320x240, y down) and the model's longest side in pixels.
+ * With the game's HUD on the top screen or off: the middle of the screen, his turn within (55,74)-(265,170), clear of the
+ * place name and the fps at the bottom. With the HUD on the bottom screen: the middle of the largest place free for his
+ * turn, below the time or WEIGHT and the rings and clear of the lives on Sand Hill and on Big's stages alike; the size is
+ * the largest that fits there (at 160 the tail's tip meets Sand Hill's lives). tests/froggy_check.c checks every pose
+ * in each place against the HUD, the name and the fps. */
+#define FROG_SIZE_PX     160.0f
+#define FROG_CX          160.0f
+#define FROG_CY          120.0f
+#define FROG_HUD_SIZE_PX 155.0f
+#define FROG_HUD_CX      160.0f
+#define FROG_HUD_CY      133.0f
 #define FROG_TILT_DEG   18.0f       /* the camera looks down at him by this much */
 #define FROG_CAM_DIST   4.0f        /* the camera's distance in model sizes (a mild perspective) */
 /* The light, as the mockup turntable: one direction from the upper left in front, plus an ambient term; the
@@ -84,7 +94,7 @@ typedef struct FrogGroup {
 
 typedef struct Froggy {
     u32 nverts, ncorners, ngroups, ntris;
-    f32 pivot[3];                      /* the turning axis goes through it (model space) */
+    f32 pivot[3];                      /* the turning axis goes through it (model space): FROG_AXIS_X, _Y, _Z */
     f32 size, radius;                  /* longest bounding-box side; farthest point from the pivot */
     f32 vpos[FROG_MAX_VERTS][3];       /* the bind pose, model space */
     f32 vnrm[FROG_MAX_VERTS][3];       /* unit normals */
@@ -116,17 +126,12 @@ void froggy_free(Froggy *f);
  * differ (hash ...)", "no disc", ...). */
 Froggy *froggy_load(char *why, u32 nwhy);
 
-/* Angle in radians (the turn; 0 = the head to the left, as stored). Writes f->ncorners vertices to out. Returns
- * the count. About 30 floating-point operations a point and 20 a corner. */
-u32 froggy_transform(const Froggy *f, f32 angle, FrogVert *out);
-/* The same with his own place: the turning axis at bottom-screen (cx, cy) and his longest side size_px pixels.
- * froggy_transform is this with FROG_CX, FROG_CY, FROG_SIZE_PX; froggy_place gives a scene's three. */
-u32 froggy_transform_at(const Froggy *f, f32 angle, f32 cx, f32 cy, f32 size_px, FrogVert *out);
-void froggy_place(int scene, f32 *cx, f32 *cy, f32 *size_px);
+/* His place: the turning axis at bottom-screen (cx, cy), his longest side size_px pixels. hud_here: the game's HUD is on
+ * the bottom screen. The same in every scene. */
+void froggy_place(int hud_here, f32 *cx, f32 *cy, f32 *size_px);
+/* Angle in radians (the turn; 0 = the head to the left, as stored), at a place (froggy_place). Writes f->ncorners
+ * vertices to out. Returns the count. About 30 floating-point operations a point and 20 a corner. */
+u32 froggy_transform(const Froggy *f, f32 angle, f32 cx, f32 cy, f32 size_px, FrogVert *out);
 
 /* The turn at a wall-clock time in milliseconds: one turn every FROG_TURN_MS. */
 f32 froggy_angle(u64 ms);
-/* The pose at that time with steps poses a turn (0: no steps, the continuous turn): its index (0..steps-1; 0 without
- * steps) and angle. */
-u32 froggy_step(u64 ms, u32 steps);
-f32 froggy_step_angle(u64 ms, u32 steps);

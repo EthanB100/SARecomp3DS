@@ -1,7 +1,7 @@
 # Skipping cutscenes and movies with START
 
 START ends a story cutscene, START or A a story movie (always on: no setting turns it off). On a temporary save
-(once a warp has arrived, or `card=0`) every movie and almost every cutscene can be skipped. On the player's own save:
+(from the first warp on, or `card=0`) every movie and almost every cutscene can be skipped. On the player's own save:
 every story movie but one (movie 7, on the Egg Carrier), and of the cutscenes at most the proven scenes, the first
 scene of Sonic's, Tails', Knuckles', Amy's and Big's story, each only when the saved bytes its row reads match the
 proven context ("The player's own save" below). The contexts were proven on a fresh card (for Tails also on one card
@@ -26,7 +26,14 @@ Every address is checked against an allow list first.
 
 A new press of START (or A in a movie), read from the pad word the game would see, in story mode, never with SELECT or
 the reset combination held. The button is kept from the game until released. A request waits until the scene thread is
-parked in its frame wait and the card and warp machine are idle, and is dropped after 120 fields.
+parked in its frame wait, no save runs and the warp machine does not drive the game, and is dropped after 120 fields.
+
+A warp drives the game until its place is reached: until the level runs there, or starts with a scene. From then on the
+warp machine only waits for control (its log line "arrived", which comes a minute into a longer scene at the latest),
+and a press in the scene that plays there counts from the scene's first field, with the hint on the bottom screen. The
+same holds for a field that a warp goes through. Before 0.5.0 the press waited for that arrival line and was dropped
+after its 120 fields (`refused timeout warp`): of the two scenes before Perfect Chaos' fight (3 minutes 54 seconds at
+full speed) START could not skip the first in its first minute, and the 14 seconds of Red Mountain 1's not at all.
 
 ### A press in a scene's start-up
 
@@ -38,18 +45,38 @@ more save). Every scene also starts through the game's start routine `0x8C0499C0
 `0x8C1BDF1C` and makes a start task (main routine `0x8C0494CA`) that holds the flag for 16 game frames, then writes 0
 and deletes itself; a cut before that leaves the task and its late write behind.
 
-So a scene request waits while the level state is 4 or a task with main routine `0x8C0494CA` is in any of the game's
-eight task lists (`0x8C79EF8C`); the cut is taken at the first parked boundary after both have passed. The wait is
-not counted towards the 120 fields, so a press is never lost; a scene that ends meanwhile drops it. The rule is the
-same for every scene and every kind of save; a scene in a running level without a start task is not deferred. A
-player who presses at once sees about a second and a half of the scene before the cut. The PC runner's
-`SA_SKIP_NODEFER=1` turns the wait off, for the proving tool's negative control only.
+A cut can also leave the level's camera without a place. When a scene ends the game gives the picture to the mode of
+the level's first camera region, without that region's parameters (`0x8C01951E`). Most modes begin where the camera
+stands. A mode with a start function goes by its parameters alone, and with none it stands straight above the player:
+the direction to him is 0/0, the camera's place is no number, and nothing of the level is drawn from then on, nor of
+the levels after it, while the game and the display go on. Once the camera has counted 60 frames from the level's start
+(`0x8C6B6FB8`) it passes smoothly from the scene's place to the level's, and nothing is lost; a scene that is watched
+ends long after that, but the level state leaves 4 at about the 48th. Of the camera files on the disc those of Emerald
+Coast 1, Final Egg 3 and Perfect Chaos begin with such a mode; of the three only Perfect Chaos begins with a scene.
+
+Known, and left as it is: that passage keeps the camera's distance and direction to the player. A cut puts him from
+where the scene had him to where it ends, so the camera can come out behind a wall there; it comes free when he walks.
+Seen in two scenes so far: Tails by the hotel's pool (EV0032), cut two to three seconds in (cut earlier or later it is
+right), and the scene that Amy's Final Egg begins with, where the camera comes out behind ZERO, or inside him when the
+cut comes in the middle, until she walks.
+
+So a scene request waits while the level state is 4, while a task with main routine `0x8C0494CA` is in any of the
+game's eight task lists (`0x8C79EF8C`), and in a level whose first camera mode has a start function until the camera has
+counted 60 frames; the cut is taken at the first parked boundary after that. The wait is not counted towards the 120
+fields, so a press is never lost; a scene that ends meanwhile drops it. Only the wait for the camera alone ends by
+itself, after 240 fields (it takes about 26): a camera that stands still must not hold a press. The rule is the same for
+every scene and every kind of save; any other scene in a running level without a start task is not deferred. A player
+who presses at once sees about a second and a half of the scene before the cut, at Perfect Chaos two seconds. The PC
+runner's `SA_SKIP_NODEFER=1` turns the wait off, for the proving tool's negative control only; `SA_SKIP_TRACE=1` prints
+a `skipcam:` line when the camera's first 60 frames begin or end (`bare`: its first mode has a start function), and
+`LOST` when its place is no number.
 
 What is proven of it: every scene measured so far begins in its level's start, and there the start task is gone
 (about 33 fields in) long before the level state leaves 4 (87 to 97 fields in), so only the level-state half has
-decided a cut in a proof. The start-task half is checked by `tests/sceneskip_check.c` alone. A row for a scene that
-begins in a running level needs the tool's boundary runs (`after`, and `nd_before` with the wait off) for that scene
-first.
+decided a cut in a proof. The start-task half is checked by `tests/sceneskip_check.c` alone. The camera's part decides
+at Perfect Chaos alone, whose scenes no row opens on the player's own save: the warp there, the cut and the fight were
+recorded, replayed and looked at on the PC. A row for a scene that begins in a running level needs the tool's boundary
+runs (`after`, and `nd_before` with the wait off) for that scene first.
 
 ## Log and replay
 
@@ -113,3 +140,16 @@ both decoders. Closed: index 8 (movie 7, on the Egg Carrier), whose stop takes a
 scratch behind; it plays to its end there, as before. The gate `scene-skip` stops movie 4 (index 5), Knuckles'
 opening (index 6) and movie 2 (index 3, which follows EV0080 once that scene is cut) on a card counted as the
 player's, and refuses movie 7 there.
+
+While a warp as another character drives the game to its story start (`warp.c`, the drive), the player's presses are not
+taken; the drive itself presses START for a story movie its opening plays (of the openings checked from a fresh card,
+only Knuckles' has one), when `warp_set_movie_end` is on (the app, where the skip is live; the PC runner with `SA_SKIP`,
+unless `SA_WARP_MOVIE_END=0`), the game has taken the Quit and the save file is closed. The press goes through the
+skip's own path, so the movie stops by the same rule and write as a player's press (its index 6 is open). On the PC a
+warp as Knuckles arrives 876 fields (14.6 s) sooner from a blank card, no card and a copy of a played card; main RAM at
+the arrival and 300 and 600 fields later differs from the watched run only in the classes above (movie planes, the sound
+library's stream state, decoded audio, dead stack), and the card is not written. The gate `warp-as` checks it, and the
+host check `warp` ("movie end") checks each condition (the file open, the buttons given back, the rule off, the movie
+asked to stop, no warp, before the commit) by a case that fails without it. In an emulator (Azahar, the play app,
+`card=0`, from Sonic's story) the drive's press stopped the movie 4 fields after its first picture and Knuckles arrived;
+not yet seen on a console, from a played card or after a warp as Amy.

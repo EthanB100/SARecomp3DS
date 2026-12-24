@@ -17,7 +17,7 @@ RUN is a run folder (sdmc:/3ds/sarecomp/logs/NNNN, copied) or its log.txt. The h
   wherefine: frame N t T samples S nj_tr x mx_push x g2_mesh x ...
       the natives' own shares, in percent of the same samples, only the kinds that had
       samples: nj_tex nj_tr nj_lt nj_cw nj_cl (Ninja draw, ninja_native.c), mx_* (matrix_native.c, one per
-      native), g2_* (game_native2.c: mesh, walk, model, kctx, atan, scalbn, asin, atan2, atan2w). They are
+      native), g2_* (game_native2.c: mesh, walk, model, kctx, atan, scalbn, asin, atan2, atan2w, normals). They are
       part of the nj / mx / lm shares of the where: line, which does not change.
   wpc: frame N <addr>:<n> <addr>:<n> ...   and   wpc: frame N t T samples S shown K rest R bucket 64
       every 10 seconds: the guest PC histogram. A sample taken while the emulation thread runs

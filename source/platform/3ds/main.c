@@ -47,12 +47,15 @@
 #include "core/sh4.h"
 #include "core/recomp.h"
 #include "core/recomp_func.h"
+#include "core/whole.h"
 #include "core/sound/aica.h"
 #include "core/sound/arm7.h" /* g_arm, g_arm7_far: the aud: line */
 #include "core/hw/hle.h"
 #include "core/video/ta.h"
 #include "core/natives/ninja_native.h"
 #include "core/natives/game_native.h"
+#include "core/natives/hidden.h" /* hidden_draw: the same */
+#include "core/natives/trifar_guest.h" /* trifar: the replay's state, the perf: line's counts */
 #include "core/video/drawglue.h"
 #include "core/hw/vmu.h"
 #include "core/idle_skip.h"
@@ -60,6 +63,7 @@
 #include "core/hw/gameid.h"
 #include "core/hw/gameid_tab.h"
 #include "core/hw/coldboot.h"
+#include "core/hw/snapcopy.h"
 #include "core/game/fps60.h"
 #include "core/fast/lagstep.h"
 #include "core/natives/movie_native.h"
@@ -72,10 +76,15 @@
 #include "bottom_c3d.h"
 #include "playwarp.h"
 #include "warpmenu.h"
+#include "padlatch.h" /* hold_passed */
 #if PLAYWARP
 #include "settings.h"
 #endif
+#include "update.h" /* the update check (play apps only: SETTINGS_ON) */
 #include "core/game/sceneskip.h"
+#include "core/game/scene.h"
+#include "core/game/start_rush.h"
+#include "core/extrawork.h"
 #include "core/game/warp.h"
 
 const char g_flavour_main[] = SA_FLAVOUR;
@@ -83,6 +92,7 @@ const char g_flavour_main[] = SA_FLAVOUR;
 /* hwprobe.c (the CPU probes and the config scan) and hwlog.c, used below */
 #if HWTEST
 void hwprobe_run(void);                  /* config probe=1: core 3, scheduler, flush SVC and CPU probes (boot.txt "probe:" lines) */
+void hwprobe_layout(void);               /* what code that never runs costs behind a branch (one "probe: code" line) */
 #endif
 int hwlog_writer_core(void);             /* the log writer thread's core, -1: none */
 
@@ -296,6 +306,14 @@ static void pos_line(u32 fr) {
                  (unsigned long)mode, (long)lv, (long)act, (unsigned long)ls, (long)ev, (unsigned long)ch, (unsigned long)ctrl,
                  (unsigned long)p1, xyz, bar);
 }
+
+#if SETTINGS_ON
+/* Where the start stands, for the update page that was not ready at it. RAM after the last field; once a field. */
+static UpdPlace start_place(void) {
+    static UpdPlace at; /* UPD_AT_START */
+    return at = upd_place(at, sa_rd32(SA_V_GAMEMODE), sa_rd32(SA_V_DEMO) != 0);
+}
+#endif
 
 /* The 3DS buttons as the Dreamcast pad's. config buttons=1 (default): in
  * play A and B are the DC A button (jump), X and Y the DC B button (the action: spin dash); in the game's menus
@@ -519,11 +537,10 @@ static void bottom_fps(double fps) {
 
 /* The console back on the bottom screen (end of a hardware-test run). */
 static void console_restore(void) {
-#ifdef SA_3D
-    /* the top screen in 2D first: consoleInit swaps the buffers, and in 3D mode the top would show a stale right
-     * half (stereo 3D) */
+    pvr_c3d_early_undo(); /* a picture drawn before its turn stays unseen */
+    /* the top screen's mode first: consoleInit swaps the buffers of both screens once, so the top shows the picture before
+     * the last, which must be shown in its own mode (800 dots or 400), and in 3D mode it would show a stale right half */
     pvr_c3d_stereo_off();
-#endif /* SA_3D */
     if (g_con_mode == CON_HUD) pvr_c3d_release_bottom_screen(); /* waits for the GPU, clears both framebuffers */
     console_open();
     g_con_mode = CON_BOOT;
@@ -908,6 +925,35 @@ static Thread start_disc(int sound_core, int *core_out) {
     return th;
 }
 
+/* ---- the sound while the game is left (audio.c, "Quiet") ------------------------------- */
+
+#define QUIET_WAIT_MS 100 /* HOME and the lid wait for silence at most this long (it takes about 40 ms). Too short a wait
+                             costs the crack at the way back that there was without it, nothing else */
+static u64 g_left_t[2]; /* when the game was left: for HOME or the lid, for a page */
+static float g_left_wait;
+static void sound_left(u32 why) {
+    g_left_t[why == AUDIO_QUIET_PAGE] = svcGetSystemTick();
+    audio_quiet(why, 1);
+}
+/* HOME and the lid: when the hook returns the console stops the DSP, which goes on with what is queued now. */
+static void sound_left_wait(void) {
+    const u64 t0 = svcGetSystemTick();
+    while (!audio_quiet_done() && svcGetSystemTick() - t0 < (u64)(QUIET_WAIT_MS * TICKS_PER_MS)) svcSleepThread(1000000);
+    g_left_wait = (float)((svcGetSystemTick() - t0) / TICKS_PER_MS);
+}
+static void sound_back(u32 why) {
+    const int page = why == AUDIO_QUIET_PAGE;
+    const u64 t0 = g_left_t[page];
+    g_left_t[page] = 0;
+    audio_quiet(why, 0);
+    if (!t0 || !g_snd_rt || !g_cfg.audio_quiet) return;
+    float queued, silent;
+    audio_quiet_stats(&queued, &silent);
+    hwlog_printf("audio: frame %lu quiet %.2f s (%s): %.0f ms were queued, silent after %.0f ms, waited %.0f ms\n",
+                 (unsigned long)g_hw_frame, (svcGetSystemTick() - t0) / (double)SYSCLOCK_ARM11, page ? "page" : "away",
+                 queued, silent, page ? 0.0f : g_left_wait);
+}
+
 /* ---- APT events ------------------------------------------------------------------- */
 
 /* libctru 2.x runs every hook on the main thread, inside aptMainLoop (HOME, sleep). APTHOOK_ONEXIT is
@@ -920,8 +966,11 @@ static void apt_cb(APT_HookType hook, void *param) {
     (void)param;
     static const char *const names[] = {"suspend", "restore", "sleep", "wakeup", "exit"};
     u64 now = svcGetSystemTick();
-    if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP) { g_apt_since = now; g_hw_paused = 1; }
-    else if ((hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) && g_apt_since) {
+    if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP) {
+        g_apt_since = now;
+        g_hw_paused = 1;
+        sound_left(AUDIO_QUIET_AWAY); /* first: what follows here gives it the time it takes */
+    } else if ((hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) && g_apt_since) {
         g_apt_excl += now - g_apt_since; /* not run time: left out of the frame timing */
         g_apt_since = 0;
         g_hw_paused = 0;
@@ -929,15 +978,19 @@ static void apt_cb(APT_HookType hook, void *param) {
     g_apt_events++;
     hwlog_printf("apt: frame %lu t %.3f event %s\n", (unsigned long)g_hw_frame, now_s(),
                  (unsigned)hook < 5 ? names[hook] : "?");
+    if (hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) sound_back(AUDIO_QUIET_AWAY);
     if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP) {
         /* the player may power off from HOME: a finished save first. Their time is part of the
          * paused interval (g_apt_excl): neither adds to g_hw_excl while g_hw_paused is set. */
         pvr_c3d_job_join(); /* no render job (a flush on core 2) in flight while the GPU right goes (render_job 1) */
+        pvr_c3d_early_undo(); /* a picture drawn before its turn lies in video memory, which the system uses too */
         vmu_sd_flush(g_hw_frame, 1, 0);
-#ifdef SA_3D
+#if SETTINGS_ON
+        update_pause(); /* update.txt, if an answer that came in play changed it (main thread: hooks run here) */
+#endif
         pvr_c3d_stereo_withdraw(); /* stereo 3D: a power-off from HOME must not leave the guard's "trying" behind */
-#endif /* SA_3D */
         hwlog_flush_all(); /* bench_frames.csv too */
+        sound_left_wait();
     }
 }
 
@@ -1030,11 +1083,14 @@ static void replay_load(void) {
                  (unsigned long)g_rep_end, (unsigned long)g_rl.npoke, (unsigned long)g_rl.narr);
 }
 
+static int g_rep_without; /* what the checkpoints leave out where this run's state of trifar or hidden_draw is not the
+                           * recording's, or the mixer changes it (keymix): replog_hash_ok */
+
 /* 'check:' against the recorded session's hash lines of this boundary (rh[n], from replog_hashes). */
 static int replay_check(u32 fr, const RepHash *rh, u32 n, u32 hc, u32 hr, u32 ha) {
     int res = 0;
     for (u32 k = 0; k < n; k++) {
-        int ok = rh[k].h[0] == hc && rh[k].h[1] == hr && rh[k].h[2] == ha;
+        int ok = replog_hash_ok(&rh[k], hc, hr, ha, g_rep_without);
         if (ok) g_hash_ok++; else g_hash_bad++;
         hwlog_printf("check: frame %lu replay %s\n", (unsigned long)fr, ok ? "match" : "MISMATCH");
         if (!ok) res = -1;
@@ -1142,21 +1198,37 @@ static void lag_log_line(const char *line) {
  * its end and the previous field's end, both converted, so a field's end is
  * t0_us + the walls so far, exactly; the parts are each rounded down (within
  * 1 us). gpu_us is the GPU time of the frames that finished since the
- * previous row (bit 27, F_GPU, says one did; 0 without it). (Frames v1, which
+ * previous row (bit 27, F_GPU, says one did; 0 without it). topcmd and topw
+ * are the field's hash of the top screen's command words with addresses
+ * masked (0: no top frame in the field) and their count (pvr_c3d_topcmd_take,
+ * topcmd_hash.h): two builds that draw the same pictures give the same
+ * values. With config keymix=1, 2 or 3 there are five more columns, the last
+ * ones: mix says in hex which of the mixed switches are on when the field
+ * ends (core keymix.h; the bits are named in the log's "keymix: pattern"
+ * line), extra the kind of extra work that the job of the picture being drawn
+ * will do (core extrawork.h; 0 none); jobf, job_us and extra_us are about a
+ * render job that has ended: the field it was posted in (0: none ended), its
+ * time and the extra work's part of it. (Frames v1, which
  * older tools still read, had the times in 3DS ticks, a t_end column and
  * flags as 8 hex digits.) */
 #ifdef SA_STAMPS
 /* the stamps' columns (core where.h; docs/CONSOLE_TESTING.md "Stamps"), after gpu_us: microseconds inside sh4_run and
  * inside dc_fast_advance, in the runtime's own per-field work (field begin and end), the number of sh4_run and
- * dc_fast_advance calls, the spin passes of the frame, step and render waits, the clock reads (the stamps' cost) and
- * the event list */
-#define STAMP_COLS ",st_run,st_adv,st_fix,st_nrun,st_nadv,st_pf,st_ps,st_pk,st_po,st_rd,st_ev"
+ * dc_fast_advance calls, the spin passes of the frame, step and render waits, the clock reads (the stamps' cost), the
+ * microseconds inside the level's task and the event list */
+#define STAMP_COLS ",st_run,st_adv,st_fix,st_nrun,st_nadv,st_pf,st_ps,st_pk,st_po,st_rd,st_lvl,st_ev"
 #else
 #define STAMP_COLS ""
 #endif
+/* the top screen's command words of the field (the hardware test, which alone writes frames.csv) */
+#if HWTEST
+#define TOPCMD_COLS ",topcmd,topw"
+#else
+#define TOPCMD_COLS ""
+#endif
 static const char k_csv_cols[] =
     "frame,wall,emu,sh4,rnd,tex,aica,gd,syncw,qfull,prs,gpuw,snd,sleep,excl,wrk,insns,rins,nins,"
-    "chash,pc,verts,batches,texdec,gdsec,flags,ccnt,pmn0,pmn1,gpu_us" STAMP_COLS "\n";
+    "chash,pc,verts,batches,texdec,gdsec,flags,ccnt,pmn0,pmn1,gpu_us" TOPCMD_COLS STAMP_COLS "\n";
 enum { F_RENDER = 1, F_PRESENT = 2, F_FBPATH = 4, F_HASH = 8, F_SHOT = 16, F_FLUSH = 32, F_MIX = 64, F_PLAY = 128,
        F_REPLAY = 256, F_APT = 512, F_MARK = 1024, F_QFULL = 2048 };
 /* bit 26: the field ran in the 60 fps option's converted cadence (a picture every field; core fps60.h) */
@@ -1206,7 +1278,7 @@ static u64 part_us(u64 t) { return t >> 32 ? tk_us(t) : (t * 16019311ull) >> 32;
 static u32 stamp_clock(void) { return (u32)svcGetSystemTick(); }
 static double g_stamp_tick_cost; /* ticks per clock read, measured at start (the stamps' own cost) */
 static struct {
-    u64 fields, run, adv, fix, nrun, nadv, reads, ev, drop, pass_f, pass_s, pass_k, pass_o, sr, sr_ticks;
+    u64 fields, run, adv, fix, nrun, nadv, reads, ev, drop, pass_f, pass_s, pass_k, pass_o, sr, sr_ticks, nlvl, lvl;
 } g_stsec;
 
 static void stamp_start(void) {
@@ -1243,6 +1315,8 @@ static void stamp_field_end(void) {
     g_stsec.pass_s += f->pass_s;
     g_stsec.pass_k += f->pass_k;
     g_stsec.pass_o += f->pass_o;
+    g_stsec.nlvl += f->n_lvl;
+    g_stsec.lvl += f->lvl_t;
     for (u32 i = 0; i < f->n_ev; i++) { /* STARTRENDER: the handler's time (R to T) */
         if (f->ev_c[i] == SE_SR) {
             g_stsec.sr++;
@@ -1272,6 +1346,7 @@ static char *put_stamp_cols(char *p) {
     p = put_u(p, on ? f->pass_k : 0);
     p = put_u(p, on ? f->pass_o : 0);
     p = put_u(p, on ? f->reads : 0);
+    p = put_u(p, on ? CSV_T((u64)f->lvl_t) : 0);
     if (!on || !f->n_ev) *p++ = '-';
     for (u32 i = 0; on && i < f->n_ev; i++) {
         if (i) *p++ = '/';
@@ -1373,7 +1448,6 @@ static int write_shot_if_ready(u32 frame, u32 req_frame, const char *suffix) {
     g_hw_excl += dt;
     hwlog_printf("shot: frame %lu file %s src %s captured_at %lu ok %d ms %.1f\n", (unsigned long)req_frame, name,
                  fbp ? "fb" : "rt", (unsigned long)frame, ok, dt / TICKS_PER_MS);
-#ifdef SA_3D
     { /* stereo 3D: a pair frame's right eye; the file above is the left eye */
         const u8 *rb;
         u32 rsize;
@@ -1388,7 +1462,6 @@ static int write_shot_if_ready(u32 frame, u32 req_frame, const char *suffix) {
                          dtr / TICKS_PER_MS);
         }
     }
-#endif /* SA_3D */
     if (g_cfg.shot_bottom > 0 && bottom_c3d_live()) { /* the bottom target's last picture (= the bottom LCD); config shot_bottom */
         const u8 *bb;
         u32 bsize = 0;
@@ -1509,6 +1582,43 @@ static void run_selector(void) {
     g_draw_skip = g_cfg.draw_skip; /* the measuring key draw_skip (core ninja_native.h); 0 unless a file sets it */
     g_hw_t0 = svcGetSystemTick(); /* log times start after the question */
 }
+
+static void *extra_take(u32 bytes) { return linearAlloc(bytes); } /* the extra work's buffers: where the vertices are */
+
+/* The measuring key keymix (core keymix.h): the switch mixer takes the renderer's hook, once everything a switch asks
+ * for at the start is there; the log says which bit of frames.csv's column mix is which switch, and what is left out. */
+static void keymix_begin(void) {
+    char line[HWLOG_LINE_MAX - 8];
+    if (g_cfg.keymix & KEYMIX_EXTRA) /* its buffers go back when the renderer has stopped its jobs (pvr_c3d.c rj_exit) */
+        extrawork_open(extra_take, linearFree, svcGetSystemTick, SYSCLOCK_ARM11 / 1000);
+    if (!keymix_start(g_cfg.keymix)) {
+        hwlog_printf("keymix: nothing to mix: %s\n", g_cfg.keymix & KEYMIX_EXTRA ? "no memory for the extra work" :
+                     "every switch of the table is off");
+        g_cfg.keymix = 0;
+        return;
+    }
+    for (int i = 0; i < KEYMIX_LINES; i++)
+        if (keymix_say(i, line, sizeof line)) hwlog_printf("%s\n", line);
+    if (keymix_counts() <= g_rep_without) return;
+    g_rep_without = keymix_counts();
+    hwlog_printf("keymix: the checkpoints compare %s\n", g_rep_without > 1 ? "sound RAM alone" :
+                 "main and sound RAM, not the CPU's hash");
+}
+/* Its scenes: a line at every change, "scene: frame N category name", as the PC runner's scene map names them, so that
+ * tools/reports/keymix.py finds the acts in the log itself (benchreport.py --scenes reads the same lines). */
+static void keymix_scene(u32 fr) {
+    static SceneCtx ctx = {0, 1};
+    static int last_cat = -1;
+    static char last[96];
+    SceneInfo si;
+    char name[sizeof last];
+    scene_read(&ctx, &si);
+    scene_name(&si, name, sizeof name);
+    if (si.cat == last_cat && !strcmp(name, last)) return;
+    last_cat = si.cat;
+    strcpy(last, name);
+    hwlog_printf("scene: frame %lu %s %s\n", (unsigned long)fr, scene_cat_name(si.cat), name);
+}
 #endif /* HWTEST */
 
 /* make does not track EXTRA_CFLAGS: objects of the other app or of a benchmark build linked from a reused
@@ -1519,6 +1629,31 @@ static int flavour_mix(void) {
 }
 
 /* ---- main --------------------------------------------------------------------------- */
+
+/* For the packed copy of the start-up image (core snapcopy.h): a file's size and the time the card gives it, 0 when it gives none
+ * that can tell two files apart (before 2011, when the console came out: a clock never set, a tool that writes no time), and the
+ * card's free bytes. */
+static int start_image_stat(const char *path, u64 *size, u64 *time) {
+    struct stat st;
+    if (stat(path, &st) || R_FAILED(archive_getmtime(path, time)) || *time < 1293840000u) return 0;
+    *size = (u64)st.st_size;
+    return 1;
+}
+static u64 start_copy_room(void) {
+    FS_ArchiveResource r;
+    if (R_FAILED(FSUSER_GetArchiveResource(&r, SYSTEM_MEDIATYPE_SD))) return ~0ull;
+    return (u64)r.clusterSize * r.freeClusters;
+}
+
+/* The boot's steps for the log (core g_boot_step): their names with their milliseconds, one line after the boot */
+static char g_boot_line[320];
+static u64 g_boot_t;
+static void boot_step_ends(const char *done) {
+    const size_t n = strlen(g_boot_line);
+    snprintf(g_boot_line + n, sizeof g_boot_line - n, "%s%s %.1f", n ? "; " : "", done,
+             (svcGetSystemTick() - g_boot_t) / TICKS_PER_MS);
+    g_boot_t = svcGetSystemTick();
+}
 
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
@@ -1536,17 +1671,25 @@ int main(int argc, char **argv) {
 #endif
 #ifdef RECOMP_RLINKS_ON
     recomp_rl_set(g_cfg.retlink); /* the return links (hw.h retlink): recomp_init, inside dc_boot below, keeps it */
+    whole_host_stack((const char *)g_mem_stack); /* this thread's, 32 KiB (hwsys.c) */
 #endif
     hw_linear_cap();   /* before anything takes linear memory */
     osSetSpeedupEnable(true);
-    gfxInitDefault();
+    fbvram_gfx_init(); /* gfxInitDefault, the top screen's pictures in video memory (config fbvram) */
     console_open();
-    u32 lin_after_gfx = linearSpaceFree();
 
     say(33, "%s\n", SA_FLAVOUR_TITLE);
 #if HWTEST
     run_selector();
+    if (fbvram_moved()) { /* the run file asks for the other place: the screens made again */
+        gfxExit();
+        fbvram_gfx_init();
+        console_open();
+        say(33, "%s\n", SA_FLAVOUR_TITLE);
+        say(32, "Run %c\n", g_run_letter);
+    }
 #endif
+    u32 lin_after_gfx = linearSpaceFree();
     hw_sys_detect();
     if (flavour_mix()) {
         int logged = hwlog_open();
@@ -1567,12 +1710,16 @@ int main(int argc, char **argv) {
     if (g_mem_short) {
         int logged = hwlog_open();
         if (logged && (LOG_ALWAYS || g_cfg.log)) hw_sys_header(); /* hwlog_open returns 1 with the log off too */
-        shout(31, "Not enough memory: memtype %lu, %luK free.\n", (unsigned long)g_mem_memtype,
-              (unsigned long)(g_mem_remaining >> 10));
+        if (g_mem_short == 2) shout(31, "The console refused the memory at %08lX.\n", (unsigned long)g_mem_refused);
+        else shout(31, "Not enough memory: memtype %lu, %luK free.\n", (unsigned long)g_mem_memtype,
+                   (unsigned long)(g_mem_remaining >> 10));
         /* What helps depends on the model: the New 3DS runs the CIA in its 124 MB mode; the Old 3DS's
          * 80 MB mode holds only an image built with the smaller tables (a manual recipe, docs/design/recompiler-blocks.md). */
         const char *why;
-        if (g_is_new3ds && envIsHomebrew()) {
+        if (g_mem_short == 2) { /* never another place: the address is compiled in (hwsys.c fixed_map) */
+            why = "a block at a fixed address was refused";
+            shout(0, "Restart the console, then start the game\nagain.\n");
+        } else if (g_is_new3ds && envIsHomebrew()) {
             why = "install the CIA (124 MB mode)";
             shout(0, "Install and launch the CIA: it runs in\nthe New 3DS's 124 MB mode, which a .3dsx\nstarted this way does not get.\n");
         } else if (g_is_new3ds) {
@@ -1589,8 +1736,8 @@ int main(int argc, char **argv) {
             shout(0, "This memory mode is too small: the CIA\nruns in the Old 3DS's 80 MB mode.\n");
         }
         if (logged) {
-            hwlog_printf("error: not enough memory (memtype %lu, %luK, image %luK): %s\n", (unsigned long)g_mem_memtype,
-                         (unsigned long)(g_mem_remaining >> 10), (unsigned long)(hw_image_size() >> 10), why);
+            hwlog_printf("error: not enough memory (memtype %lu, %luK, image %luK, refused %08lX): %s\n", (unsigned long)g_mem_memtype,
+                         (unsigned long)(g_mem_remaining >> 10), (unsigned long)(hw_image_size() >> 10), (unsigned long)g_mem_refused, why);
             hwlog_boot_commit(1);
             hwlog_close();
         }
@@ -1625,13 +1772,23 @@ int main(int argc, char **argv) {
     }
 #endif
     hwlog_printf("sys: home %s sleep %s\n", home_blocked ? "blocked" : "allowed", "allowed");
+    fbvram_log();
     mem_stage("gfx");
     hwlog_boot_commit(0); /* boot.txt: if the run dies during boot, this is on the card */
     aptHook(&g_apt_cookie, apt_cb, NULL);
+#if SETTINGS_ON
+    /* The update check's worker (update.h): detached, never waited for, never joined; the main thread calls no
+     * network function on any path, the early returns below included. A worker still busy ends with the process:
+     * hwsys.c's own __libctru_exit keeps the heaps it runs on mapped until then (libctru's would free them first). */
+    update_start();
+#endif
     g_gd_log_max = (u32)g_cfg.log_gd;
     if (HWTEST && g_cfg.probes) {
         say(0, "Running boot probes...\n");
         hw_probes_cpu();
+#if HWTEST
+        hwprobe_layout();
+#endif
     }
 #if HWTEST
     if (g_cfg.probe) { /* config probe=1 (hwprobe.c): core 3, the scheduler, the flush SVC and the CPU probes */
@@ -1687,7 +1844,7 @@ int main(int argc, char **argv) {
                 /* the disc layer's or the boot file's own reason (a missing track, a bad .gdi line), as dc_boot's
                  * failure shows it */
                 if (g_dc_last[0]) shout(0, "%s%s", g_dc_last, g_dc_last[strlen(g_dc_last) - 1] == '\n' ? "" : "\n");
-                shout(0, "It needs Sonic Adventure PAL v1.003,\ncopied whole (the .gdi and its tracks).\n");
+                shout(0, "It needs the European Sonic Adventure,\ncopied whole (the .gdi and its tracks).\n");
                 hwlog_printf("error: the game could not be prepared from the disc\n");
             } else if (st == COLD_NO_MEMORY) {
                 shout(31, "Not enough memory to prepare the game\n- %s\n", see_log());
@@ -1720,8 +1877,17 @@ int main(int argc, char **argv) {
         g_dc_last[0] = 0;
         gameid_set_check(g_cfg.disc_check); /* config disc_check=0|1|2 (docs/MODS.md) */
         gameid_set_hint("disc_check"); /* the refusals' hint names disc_check=0 */
+        if (g_cfg.start_copy) { /* the image from its packed copy, or one made now (core snapcopy.h) */
+            g_snapcopy_stat = start_image_stat;
+            g_snapcopy_room = start_copy_room;
+            g_snapcopy_path = DATA_DIR "/postpal-main-ram.packed";
+        }
+        g_boot_step = boot_step_ends;
+        g_boot_t = svcGetSystemTick();
         int ok = from_memory ? dc_boot_ram(gdi) : dc_boot(DATA_DIR, gdi);
         hwlog_printf("boot: dc_boot %s in %.0f ms\n", ok ? "ok" : "FAILED", (svcGetSystemTick() - t0) / TICKS_PER_MS);
+        g_boot_step = NULL;
+        hwlog_printf("boot: ms a step: %s\n", g_boot_line);
         if (!ok) {
             shout(31, "Boot failed - %s\n", see_log());
             /* the core's last word on it (shown even with console=0) */
@@ -1762,18 +1928,24 @@ int main(int argc, char **argv) {
         return 0;
     }
     mem_stage("pvr_c3d");
+#if HWTEST
+    { /* the chip's registers before the first picture; @4018B4, how many finished vertices it keeps, is what the console's
+       * start left: nobody here writes it (docs/CONSOLE_TESTING.md, "The first pictures drawn by index") */
+        static char regs[720];
+        pvr_c3d_gpu_regs(regs, sizeof regs);
+        hwlog_printf("c3d: at the start: %s", regs);
+    }
+#endif
     Result rc_audio = audio_init();
     int audio = audio_ok();
     hwlog_printf("audio: ndspInit rc %08lX %s\n", (unsigned long)rc_audio, audio ? "ok" : "off");
-#if HWTEST
-    { /* the test key ndsp_core (audio.c): where libctru's sound thread was made */
+    { /* config ndsp_core (audio.c): where libctru's sound thread was made */
         int req, made, seen;
         audio_ndsp_core(&req, &made, &seen);
         hwlog_printf("sys: ndsp thread core req %d %s\n", req,
                      !req ? "(libctru's default core)" : made > 0 ? "made there"
                      : made < 0 ? "refused: the default core" : "not made");
     }
-#endif
     say(0, "Audio: %s\n", !audio ? "off (no DSP firmware?)"
                            : fast_audio_clock_real() ? "ndsp ready, real-time sound clock"
                            : g_cfg.audio_gate ? "ndsp ready (plays at >= 50% speed)" : "ndsp ready (plays at any speed)");
@@ -1794,7 +1966,7 @@ int main(int argc, char **argv) {
     aica_set_rtc_base(2400000000u); /* same as SA_RTC_BASE=2400000000 on the host */
 #endif
 #ifdef SA_STATELOG
-    g_state_extra = 1; /* TA and mixer hashes for the state lines (dc_extra_hash) */
+    g_state_extra = 1; /* TA and mixer hashes for the state lines (dc_line_hash) */
 #endif
     /* A recording (config record=1, always in the test builds; hw.h): the RTC
      * base plus every controller change make a play session replayable on the
@@ -1841,11 +2013,41 @@ int main(int argc, char **argv) {
         g_fast_proven = replaying ? (g_rl.have_proven ? g_rl.proven : 0) : g_cfg.proven_waits;
         hwlog_printf("sys: proven waits %d config %d replay %s\n", g_fast_proven, g_cfg.proven_waits,
                      !replaying ? "-" : g_rl.have_proven ? "recorded" : "none-recorded(0)");
+        const u64 tl = svcGetSystemTick();
         if (fast_init()) {
+            const u64 tm = svcGetSystemTick();
             fast_start();
+            hwlog_printf("boot: ms a step: links and their self-check %.1f; links again %.1f\n", (tm - tl) / TICKS_PER_MS,
+                         (svcGetSystemTick() - tm) / TICKS_PER_MS);
             hwlog_printf("sys: fast runtime on (engine abi %d)\n", FAST_ENGINE_ABI);
+            if (pvr_c3d_early_mode() >= 2) { /* config present_early: a held picture is drawn from the game's step wait on */
+                g_fast_step_hook = pvr_c3d_step_wait;
+                fast_epoints_on();
+            }
         } else
             hwlog_printf("sys: fast runtime refused: the exact engine runs\n");
+        /* the sphere query's far triangles (config trifar, core natives/trifar_guest.h): on, but a replay runs in its
+         * session's state, as above, unless a file names the key (to compare the two states on one recording): then the
+         * checkpoints leave the CPU's hash out, which has the instruction count in it (replay_check). The first line is
+         * the log's own state, for its replay */
+        const int tri_rec = g_rl.have_trifar ? g_rl.trifar : -1;
+        g_trifar_on = replog_trifar_state(g_cfg.trifar, replaying, tri_rec, 1);
+        const int tri = g_fast && g_recomp_enabled && g_trifar_on;
+        g_rep_without = replog_trifar_no_cpu(tri, replaying, tri_rec);
+        hwlog_printf("fast: trifar %s\n", tri ? "on" : "off");
+        hwlog_printf("sys: trifar %d config %d replay %s%s\n", tri, g_cfg.trifar,
+                     !replaying ? "-" : tri_rec < 0 ? "none-recorded(0)" : tri_rec ? "recorded(1)" : "recorded(0)",
+                     g_rep_without ? ": not as recorded: the checkpoints compare main and sound RAM, not the CPU's hash" : "");
+        /* the drawing work of a step that is not drawn (config hidden_draw, core natives/hidden.h): the same */
+        const int hid_rec = g_rl.have_hidden ? g_rl.hidden : -1;
+        g_hidden_on = replog_trifar_state(g_cfg.hidden_draw, replaying, hid_rec, 1) && g_hid_nmain; /* 0: no table */
+        const int hid = g_fast && g_recomp_enabled && g_hidden_on, hid_other = replog_trifar_no_cpu(hid, replaying, hid_rec);
+        if (hid_other) g_rep_without = 2;
+        hwlog_printf("fast: hidden %s\n", hid ? "on" : "off");
+        hwlog_printf("sys: hidden_draw %d config %d replay %s%s%s\n", hid, g_cfg.hidden_draw,
+                     !replaying ? "-" : hid_rec < 0 ? "none-recorded(0)" : hid_rec ? "recorded(1)" : "recorded(0)",
+                     g_hid_nmain ? "" : ": this build has no table (source/recomp/hidden_table.inc)",
+                     hid_other ? ": not as recorded: the checkpoints compare sound RAM alone" : "");
     }
     {   /* "Keep game speed", the lag step (config keep_speed=, core/fast/lagstep.h): a replay runs in its session's
          * mode (its "lag: mode" line, wherever it is; none: 0) and feeds back modes 2 and 3's logged wishes. The play
@@ -1925,6 +2127,15 @@ int main(int argc, char **argv) {
     stamp_start();          /* the logic/draw stamps of the fast runtime (core where.h) */
 #endif
     hw_watchdog_start();
+    g_gd_big = g_cfg.gd_big;
+    if (g_cfg.gd_keep) {    /* the files every level load reads again (core hle.h); the renderer takes the memory back when it is short */
+        const u32 bytes = 2u << 20, room = linearSpaceFree();
+        void *m = room >= bytes + (8u << 20) ? linearAlloc(bytes) : NULL;
+        const int on = m && gd_keep_open(m, bytes);
+        if (m && !on) linearFree(m);
+        hwlog_printf("sys: gd_big %d gd_keep %d (%luK of linear memory for disc files read again, %luK free before)\n", g_gd_big, on,
+                     (unsigned long)(on ? bytes >> 10 : 0), (unsigned long)(room >> 10));
+    } else hwlog_printf("sys: gd_big %d gd_keep 0\n", g_gd_big);
     {
         extern u8 *g_ram, *g_vram, *g_aram;
         hwlog_printf("sys: ptr g_ram %08lX g_vram %08lX g_aram %08lX heap %08lX-%08lX linear %08lX-%08lX\n",
@@ -1939,6 +2150,11 @@ int main(int argc, char **argv) {
 #else
     int limiter = g_cfg.limiter >= 0 ? g_cfg.limiter : (HWTEST ? !replaying : 1);
 #endif
+    /* The black start without waiting (core/game/start_rush.h): not in a replay nor in a recording (the test builds
+     * always record), which keep their pace. */
+    int rush_over = g_cfg.start_wait || replaying || g_cfg.record;
+    u32 rush_fields = 0, rush_in_second = 0; /* the fields that did not wait; as many at the last fps update */
+    int film_seen = 0;
     int mix_mode = g_cfg.mix >= 0 ? g_cfg.mix : (HWTEST ? 1 : -1);
     hwlog_printf("sys: run replay %d stop_at %lu limiter %d mix %d sound_core %d sleep %s\n", replaying,
                  (unsigned long)g_stop_at, limiter, mix_mode, aica_core, replaying ? "blocked" : "allowed");
@@ -1966,6 +2182,9 @@ int main(int argc, char **argv) {
                      (unsigned long)(taverts_est >> 10),
                      (unsigned long)((linfree > taverts_est ? linfree - taverts_est : 0) >> 10));
     }
+#if HWTEST
+    if (g_cfg.keymix) keymix_begin();
+#endif
     hwlog_boot_commit(1);
     hwlog_async_start(); /* after the workers (core 1 has its CPU-time share): the log writer thread (hwlog.c) */
 #if !LOG_ALWAYS
@@ -1979,12 +2198,10 @@ int main(int argc, char **argv) {
                      " log_core %d whp_core %d bg_core %d movie_core %d | core-1 limit %lu%% (core1_limit %d)\n", (long)svcGetProcessorID(),
                      aica_core, disc_core, hwlog_writer_core(), whp_core, mvc, g_cfg.sound_core, g_cfg.disc_core, g_cfg.log_core,
                      g_cfg.whp_core, g_cfg.bg_core, g_cfg.movie_core, (unsigned long)lim, g_cfg.core1_limit);
-#if HWTEST
         int req, made, seen;
         audio_ndsp_core(&req, &made, &seen);
-        hwlog_printf("sys: ndsp thread core %d (reported at its first DSP frame; -1: none yet) config ndsp_core %d"
-                     " made %d\n", seen, req, made);
-#endif
+        hwlog_printf("sys: ndsp thread core %d (reported at its first DSP frame; -1: none yet) asked %d made %d"
+                     " config ndsp_core %d\n", seen, req, made, g_cfg.ndsp_core);
     }
     /* the bottom-screen console is 40 columns wide: one line each */
     say(32, PLAYWARP ? "Running. Hold START+SELECT 2 s to quit.\n" : "Game code running. START+SELECT quits.\n");
@@ -2011,21 +2228,43 @@ int main(int argc, char **argv) {
     /* The play app's Menu (hw.h PLAYWARP): warps use the game's own character (playwarp.c). */
     u64 quit_t0 = 0;
     int q_exit = 0; /* the app was closed during the first-start question */
+    int ui_up = 0, q_shown = 0, n3d_shown = 0; /* the update check's slot: the Menu can draw; either page was shown */
     if (g_con_mode == CON_HUD && bottom_ui_init()) {
+        ui_up = 1;
         warpmenu_init();
         /* the tails setting (Settings "Tails follows Sonic", config tails_follows): a replay keeps the game's
          * behaviour in the machine (-1: the recording's poke: lines make its writes) */
         data_session_start(replaying ? -1 : g_cfg.tails_follows);
+        /* a warp as another character ends a story movie of its opening (warp.h warp_set_movie_end): only where the
+         * scene skip is live (the play app's own sessions), as the PC runner only with its skip; a replay takes the
+         * recording's input and its skip records, and the benchmark build has no live skip to take the press */
+        if (g_skip_live) warp_set_movie_end(1);
         if (replaying) hwlog_printf("sys: warp menu closed for this replay (a warp or Lives would make it diverge)\n");
         else hwlog_printf("sys: warp menu on (hold SELECT or press ZL+ZR)\n");
         /* The first-start question, before the first field (warpmenu.h). Its time is before the frame timing starts;
          * a HOME visit inside it is left out of the first field too (g_apt_excl is cleared where the timing starts). */
-        q_exit = warpmenu_question((u32)dc_stats()->frames) == WM_APT_EXIT;
-#ifdef SA_3D
+        int qa = warpmenu_question((u32)dc_stats()->frames);
+        q_shown = qa >= 0;
+        q_exit = qa == WM_APT_EXIT;
         /* stereo 3D: "3D is switched off" when the guard stopped it at this start (a 3D picture never finished) */
-        if (!q_exit) q_exit = warpmenu_s3d_notice((u32)dc_stats()->frames) == WM_APT_EXIT;
-#endif /* SA_3D */
+        if (!q_exit) {
+            int na = warpmenu_s3d_notice((u32)dc_stats()->frames);
+            n3d_shown = na >= 0;
+            q_exit = na == WM_APT_EXIT;
+        }
     } else hwlog_printf("sys: warp menu off (no bottom-screen UI)\n");
+#if SETTINGS_ON
+    /* The update check's slot, on every start whatever the bottom screen: its result if the worker has one (no wait),
+     * the page "A new version is out" when update.h's rule says so (one page before play at most); a replay gets no
+     * page after this, for its times */
+    if (replaying) g_cfg.update_late = 0;
+    if (update_slot(ui_up && !q_exit && bottom_ui_system_font(), q_shown, n3d_shown, (u32)dc_stats()->frames) == WM_APT_EXIT)
+        q_exit = 1;
+#else
+    (void)ui_up;
+    (void)q_shown;
+    (void)n3d_shown;
+#endif
 #else
     /* The hardware test's test key tails_follows=0 (the console's A/B of "Tails follows Sonic"): the warp machine runs
      * with that setting alone and writes the game's "no follower now" word at every level start while Sonic plays
@@ -2057,6 +2296,9 @@ int main(int argc, char **argv) {
     u32 l_skipver = 0;
     RecompStats l_rs = g_recomp_stats; /* the front cache per second (perf: lk l2 fl cw cwd) */
     RecompFuncStats l_fs = g_func_stats; /* the function tier per second (perf: fnpick fnfail) */
+    u32 l_trirun = g_trifar_run, l_trifar = g_trifar_skipped; /* the sphere query's triangles per second (perf: tri trifar) */
+    /* the work of steps not drawn per second (perf: hid hidrun hidinv) */
+    u32 l_hid = g_hidden_left, l_hidrun = g_hidden_ran, l_hidinv = g_hidden_inv;
     GdStats l_gd;
     gd_stats(&l_gd);
     u64 emu_total = 0, logx_total = 0; /* logx_total: logging inside dc_run_frame */
@@ -2067,6 +2309,7 @@ int main(int argc, char **argv) {
     const char *shot_req_suffix = NULL;
     int shot_pending = 0;
     u64 bench_t0 = 0, t_prev = svcGetSystemTick();
+    const u64 t_first = t_prev;
     u64 touch_t0 = 0; /* osGetTime() of the touch-down */
     int touch_armed = 0;
     /* The per-second figures start again (after the Menu, whose paused
@@ -2083,7 +2326,8 @@ int main(int argc, char **argv) {
         l_naps = g_aica_naps; l_kicks = g_aica_kicks; l_qfn = g_aica_qfull; l_drops = g_aica_ring_drops;          \
         l_late = aica_stats()->late_irqs; l_irqs = aica_stats()->sh4_irqs; gd_stats(&l_gd);                       \
         l_skip = g_is_stats.skipped; l_skipver = g_is_stats.verifies;                                            \
-        l_rs = g_recomp_stats; l_fs = g_func_stats;                                                               \
+        l_rs = g_recomp_stats; l_fs = g_func_stats; l_trirun = g_trifar_run; l_trifar = g_trifar_skipped;         \
+        l_hid = g_hidden_left; l_hidrun = g_hidden_ran; l_hidinv = g_hidden_inv;                                  \
         ft_min = 0xFFFFFFFFu; ft_max = 0; ft_sum = 0; sec_n = 0;                                                  \
         instr_last = dc_stats()->instructions; emu_last = dc_stats()->emu_cycles;                                 \
         t_last = osGetTime(); frames_since = 0; renders_since = 0;                                                \
@@ -2098,6 +2342,13 @@ int main(int argc, char **argv) {
                          g_build_id, (unsigned long)SYSCLOCK_ARM11, g_is_new3ds ? "New3DS" : "Old3DS", hwlog_run_number(),
                          (unsigned long long)l_end_us);
         hwlog_csv(hdr, (u32)n);
+#if HWTEST
+        if (g_cfg.keymix) { /* the switch mixer's columns, the last */
+            static const char k_mix_cols[] = ",mix,extra,jobf,job_us,extra_us\n";
+            hwlog_csv(k_csv_cols, sizeof k_csv_cols - 2);
+            hwlog_csv(k_mix_cols, sizeof k_mix_cols - 1);
+        } else
+#endif
         hwlog_csv(k_csv_cols, sizeof k_csv_cols - 1);
     }
 #if BENCH_FRAMES
@@ -2132,18 +2383,28 @@ int main(int argc, char **argv) {
             /* START+SELECT held 2 s: the exit; while START is held a SELECT hold never opens the menu */
             if ((held & KEY_START) && (held & KEY_SELECT)) {
                 if (!quit_t0) quit_t0 = osGetTime();
-                else if (osGetTime() - quit_t0 >= 2000) { end_reason = "quit"; break; }
+                else if (hold_passed(osGetTime(), quit_t0, 2000)) { end_reason = "quit"; break; }
             } else quit_t0 = 0;
             u32 fr0 = (u32)dc_stats()->frames;
             /* never during a replay: a warp or Lives adds pokes the replayed log does not hold */
-            if (!replaying && warpmenu_wants_open(held, down, osGetTime())) {
+            const int menu = !replaying && warpmenu_wants_open(held, down, osGetTime());
+            int late = 0;
+#if SETTINGS_ON
+            /* the update page that was not ready at the start (update.h): then a pause like the Menu's, else nothing */
+            const UpdPlace at = start_place();
+            if (!menu) late = update_late_due(at);
+#endif
+            if (menu || late) {
                 /* paused at boundary fr0: no field runs until it closes, field fr0+1 comes next */
-                WarpMenuCtx mc = {fr0};
+                WarpMenuCtx mc = {fr0, late};
                 u64 m0 = svcGetSystemTick(), apt0 = g_apt_excl, x0 = g_hw_excl;
+#if SETTINGS_ON
+                if (menu) update_pause(); /* update.txt, if an answer that came in play changed it (inside the menu's time) */
+#endif
+                sound_left(AUDIO_QUIET_PAGE);
                 int r = warpmenu_run(&mc);
-#ifdef SA_3D
+                sound_back(AUDIO_QUIET_PAGE);
                 pvr_c3d_s3d_menu_closed(); /* stereo 3D: the look that follows the character cuts at the next post */
-#endif /* SA_3D */
                 u64 dt = svcGetSystemTick() - m0, apt = g_apt_excl - apt0;
                 /* The whole menu time (a HOME visit inside it included) is this
                  * field's excluded time, taken out of g_apt_excl again: left there it would be folded
@@ -2162,6 +2423,9 @@ int main(int argc, char **argv) {
             }
             if (!replaying) { held = pad_take(held, pad_reset); pad_reset = 0; } /* the delivered keys from here on */
             held = warpmenu_filter_keys(held); /* keys held at a menu close stay masked until released */
+#if SETTINGS_ON
+            update_poll(fr0); /* one atomic load until the update check's result is seen (update.h) */
+#endif
         }
 #else
         if ((held & KEY_START) && (held & KEY_SELECT)) { end_reason = "quit"; break; }
@@ -2173,7 +2437,7 @@ int main(int argc, char **argv) {
         if (!replaying) {
             if (down & KEY_TOUCH) { touch_t0 = osGetTime(); touch_armed = 1; }
             if (!(held & KEY_TOUCH)) touch_armed = 0;
-            else if (touch_armed && osGetTime() - touch_t0 >= TOUCH_HOLD_MS) {
+            else if (touch_armed && hold_passed(osGetTime(), touch_t0, TOUCH_HOLD_MS)) {
                 touch_armed = 0; /* the next step needs a new touch */
                 const char *m = pvr_c3d_cycle_hud();
                 hwlog_printf("ui: frame %lu hud %s\n", (unsigned long)dc_stats()->frames, m);
@@ -2357,13 +2621,12 @@ int main(int argc, char **argv) {
         }
 #ifdef SA_STATELOG
         {
-            u32 hc, hr, ha, ht, hx;
-            dc_state_hash(&hc, &hr, &ha);
-            dc_extra_hash(&ht, &hx); /* (RAM after frame 0 for a diff: the host runner's build/host/ram_f0.bin) */
+            DcLineHash l;
+            dc_line_hash(&l); /* (RAM after frame 0 for a diff: the host runner's build/host/ram_f0.bin) */
             /* the host runner's SA_STATELOG line, ta/ex fields included */
             hwlog_printf("state %lu %08lX %08lX %08lX pc %08lX ta %08lX ex %08lX\n", (unsigned long)(dc_stats()->frames - 1),
-                         (unsigned long)hc, (unsigned long)hr, (unsigned long)ha, (unsigned long)g_cpu.pc,
-                         (unsigned long)ht, (unsigned long)hx);
+                         (unsigned long)l.cpu, (unsigned long)l.ram, (unsigned long)l.aram, (unsigned long)g_cpu.pc,
+                         (unsigned long)l.ta, (unsigned long)l.ex);
         }
 #endif
         /* ---- replay of a session with warps: boundary fr's arrival checks, then its logged pokes (excluded) ---- */
@@ -2386,6 +2649,13 @@ int main(int argc, char **argv) {
         }
 #endif
         skip_boundary(fr); /* the scene skip: its watch, and a request's writes after the warp machine's */
+#if HWTEST
+        if (g_cfg.keymix) { /* the switch mixer's scene lines (excluded) */
+            u64 b0 = svcGetSystemTick();
+            keymix_scene(fr);
+            g_hw_excl += svcGetSystemTick() - b0;
+        }
+#endif
         frames_since++;
 
         /* ---- present ---- */
@@ -2435,7 +2705,10 @@ int main(int argc, char **argv) {
              * A long stall therefore costs at most LAG_FIELDS fields of catch-up
              * (about 67 ms run faster than real time) once the game is light. */
             enum { LAG_FIELDS = 4 };
-            if (!next_tick) next_tick = now;
+            if (!rush_over && start_rush(&rush_over, fr, movie_native_pictures(), aica_stats()->key_ons)) {
+                next_tick = now; /* the next field's time begins now: nothing to sleep, and nothing saved up for later */
+                rush_fields++;
+            } else if (!next_tick) next_tick = now;
             else {
                 next_tick += frame_ticks;
                 if (now > next_tick + LAG_FIELDS * frame_ticks) next_tick = now - LAG_FIELDS * frame_ticks;
@@ -2451,6 +2724,12 @@ int main(int argc, char **argv) {
 
         /* ---- frame record ---- */
         u64 t_end = svcGetSystemTick();
+        if (!film_seen && movie_native_pictures()) { /* the start's last line: the field must be the same with start_wait=1 */
+            film_seen = 1;
+            hwlog_printf("boot: the first film picture in field %lu, %.2f s after the first field began (%lu fields without"
+                         " waiting, start_wait %d)\n", (unsigned long)fr, (double)(t_end - t_first) / SYSCLOCK_ARM11,
+                         (unsigned long)rush_fields, g_cfg.start_wait);
+        }
         u64 wall = t_end - t_prev;
         t_prev = t_end;
         u64 excl = g_hw_excl + logx;
@@ -2509,7 +2788,7 @@ int main(int argc, char **argv) {
             if (g_c3d_gpu_samples != l_gpu_n) flags |= F_GPU;
             l_gpu_n = g_c3d_gpu_samples;
 #ifdef SA_STAMPS
-            char line[1024], *p = line; /* the stamps' event list is up to 48 tokens of about 12 characters */
+            char line[1104], *p = line; /* the stamps' event list is up to 48 tokens of about 12 characters */
 #else
             char line[400], *p = line;
 #endif
@@ -2547,8 +2826,27 @@ int main(int argc, char **argv) {
             p = put_u(p, pmn0);
             p = put_u(p, pmn1);
             p = put_u(p, gpu_us);
+#if HWTEST
+            {
+                u32 tch, tcw;
+                pvr_c3d_topcmd_take(&tch, &tcw);
+                p = put_x(p, tch);
+                p = put_u(p, tcw);
+            }
+#endif
 #ifdef SA_STAMPS
             p = put_stamp_cols(p);
+#endif
+#if HWTEST
+            if (g_cfg.keymix) {
+                u32 jobf, job_us, extra_us;
+                pvr_c3d_job_take(&jobf, &job_us, &extra_us);
+                p = put_xs(p, keymix_word());
+                p = put_u(p, keymix_extra());
+                p = put_u(p, jobf);
+                p = put_u(p, job_us);
+                p = put_u(p, extra_us);
+            }
 #endif
             p[-1] = '\n';
             hwlog_csv(line, (u32)(p - line));
@@ -2630,7 +2928,9 @@ int main(int argc, char **argv) {
             u32 syncs = g_aica_syncs - l_syncs, waits = g_aica_sync_waits - l_waits;
             double excl_ms = (double)(g_sum_excl - l_excl) / tms, sleep_ms = (double)(g_sum_sleep - l_sleep) / tms;
 
-            bottom_fps(renders_since / secs); /* the game's pictures per second (30 at full speed), not fields */
+            if (rush_fields == rush_in_second) /* not for a second with fields of the black start: it would be some 200 */
+                bottom_fps(renders_since / secs); /* the game's pictures per second (30 at full speed), not fields */
+            rush_in_second = rush_fields;
             {   /* bottom screen and GPU: HUD polygons of the last render, classify+collect ms/s (part
                  * of rnd), bottom frames (running total) and their CPU ms/s (part of prs), GPU busy
                  * ms/s and per frame (C3D_GetDrawingTime of every frame, top or bottom-only) */
@@ -2650,6 +2950,7 @@ int main(int argc, char **argv) {
                              (unsigned long)(g_bot_why_dirty - l_bwd), (unsigned long)(g_bot_why_key - l_bwk),
                              (unsigned long)(g_bot_why_tex - l_bwt), (unsigned long)(g_bot_why_frog - l_bwf),
                              (unsigned long)(g_bot_skip - l_bsk), (double)(g_frog_ticks - l_frog) / tms / secs);
+                pvr_c3d_sharp_line(s->frames);
                 l_bwf = g_bot_why_frog;
                 l_frog = g_frog_ticks;
                 l_bwd = g_bot_why_dirty;
@@ -2693,13 +2994,19 @@ int main(int argc, char **argv) {
              * them the log has everything the status screen shows. Disc, per
              * second: gdhit sectors from the read-ahead cache, gdmiss SD reads
              * by the main thread, gdwait/gdwaitms its waits for a read in
-             * flight, gdahead worker reads, gdwaste of them evicted unused. */
+             * flight, gdahead worker reads, gdwaste of them evicted unused.
+             * tri: the sphere query's candidate triangles, trifar: of them
+             * stepped over (core natives/trifar_guest.h). hid: pieces of
+             * drawing work left out in steps that are not drawn, hidrun:
+             * pieces refused by a check, hidinv: inverses left out that
+             * nobody reads (core natives/hidden.h). */
             hwlog_printf("perf: frame %llu fps %.1f sh4 %.0f aica %.0f rnd %.0f prs %.0f recomp %.1f%% bad %llu pc %08lX gpuwait %.0f"
                          " sndsync %lu wait %lu linfree %luK heapfree %luK t %.3f excl %.1f sleep %.1f ftmin %.1f ftavg %.1f"
                          " ftmax %.1f worst %lu wpc %08lX gd %.0f syncw %.0f qfull %.0f log %.0f mips %.1f tex %.0f tris %.0f"
                          " other %.0f dec %lu evict %lu sectors %lu renders %lu ta_lists %lu ta_bytes %lu arm7k %llu speed %.0f%%"
                          " gdhit %lu gdmiss %lu gdwait %lu gdwaitms %.1f gdahead %lu gdwaste %lu skip %.1f%% skipver %lu"
-                         " lk %lu l2 %lu fl %lu cw %lu cwd %lu fnpick %lu fnfail %lu\n",
+                         " lk %lu l2 %lu fl %lu cw %lu cwd %lu fnpick %lu fnfail %lu tri %lu trifar %lu hid %lu hidrun %lu"
+                         " hidinv %lu\n",
                          (unsigned long long)s->frames, fps, ms_sh4, ms_aica, ms_rnd, ms_prs, rpct,
                          (unsigned long long)g_recomp_stats.rejects, (unsigned long)s->last_pc, ms_wait,
                          (unsigned long)syncs, (unsigned long)waits, (unsigned long)(linfree / 1024),
@@ -2721,7 +3028,10 @@ int main(int argc, char **argv) {
                          (unsigned long)(g_recomp_stats.flushes - l_rs.flushes),
                          (unsigned long)(g_recomp_stats.cwrites - l_rs.cwrites),
                          (unsigned long)(g_recomp_stats.cw_dma - l_rs.cw_dma),
-                         (unsigned long)(g_func_stats.picks - l_fs.picks), (unsigned long)(g_func_stats.fails - l_fs.fails));
+                         (unsigned long)(g_func_stats.picks - l_fs.picks), (unsigned long)(g_func_stats.fails - l_fs.fails),
+                         (unsigned long)(g_trifar_run - l_trirun + (g_trifar_skipped - l_trifar)),
+                         (unsigned long)(g_trifar_skipped - l_trifar), (unsigned long)(g_hidden_left - l_hid),
+                         (unsigned long)(g_hidden_ran - l_hidrun), (unsigned long)(g_hidden_inv - l_hidinv));
             whp_log((u32)s->frames, now_s()); /* where the emulation thread's time went this second (whereprof.c) */
             if (lagstep_mode()) { /* the lag step this second (lagstep.h): gameplay pictures, of them lag pictures */
                 static u32 l_lpic, l_lstep, l_lmiss;
@@ -2742,6 +3052,11 @@ int main(int argc, char **argv) {
             l_skipver = g_is_stats.verifies;
             l_rs = g_recomp_stats;
             l_fs = g_func_stats;
+            l_trirun = g_trifar_run;
+            l_trifar = g_trifar_skipped;
+            l_hid = g_hidden_left;
+            l_hidrun = g_hidden_ran;
+            l_hidinv = g_hidden_inv;
             /* audio output (audio_ctl.h): queue depth after the pumps of this
              * second, playback rate (1 = 44.1 kHz; below 1 while the game runs
              * slow), underruns: hard = the DSP ran dry (a cut), soft = ended
@@ -2791,7 +3106,7 @@ int main(int argc, char **argv) {
                              " fadeins %lu muted %lu reads %lu own %lu other %lu regs %lu waits %lu waitms %.1f qfull %lu"
                              " gain %d limited %lu peak %.1f dB dma %lu dmakb %lu dmafall %lu"
                              " late %lu busy %.0f piecemax %.1f stalls %lu stallms %.0f slider3d %.2f"
-                             " ch %.1f quiet %.1f lazy %.1f paid %.0f keyons %lu far %lu\n",
+                             " ch %.1f quiet %.1f lazy %.1f paid %.0f keyons %lu far %lu dspfr %.0f/s dspdrop %lu\n",
                              (unsigned long long)s->frames, (double)rs.frames / 44.1 / secs, (double)rs.depth_min_ms,
                              (double)rs.depth_max_ms, (double)rs.target_ms, (unsigned long)rs.underruns,
                              (unsigned long)(w->holds - l_rw.holds), (unsigned long)(w->starts - l_rw.starts),
@@ -2810,7 +3125,8 @@ int main(int argc, char **argv) {
                              (double)(as->quiet_samples - l_as.quiet_samples) / mixn,
                              (double)(as->lazy_samples - l_as.lazy_samples) / mixn,
                              (double)(as->lazy_decoded - l_as.lazy_decoded) / secs,
-                             (unsigned long)(as->key_ons - l_as.key_ons), (unsigned long)(far_n - l_far));
+                             (unsigned long)(as->key_ons - l_as.key_ons), (unsigned long)(far_n - l_far),
+                             (double)aus.dsp_frames / secs, (unsigned long)aus.dsp_dropped);
                 l_as = *as;
                 l_far = far_n;
                 l_busy = busy;
@@ -2823,13 +3139,13 @@ int main(int argc, char **argv) {
             if (audio)
                 hwlog_printf("aud: frame %llu state %d depth %.0f ms (%.0f-%.0f) target %.0f rate %.4f (%.4f-%.4f) dev %.2f%%"
                              " hard %lu soft %lu restarts %lu drops %lu stalls %lu recurring %lu kept %lu"
-                             " gain %d limited %lu peak %.1f dB\n",
+                             " gain %d limited %lu peak %.1f dB dspfr %.0f/s dspdrop %lu\n",
                              (unsigned long long)s->frames, aus.state, (double)aus.depth_ms, (double)aus.depth_min_ms,
                              (double)aus.depth_max_ms, (double)aus.target_ms, (double)aus.rate, (double)aus.rate_min,
                              (double)aus.rate_max, (double)aus.dev_pct, (unsigned long)aus.hard, (unsigned long)aus.soft,
                              (unsigned long)aus.restarts, (unsigned long)aus.drops, (unsigned long)aus.steps,
                              (unsigned long)aus.recur, (unsigned long)aus.kept, aus.gain_db, (unsigned long)aus.limited,
-                             (double)aus.peak_db);
+                             (double)aus.peak_db, (double)aus.dsp_frames / secs, (unsigned long)aus.dsp_dropped);
             if (RUNDIRS) {
                 double t = now_s();
                 const AicaStats *as = aica_stats();
@@ -2841,7 +3157,7 @@ int main(int argc, char **argv) {
                 aica_debug_queue(&qw, &qr, &pk);
                 hwlog_printf("snd: frame %lu t %.3f worker_core %d busy %.0f naps %lu kicks %lu syncs %lu waits %lu waitms %.1f"
                              " qfull %lu qfullms %.1f qmax %lu late %lu sh4irqs %lu mix %d play %d ringdrops %lu under %lu"
-                             " soft %lu depthmin_ms %.0f out %lu dspfr %lu queue %lu\n",
+                             " soft %lu depthmin_ms %.0f out %lu dspfr %lu dspdrop %lu queue %lu\n",
                              (unsigned long)fr, t, aica_core, (double)(wt - l_worker) / tms / secs,
                              (unsigned long)(g_aica_naps - l_naps), (unsigned long)(g_aica_kicks - l_kicks),
                              (unsigned long)syncs, (unsigned long)waits, (double)d_syncw / tms, (unsigned long)(g_aica_qfull - l_qfn),
@@ -2849,7 +3165,7 @@ int main(int argc, char **argv) {
                              (unsigned long)(as->sh4_irqs - l_irqs), g_aica_mix, audio && speed >= 0.5f,
                              (unsigned long)(g_aica_ring_drops - l_drops), (unsigned long)aus.hard, (unsigned long)aus.soft,
                              (double)aus.depth_min_ms, (unsigned long)aus.frames_out, (unsigned long)aus.dsp_frames,
-                             (unsigned long)(qw - qr));
+                             (unsigned long)aus.dsp_dropped, (unsigned long)(qw - qr));
 #if AICA_BULK
                 /* the AICA DMA in one piece (aica.h aica_aram_write_bulk; config aica_bulk): transfers taken, KB, not taken */
                 hwlog_printf("sdma: frame %lu bulk %d dma %lu dmakb %lu dmafall %lu\n", (unsigned long)fr, g_aica_bulk,
@@ -2860,14 +3176,15 @@ int main(int argc, char **argv) {
                 g_aica_qmax = 0;
                 /* fsreads, seeks: the main thread's own reads; the rest: read-ahead (hle.h GdStats) */
                 hwlog_printf("disc: frame %lu t %.3f calls %lu fsreads %lu sectors %lu kb %lu ms %.1f maxms %.1f seeks %lu errors %lu"
-                             " hits %lu waits %lu waitms %.1f ahead %lu unused %lu cancels %lu busyms %.1f core %d\n",
+                             " hits %lu waits %lu waitms %.1f ahead %lu unused %lu cancels %lu busyms %.1f core %d kept %lu keptsec %lu\n",
                              (unsigned long)fr, t, (unsigned long)(gds.calls - l_gd.calls), (unsigned long)(gds.fsreads - l_gd.fsreads),
                              (unsigned long)(gds.sectors - l_gd.sectors), (unsigned long)((gds.sectors - l_gd.sectors) * 2),
                              (double)d_gd / tms, (double)gds.max_ticks / tms, (unsigned long)(gds.seeks - l_gd.seeks),
                              (unsigned long)gds.errors, (unsigned long)(gds.hits - l_gd.hits), (unsigned long)(gds.waits - l_gd.waits),
                              (double)(gds.wait_ticks - l_gd.wait_ticks) / tms, (unsigned long)(gds.ahead - l_gd.ahead),
                              (unsigned long)(gds.unused - l_gd.unused), (unsigned long)(gds.cancels - l_gd.cancels),
-                             (double)(gds.busy_ticks - l_gd.busy_ticks) / tms, disc_core);
+                             (double)(gds.busy_ticks - l_gd.busy_ticks) / tms, disc_core,
+                             (unsigned long)(gds.kept - l_gd.kept), (unsigned long)(gds.kept_sectors - l_gd.kept_sectors));
                 u32 tab, tvert, tfail, tdrop;
                 ta_mem_stats(&tab, &tvert, &tfail, &tdrop);
                 C3dStats cs;
@@ -2887,18 +3204,21 @@ int main(int argc, char **argv) {
                              (unsigned long)cs.tex_deferred, (unsigned long)(tvert >> 10), (unsigned long)cs.vert_kb,
                              (unsigned long)cs.vert_kb_max, (unsigned long)cs.vert_leaks);
                 hwlog_printf("gpu: frame %lu t %.3f draw_avg %.2f draw_max %.2f cmdbuf_max %.0f verts_max %lu batches_max %lu"
-                             " dropped %lu presents %lu fbframes %lu held %lu flips %lu fdrops %lu flate %lu lat %lu/%lu%s%s\n",
+                             " dropped %lu presents %lu fbframes %lu held %lu flips %lu fdrops %lu flate %lu lat %lu/%lu"
+                             " early %lu ready %lu nojob %lu nochip %lu swap %.2f/%lu%s%s\n",
                              (unsigned long)fr, t, cs.presents ? cs.draw_ms_sum / cs.presents : 0.0f, cs.draw_ms_max,
                              cs.cmdbuf_max * 100.0f, (unsigned long)cs.verts_max, (unsigned long)cs.batches_max,
                              (unsigned long)cs.dropped, (unsigned long)cs.presents, (unsigned long)cs.fb_frames,
                              (unsigned long)cs.frames_held, (unsigned long)cs.flips, (unsigned long)cs.flip_drops,
                              (unsigned long)cs.flip_late, (unsigned long)cs.lat_sum, (unsigned long)cs.lat_n,
+                             (unsigned long)cs.early, (unsigned long)cs.early_ready, (unsigned long)cs.early_nojob,
+                             (unsigned long)cs.early_nochip, cs.swap_n ? cs.swap_ms_sum / (float)cs.swap_n : 0.0f,
+                             (unsigned long)cs.swap_n,
 #if HWTEST
                              " ", pvr_c3d_ab_state()); /* the GPU A/B knob state (gpu_ab=1: the knob on this second) */
 #else
                              "", "");
 #endif
-#ifdef SA_3D
                 if (cs.s3d_presents || cs.s3d_pairs) /* stereo 3D: the second's pair frames, their own GPU time (both
                                                       * eyes), and the emulation thread's time per eye (us a pair) */
                     hwlog_printf("gpu3d: frame %lu t %.3f pairs %lu of %lu px %.2f draw_avg %.2f draw_max %.2f "
@@ -2910,20 +3230,20 @@ int main(int argc, char **argv) {
                                  (double)(cs.s3d_pairs ? cs.s3d_us_left / cs.s3d_pairs : 0.0f),
                                  (double)(cs.s3d_pairs ? cs.s3d_us_right / cs.s3d_pairs : 0.0f), g_cfg.stereo_list);
                 pvr_c3d_s3d_line((unsigned long)fr, t); /* stereo 3D: the look and the cut (s3d2:) */
-#endif /* SA_3D */
 #ifdef SA_STAMPS
                 if (g_sfield_clock) { /* the logic/draw stamps, per second (the per-field detail is in frames.csv) */
                     const double nf = g_stsec.fields ? (double)g_stsec.fields : 1.0;
                     const double cost = (double)g_stsec.reads * g_stamp_tick_cost;
                     hwlog_printf("stamp: frame %lu t %.3f fields %lu | ms/s run %.1f adv %.1f fix %.1f | per field ms run %.3f adv %.3f fix %.3f"
                                  " | calls run %.2f adv %.2f events %.1f dropped %lu | spin passes per field frame %.2f step %.2f render %.2f"
-                                 " other %.2f | startrender %lu handler %.3f ms | clock reads %.1f a field, %.3f ms/s = %.3f%% of the"
-                                 " emulation\n",
+                                 " other %.2f | startrender %lu handler %.3f ms | level's task %lu calls %.3f ms each | clock reads %.1f"
+                                 " a field, %.3f ms/s = %.3f%% of the emulation\n",
                                  (unsigned long)fr, t, (unsigned long)g_stsec.fields, g_stsec.run / tms / secs, g_stsec.adv / tms / secs,
                                  g_stsec.fix / tms / secs, g_stsec.run / tms / nf, g_stsec.adv / tms / nf, g_stsec.fix / tms / nf,
                                  g_stsec.nrun / nf, g_stsec.nadv / nf, g_stsec.ev / nf, (unsigned long)g_stsec.drop, g_stsec.pass_f / nf,
                                  g_stsec.pass_s / nf, g_stsec.pass_k / nf, g_stsec.pass_o / nf, (unsigned long)g_stsec.sr,
-                                 g_stsec.sr ? g_stsec.sr_ticks / tms / (double)g_stsec.sr : 0.0, g_stsec.reads / nf,
+                                 g_stsec.sr ? g_stsec.sr_ticks / tms / (double)g_stsec.sr : 0.0, (unsigned long)g_stsec.nlvl,
+                                 g_stsec.nlvl ? g_stsec.lvl / tms / (double)g_stsec.nlvl : 0.0, g_stsec.reads / nf,
                                  cost / tms / secs, (emu_total - l_emu) ? 100.0 * cost / (double)(emu_total - l_emu) : 0.0);
                     memset(&g_stsec, 0, sizeof g_stsec);
                 }
@@ -2942,6 +3262,7 @@ int main(int argc, char **argv) {
                 pos_line(fr);
                 hw_pmu_next_set(fr);
             }
+            pvr_c3d_job_line((unsigned long)fr, now_s()); /* the render job: the room its core has left (rjob: frame) */
             l_sh4 = g_prof_sh4; l_aica = g_prof_aica; l_rnd = g_c3d_render_ticks; l_prs = g_c3d_present_ticks;
             l_flip = g_c3d_flip_ticks; l_wait = g_c3d_wait_ticks; l_tex = g_rt_tex; l_tris = g_rt_tris; l_emu = emu_total; l_syncw = g_aica_wait_ticks;
             l_qf = g_aica_qfull_ticks; l_qfp = g_aica_qfull_post_ticks; l_log = logx_total; l_worker = wt;
@@ -2956,11 +3277,11 @@ int main(int argc, char **argv) {
             t_last = now;
             frames_since = 0;
             renders_since = 0;
-            /* The guard gap after the emulated RAM (hwsys.c): changed by a main stack that overflowed or a
-             * guest access past the end of RAM. Memory next to it may be damaged: the run stops. */
+            /* The guard gaps (hwsys.c): the one after the emulated RAM changed by a guest access past its end, the one
+             * below the main stack (offset 4096 on) by a stack that overflowed. The run stops. */
             guard_off = hw_guard_check();
             if (guard_off >= 0) {
-                hwlog_printf("error: main stack overflow or RAM-end overrun into the guard gap (offset %d)\n", guard_off);
+                hwlog_printf("error: %s into the guard gap (offset %d)\n", guard_off < (int)HW_GUARD_BYTES ? "RAM-end overrun" : "main stack overflow", guard_off);
                 hwlog_flush();
             }
             g_hw_phase = ph;
@@ -2999,12 +3320,14 @@ int main(int argc, char **argv) {
     /* ---- end of run ---- */
     g_hw_phase = done ? PH_DONE : PH_EXIT;
     vmu_sd_flush(g_hw_frame, 0, 1); /* a finished save only: one cut short is logged, not written */
+#if SETTINGS_ON
+    update_pause(); /* update.txt, if an answer that came in play changed it; the worker is left alone (hwsys.c's
+                       __libctru_exit keeps its memory mapped until the process ends) */
+#endif
     if (shot_pending) { pvr_c3d_present(1); write_shot_if_ready(g_hw_frame, shot_req_frame, shot_req_suffix); }
-#ifdef SA_3D
     /* stereo 3D: the guard's "trying" taken back (or made "ok") before any screen says it is safe to power off (DONE,
      * or the memory guard's stop); the exit's call (pvr_c3d_exit) then finds nothing to do */
     pvr_c3d_stereo_withdraw();
-#endif /* SA_3D */
     u32 fps60_bad = 0; /* a replay: the 60 fps option's switches made elsewhere or not made (host: datarun_close) */
     u32 lag_bad = 0;   /* a replay: the lag step's decision lines made elsewhere or not made */
     {
@@ -3048,13 +3371,18 @@ int main(int argc, char **argv) {
         hwlog_printf("functier: end frame %lu config %d active %u of %u picks %llu fails %llu\n", (unsigned long)g_hw_frame,
                      g_cfg.functier, (unsigned)recomp_func_active(), (unsigned)g_recomp_func_count,
                      (unsigned long long)g_func_stats.picks, (unsigned long long)g_func_stats.fails);
+        if (g_whole_row_count) { /* the whole functions (core whole.h) */
+            char line[200];
+            if (whole_say(line, sizeof line)) hwlog_printf("%s\n", line);
+        }
         if (g_fast) fast_report(fast_log_line); /* the fast runtime's counters (fast.h) */
         /* core sh4.h cpu_lost_field; the host runner prints the same line */
         hwlog_printf("cpu: lost fields %lu, illegal instructions outside main RAM %lu\n",
                      (unsigned long)cpu_lost_fields(), (unsigned long)g_illegal_out);
-#ifdef SA_3D
         pvr_c3d_stereo_end_line(); /* stereo 3D: the run's s3d: end line */
-#endif /* SA_3D */
+#if HWTEST
+        pvr_c3d_s3d_entries_line(); /* both hardware tests: the 3D entry points' counts, the top command words' summary */
+#endif
         /* vmuclock: the VMU's clock reads (core vmu.h: a replay difference across the clock change may come from them) */
         hwlog_printf("end: frame %lu t %.3f work %.3f excl %.3f sleep %.3f avgfps %.2f hashes %lu/%lu bad %lu pokes %lu"
                      " pokesbad %lu arrivals %lu arrivalsbad %lu fps60bad %lu vmuclock %lu reason %s\n",
@@ -3104,7 +3432,7 @@ int main(int argc, char **argv) {
     }
     if (guard_off >= 0) { /* a fatal error: shown whatever config console says */
         console_restore();
-        shout(31, "Stopped: the memory guard after the\nemulated RAM changed (offset %d):\na main stack overflow or a RAM-end\noverrun.%s\n\n", guard_off,
+        shout(31, "Stopped: a memory guard changed\n(offset %d): a main stack overflow or\na RAM-end overrun.%s\n\n", guard_off,
               g_cfg.log ? " See the log." : "");
         shout(0, "START exits.\n");
         hwlog_flush_all();

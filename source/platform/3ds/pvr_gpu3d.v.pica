@@ -1,5 +1,5 @@
 ; ---- s3d begin: header
-; The 3D build's second vertex program: pvr_gpu.v.pica with marked blocks added (every line between a
+; The second vertex program, for 3D: pvr_gpu.v.pica with marked blocks added (every line between a
 ; "; ---- s3d begin" and its "; ---- s3d end" line; part 4 of tests/s3d_gpu_check.c checks that removing them
 ; gives pvr_gpu.v.pica byte for byte). pvr_c3d.c binds it only for the two eyes of a 3D pair; every other picture, and
 ; the bottom screen, is drawn with pvr_gpu.v.pica exactly as the 2D app draws it.

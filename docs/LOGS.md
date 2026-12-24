@@ -7,6 +7,9 @@ Every file here is in `sdmc:/3ds/sarecomp/`, next to the game files and your sav
 The app keeps no log unless you turn it on: at the first start ("Help improve the game?") or later in the Menu,
 Settings, Log, Session log. The choice takes effect at the next start.
 
+If the game does not start at all, write the line `log=1` into `config.txt` in the same folder (make the file with a
+text editor if there is none). If `settings.txt` there has a `log=` line, change that line instead: it wins.
+
 With the log on, each start writes `log.txt` and keeps the previous one as `log_prev.txt`. It holds:
 
 - the build, the console model, system, kernel and Luma3DS versions, the memory layout;
@@ -18,7 +21,15 @@ With the log on, each start writes `log.txt` and keeps the previous one as `log_
 - after a crash, `crash.txt`.
 
 It never holds your name, friend code, serial number, MAC address, Mii, language, country or Wi-Fi settings: the app
-never reads them. Times count seconds from the start.
+never reads them. For the update check the app asks the system only whether the console is online, and the log's
+`update:` lines record the app's version and the check's result (up to date, newer, offline, no answer and the like,
+with its time). For Update now the app also reads the battery level, whether the charger is in and the SD card's free
+space, and the `update: install` lines record them with the file's size, the start of its SHA-256, the HTTP status
+and the host a download was sent on to, or refused to be sent on to: a GitHub host or, on a network that answers in
+GitHub's place (a Wi-Fi sign-in page, for example), that page's host name. Each request of the download has a line of
+its own: the host's name (never the full address, because GitHub's is signed), the times until the name was found, the
+connection made, its handshake done and the first byte there, the bytes and KB/s, and the result. No line holds your
+internet address or your Wi-Fi network's name. Times count seconds from the start.
 
 ## The bug-report recording
 
@@ -39,7 +50,7 @@ Never attach:
 
 - your save card: `vmu_a1.bin`, `vmu_a1.bak`, `vmu_a1.tmp`, `log_vmu.bin`, `log_prev_vmu.bin`, `replay_vmu.bin`, or
   a run folder's `vmu.bin`;
-- the game: `postpal-main-ram.bin`, the `.gdi` or a track;
+- the game: `postpal-main-ram.bin` or its packed copy, the `.gdi` or a track;
 - the whole `sarecomp` folder.
 
 Delete a run folder's `shots/` if you would rather not share pictures of your game.

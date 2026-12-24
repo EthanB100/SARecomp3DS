@@ -112,6 +112,13 @@ sound RAM go into its queue in order, and the driver's mailbox window is publish
 `audio_hold_ms` of wall time without game time passing (a load) the sound fades and holds. Below half speed the ADX
 feeders cannot keep up, so a channel entering a stream block without new data is muted until data arrives.
 
+When the player leaves the game (HOME, the lid, the Menu) the sound does not wait for that hold (`audio_quiet`; "Quiet" in
+`audio.c`). libctru stops the DSP at HOME and with the lid closed, and starts it again at the very sample where it stood:
+what was queued came back at full level out of silence, a crack. So the worker fades the queue out in place, fills it with
+silence and makes nothing more until the game's first sign of life after the way back; the new sound fades in behind the
+silence. As the sound side stands still meanwhile, its music's rings do not run dry either: before, the music was silent for
+up to a lap of them, 0.19 s, after most visits to the Menu.
+
 Such a session is not repeatable: its engine line ends in ` sound=real`, replay paths refuse it, and every replay,
 including the hardware test's, runs the emulated clock (`fast_audio_clock_real`). So only the app's own `aud:` lines show
 how the real-time clock behaves on a console.
@@ -120,6 +127,8 @@ how the real-time clock behaves on a console.
 
 `SA_FAST=1` (or `SA_FAST_FROM=f`, `SA_FAST_FROM_E=n`) runs fast mode on the host; `SA_FAST_PROVEN=0` turns the proven
 waits off (today's yields, for A/B runs) and `SA_FAST_PROVEN=unsafe` makes any return prove (a negative control whose
-runs must differ); `SA_FAST_OVL_OFF=1` drops the Chao garden's two listed card waits; `SA_MOVIE_NATIVE`,
+runs must differ); `SA_FAST_OVL_OFF=1` drops the Chao garden's two listed card waits; `SA_FAST_EPOINTS=1` makes the frame
+and step waits heads, as `present_early` 2 and 3 do in the 3DS apps (for the gates
+`EXTRA_CFLAGS=-DHOST_FAST_EPOINTS=1`: every line must stay); `SA_MOVIE_NATIVE`,
 `SA_AUDIO_CLOCK=real`, `SA_LOOKUP_PROBE` and the diagnosis switches are listed in [TESTING.md](../TESTING.md). A fast
 run with `SA_FRAMELOG` writes `engine: fast <abi> ...`; `SA_REPLAY` of it runs in fast mode and refuses another abi.

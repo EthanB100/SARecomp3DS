@@ -72,6 +72,15 @@ class Run:
         self.env = self._find(r"^env (\S+)") or ("host" if self.model == "host" else "?")
         self.memtype = self._find(r"^memtype (\d+ \(\S+\))") or "-"
         self.replay_fnv = self._find(r"^replay bytes \d+ fnv (\S+)") or "-"
+        # the sphere query's far triangles (config trifar): "fast: trifar on|off"; a log from before them has no line: off
+        # and the drawing work of a step that is not drawn (config hidden_draw): "fast: hidden on|off", the same
+        # (keymix=1 changes them from picture to picture: a state of its own)
+        self.trifar, self.hidden = (next((r.split()[1] for t, r in self.lines if t == "fast" and
+                                          re.match(rule + " (on|off)$", r)), "off") for rule in ("trifar", "hidden"))
+        for t, r in self.lines:
+            if t == "keymix" and r.startswith("other instruction counts: "):
+                self.trifar, self.hidden = ("mixed" if name in r else old for name, old in
+                                            (("trifar", self.trifar), ("hidden_draw", self.hidden)))
         self.config = self._find(r"^config (.*)$") or "-"
         self.label = label or ("%s/%s" % (self.model, self.env))
         self.tick_hz, self.frames = self._read_csv(os.path.join(path, "frames.csv"))
@@ -97,7 +106,7 @@ class Run:
         with open(p, "r", errors="replace") as f:
             for line in f:
                 line = line.rstrip("\r\n")
-                m = re.match(r"^([A-Za-z_]+): ?(.*)$", line)
+                m = re.match(r"^([A-Za-z_][A-Za-z_0-9]*): ?(.*)$", line)
                 if m:
                     self.lines.append((m.group(1), m.group(2)))
                 elif line.startswith("DONE"):
@@ -136,7 +145,7 @@ class Run:
                 row = {}
                 for k, v in zip(header, parts):
                     try:
-                        row[k] = int(v, 16) if k in ("chash", "pc", "flags") else int(v)
+                        row[k] = int(v, 16) if k in ("chash", "pc", "flags", "topcmd", "mix") else int(v)
                     except ValueError:
                         row[k] = 0
                 rows[row["frame"]] = row
@@ -199,18 +208,35 @@ def overview(runs):
 
 
 def hashes(runs):
+    """The checkpoints' CPU, main RAM and sound RAM hashes. The CPU's has the instruction count in it, which the far
+    triangles change (config trifar): runs in different states of it are compared by their main and sound RAM. The
+    drawing work of a step that is not drawn (config hidden_draw) changes some words of main RAM too that nothing
+    reads: runs in different states of that are compared by their sound RAM."""
     section("State hashes (every 3000 frames) and replay checks")
     frames = sorted(set().union(*[set(r.hashes) for r in runs]))
+    hid = len({r.hidden for r in runs}) > 1
+    mixed = hid or len({r.trifar for r in runs}) > 1
     rows = []
     for f in frames:
         vals = [r.hashes.get(f) for r in runs]
-        present = [v for v in vals if v]
-        agree = "same" if len(set(present)) == 1 else "DIFFER"
+        present = [v[2:] if hid else v[1:] if mixed else v for v in vals if v]
+        agree = ("same sound RAM" if hid else "same RAM" if mixed else "same") if len(set(present)) == 1 else "DIFFER"
         rows.append([f] + [("%s %s %s" % v if v else "-") for v in vals] + [agree] +
                     [" ".join(r.checks.get(f, "-") for r in runs)])
     table(rows, ["frame"] + [r.label for r in runs] + ["runs", "check (vs replay.txt)"])
     ref = runs[0]
     for r in runs[1:]:
+        if r.trifar != ref.trifar or r.hidden != ref.hidden:
+            hid = r.hidden != ref.hidden
+            common = sorted(set(ref.hashes) & set(r.hashes))
+            bad = [f for f in common if ref.hashes[f][1 + hid:] != r.hashes[f][1 + hid:]]
+            print("%s vs %s: %s: other CPU%s hashes and instruction counts are expected; %ssound RAM %s" %
+                  (r.label, ref.label, ", ".join("%s %s and %s" % (k, getattr(r, k), getattr(ref, k)) for k in ("trifar", "hidden")
+                                                 if getattr(r, k) != getattr(ref, k)),
+                   " and main RAM" if hid else "", "" if hid else "main and ",
+                   "DIFFER first at checkpoint %d" % bad[0] if bad else
+                   "equal at all %d common checkpoints" % len(common) if common else "not compared: no common checkpoint"))
+            continue
         common = sorted(set(ref.frames) & set(r.frames))
         first = None
         for f in common:
@@ -224,6 +250,51 @@ def hashes(runs):
             a, b = ref.frames[first], r.frames[first]
             print("%s vs %s: FIRST DIVERGENCE at frame %d (chash %08X/%08X insns %d/%d pc %08X/%08X)" %
                   (r.label, ref.label, first, a["chash"], b["chash"], a["insns"], b["insns"], a["pc"], b["pc"]))
+
+
+def topcmds(runs):
+    """The top screen's command words per field (frames.csv topcmd/topw, the hardware tests since
+    0.5.0) and the s3d: entries / topcmd: end lines: two builds that draw the same pictures send the same words.
+    A field drawn in one run and not in the other is a timing difference (a held render shown a field earlier
+    or later), counted apart; the two runs of the same build on the same day give the spread.
+    From the third run on also: how many pictures have the words of one of the runs before (a top_switch run after a
+    flat one and one in 3D: each of its pictures should be one or the other's)."""
+    if not any("topcmd" in row for r in runs for row in r.frames.values()):
+        return
+    section("Top screen command words per field (topcmd, addresses masked; vs %s)" % runs[0].label)
+    for r in runs:
+        for t, rest in r.lines:
+            if (t == "s3d" and rest.startswith("entries")) or (t == "topcmd" and rest.startswith("end")):
+                print("%s: %s: %s" % (r.label, t, rest))
+    ref = runs[0]
+    for r in runs[1:]:
+        common = sorted(set(ref.frames) & set(r.frames))
+        same = differ = only_ref = only_run = 0
+        first = None
+        for f in common:
+            a, b = ref.frames[f].get("topw", 0), r.frames[f].get("topw", 0)
+            if a and b:
+                if ref.frames[f].get("topcmd") == r.frames[f].get("topcmd") and a == b:
+                    same += 1
+                else:
+                    differ += 1
+                    if first is None:
+                        first = f
+            elif a:
+                only_ref += 1
+            elif b:
+                only_run += 1
+        print("%s vs %s: fields drawn in both %d: same words %d, other words %d%s; drawn only in %s %d, only in %s %d"
+              % (r.label, ref.label, same + differ, same, differ,
+                 " (first at field %d)" % first if first is not None else "", ref.label, only_ref, r.label, only_run))
+    drawn = [{f: (row["topcmd"], row["topw"]) for f, row in r.frames.items() if "topcmd" in row and row.get("topw")}
+             for r in runs]
+    for i, r in enumerate(runs[2:], 2):
+        got, prev = drawn[i], list(zip(runs[:i], drawn[:i]))
+        same = ["the words of %s %d" % (p.label, sum(w.get(f) == v for f, v in got.items())) for p, w in prev]
+        none = [f for f, v in got.items() if all(w.get(f) != v for _, w in prev)]
+        print("%s: %d pictures: %s, of none of them %d%s"
+              % (r.label, len(got), ", ".join(same), len(none), " (first at field %d)" % min(none) if none else ""))
 
 
 def segments(runs, seg, csvdir):
@@ -526,7 +597,8 @@ def crashes(runs, elfs, a2l):
             for a in cand:
                 print("  %08X %s" % (a, sym.get(a, "(no ELF: pass --elf)" if not elf else "?")))
             if "far" in m:
-                print("fault address %08X; 0x07FFxxxx just below 0x08000000 = main stack overflow; compare with sys: ptr" % m["far"])
+                print("fault address %08X; 0x07FFxxxx, just below the heap = main stack overflow; 0x0D001000 and up = past the end of the emulated RAM;"
+                      " compare with sys: ptr" % m["far"])
         if r.hang:
             section("[%s] HANG" % r.label)
             for l in r.hang.splitlines():
@@ -618,6 +690,7 @@ def main():
             elfs[r.build + "#path"] = cand
     overview(runs)
     hashes(runs)
+    topcmds(runs)
     segments(runs, a.seg, a.csv)
     worst(runs, a.worst, elfs)
     summaries(runs)

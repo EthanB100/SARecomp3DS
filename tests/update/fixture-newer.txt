@@ -1,0 +1,6 @@
+sarecomp3ds-update 1 test
+seq 11
+game sarecomp3ds 0.3.1 37650000 0d79adef63d28860fa3f281f83cbcc59f8bec3cd15e409bef635c7cdc795745f v0.3.1/sarecomp3ds.cia
+game sarecomp3ds-3d 0.3.1 37650000 648427fb28976bbef327caafd3049e421eb418db5db5c7b6ee3be36132d5e3ac v0.3.1-3d/sarecomp3ds-3d.cia
+end
+sig k1 VGqdzmK6grT9cHtseW2KgKy98KiaX2fXdA3RVSaXbSKfaOeFFfahasxI1G9CJJNow22K28s/kUZv1O/Oalw9CA==

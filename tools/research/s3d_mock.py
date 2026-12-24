@@ -12,7 +12,7 @@ usage:
   python -I tools/research/s3d_mock.py depth IN_DIR FIELD X,Y[;X,Y...]
       the 1/w of the depth buffer and the owner polygon at frame pixels (median of a 5x5 box).
   python -I tools/research/s3d_mock.py compare DS_L DS_R HOST_L HOST_R "NAME=X0,Y0,X1,Y1[@WANT][;...]"
-      the 3D build's check against the host: DS_L / DS_R a pair of the hardware test's shots
+      the 3DS's 3D check against the host: DS_L / DS_R a pair of the hardware test's shots
       (fNNNNNN.bmp and fNNNNNN_r.bmp), HOST_L / HOST_R the host's eyes of the same field (any size: scaled to the
       shots' size, 400x240 stretched). For each named crop (shot coordinates) the offset R - L, the best horizontal
       match to a quarter pixel, in the 3DS pair and in the host pair; WANT: a number (the offset wanted within 0.5 px

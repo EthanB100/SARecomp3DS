@@ -24,7 +24,12 @@
 #include "core/natives/ninja_native.h"
 #include "core/sh4_ops.h"
 #include "core/natives/native_common.h"
-#include "core/natives/walkcf.h" /* the list walks in closed form: the host's proof hooks (empty on the 3DS) */
+#include "core/natives/walkcf.h" /* the searches in closed form: the host's proof hooks (empty on the 3DS) */
+#include "core/natives/routines.h" /* the small routines answered with less work (g_routines) */
+#include "core/natives/pieces.h"
+#include "core/keymix.h"           /* KEYMIX_BUILT: the doors of a mixed run */
+#include "core/fast/fast.h"        /* g_fast */
+#include "core/whole.h"            /* the called forms */
 #ifndef __3DS__
 #include "platform/host/dnstats.h" /* SA_DN_STATS (host only) */
 #define DNX(...) __VA_ARGS__
@@ -66,13 +71,15 @@ static u32 g_gn_test_rng = 7;
 /* Host profiling (SA_GAME_NATIVE_STATS=1): instructions per block. */
 enum { GN_WAIT, GN_LISTA, GN_LISTB, GN_SEARCH, GN_POLL, GN_FILL, GN_COPY, GN_SCAN, GN_LERP, GN_POLY, GN_BSEARCH,
        GN_PRS, GN_LISTC, GN_KEYS, GN_CULL, GN_NORMALS, GN_TREE, GN_LISTD, GN_LISTE, GN_VMUWAIT, GN_CWA, GN_CWB,
-       GN_COUNT };
+       GN_PATH, GN_RANGE, GN_PAIRS, GN_HEAD, GN_HCOPY, GN_STATE, GN_SPRITE, GN_PIECES, GN_COUNT };
 #ifndef __3DS__
 static const char *const k_gn_name[GN_COUNT] = {
     "wait 8C641F98", "list 8C028FA6", "list 8C02901C", "search 8C64E6EE", "poll 8C051794", "fill 8C107E0E",
     "copy 8C652480", "scan 8C664A3C", "lerp 8C055E54", "poly 8C10FAD4", "bsearch 8C03FEC6", "prs 8C04C5E0",
     "list 8C02D2EE", "keys 8C057C1C", "cull 8C09133E", "normals 8C0565A4", "tree 8C056678", "list 8C028C5E",
-    "list 8C029B58", "vmu wait (13 loops)", "cw loop 1 8C028F6A", "cw loop 2 8C029010"};
+    "list 8C029B58", "vmu wait (13 loops)", "cw loop 1 8C028F6A", "cw loop 2 8C029010",
+    "path 8C089738", "range 8C09190C", "pairs 8C0342E0", "header 8C654DA0", "hd copy 8C655560", "state 8C605568",
+    "sprite 8C63EEB4", "pieces 8C02907A"};
 static u64 g_gn_insns[GN_COUNT];
 #define GN_STAT(id, n) (g_gn_insns[id] += (u64)(n))
 static void gn_report(void) {
@@ -781,6 +788,14 @@ static void gn_search(Sh4 *restrict c) {
     u32 *const r = c->r;
     if (pc == SR_NEXT) goto next;
     for (;;) {
+        if (RT_ON(RTN_FIND) && !TEST_EXIT()) {      /* the records before the one wanted (routines.h) */
+            const u32 n = rt_other(c, left);
+            RT_NOTE(RTN_FIND, 13 * n);
+            if (n) {
+                left -= (s32)(13 * n);
+                RT_CMP(RTN_FIND, c, SR_HEAD, left);
+            }
+        }
         SEG(SR_HEAD, 10);
         r[1] = (((r[7] << 4) + r[7]) << 2) + r[4];
         r[3] = r[7];
@@ -969,7 +984,8 @@ out:
  *   8C652480  mov.l @r5+,r0 ; dt r6 ; mov.l r0,@r4 ; bf/s 8C652480 ; add #4,r4
  *
  * 5 instructions per word. The destination may be the store queue or a
- * register; such words take mem_w32 one by one. */
+ * register; such words take mem_w32 one by one. Into and out of video
+ * memory: rt_words (routines.h). */
 #define CP_HEAD 0x8C652480u
 
 static void gn_copy(Sh4 *restrict c) {
@@ -999,6 +1015,17 @@ static void gn_copy(Sh4 *restrict c) {
                 if (t) { pc = 0x8C65248Au; goto out; }
                 continue;
             }
+            if (m > 1 && RT_ON(RTN_COPY) && !TEST_EXIT()) {
+                const u32 n = rt_words(c, left, m);
+                RT_NOTE(RTN_COPY, 5 * n);
+                if (n) {
+                    left -= (s32)(5 * n);
+                    pc = r[6] ? CP_HEAD : 0x8C65248Au;
+                    RT_CMP(RTN_COPY, c, pc, left);
+                    if (!r[6]) goto out;
+                    continue;
+                }
+            }
         }
         r[0] = mem_read32(r[5]);
         r[5] += 4;
@@ -1022,7 +1049,9 @@ out:
  *
  *   8C664A3C  cmp/eq r4,r5 ; bf 8C664A46
  *   8C664A40  mov.w @r6,r2 ; and r7,r2 ; mov.w r2,@r6
- *   8C664A46  add #24,r5 ; cmp/hs r1,r5 ; bf/s 8C664A3C ; add #24,r6 */
+ *   8C664A46  add #24,r5 ; cmp/hs r1,r5 ; bf/s 8C664A3C ; add #24,r6
+ *
+ * The passes without a hit: rt_misses (routines.h). */
 #define SC_HEAD 0x8C664A3Cu
 #define SC_HIT  0x8C664A40u
 #define SC_STEP 0x8C664A46u
@@ -1036,6 +1065,14 @@ static void gn_scan(Sh4 *restrict c) {
     if (pc == SC_HIT) goto hit;
     if (pc == SC_STEP) goto step;
     for (;;) {
+        if (RT_ON(RTN_SCAN) && !TEST_EXIT()) {
+            const u32 n = rt_misses(c, left);
+            RT_NOTE(RTN_SCAN, 6 * n);
+            if (n) {
+                left -= (s32)(6 * n);
+                RT_CMP(RTN_SCAN, c, SC_HEAD, left);
+            }
+        }
         SEG(SC_HEAD, 2);
         left -= 2;
         if (r[4] != r[5]) { SET_T(c, 0); goto step; }
@@ -1157,52 +1194,6 @@ out:
     GN_EXIT(GN_POLY);
 }
 
-/* ---- 0x8C03FEC6: binary search over 16-byte keys (motion key lookup) ------
- *
- *   8C03FEC6  mov r5,r7 ; add r14,r7 ; shlr r7 ; mov r7,r0 ; nop ; shll2 r0 ;
- *             shll2 r0 ; mov.l @(r0,r4),r0 ; cmp/hs r0,r1 ; bf 8C03FEDE
- *   8C03FEDA  bra 8C03FEE0 ; mov r7,r14
- *   8C03FEDE  mov r7,r5
- *   8C03FEE0  mov r5,r3 ; sub r14,r3 ; add #-1,r3 ; mov #0,r2 ; cmp/hi r2,r3 ;
- *             bt 8C03FEC6 */
-#define BS_BODY 0x8C03FEC6u
-#define BS_TEST 0x8C03FEE0u
-
-static void gn_bsearch(Sh4 *restrict c) {
-    const s32 left0 = c->slice_left;
-    s32 left = left0;
-    u32 pc = c->pc;
-    u32 *const r = c->r;
-    if (pc == BS_BODY) goto body;
-    for (;;) {
-        SEG(BS_TEST, 6);
-        r[3] = r[5] - r[14] - 1u;
-        r[2] = 0;
-        left -= 6;
-        if (r[3] == 0) { SET_T(c, 0); pc = 0x8C03FEECu; goto out; }
-        SET_T(c, 1);
-        BACK(BS_BODY, 0x8C03FEEAu);
-    body:
-        SEG(BS_BODY, 10);
-        r[7] = (r[5] + r[14]) >> 1;
-        r[0] = mem_read32((r[7] << 4) + r[4]);
-        left -= 10;
-        if (r[1] >= r[0]) {
-            SET_T(c, 1);
-            SEG(0x8C03FEDAu, 2);
-            r[14] = r[7];
-            left -= 2;
-        } else {
-            SET_T(c, 0);
-            SEG(0x8C03FEDEu, 1);
-            r[5] = r[7];
-            left -= 1;
-        }
-    }
-out:
-    GN_EXIT(GN_BSEARCH);
-}
-
 /* ---- 0x8C04C5E0: PRS decompression (r4 = source, r5 = destination) --------
  *
  *   8C04C5E0  push r9, r8 ; r9 = FFFFFF00 ; r8 = FFFFE000 ; r6 = control byte ;
@@ -1221,7 +1212,10 @@ out:
  *   8C04C66E  pop r8, r9 ; mov r5,r0 ; rts ; sub r3,r0
  *
  * "bit" is dt r7 ; bf/s +12 ; shlr r6, plus mov.b @r4+,r6 ; mov #8,r7 ;
- * shlr r6 when r7 runs out: 3 or 6 instructions, known from r7 beforehand. */
+ * shlr r6 when r7 runs out: 3 or 6 instructions, known from r7 beforehand.
+ *
+ * Whole tokens: rt_prs (routines.h). The steps here take the routine's ends, what is
+ * left of a slice, and what rt_prs declines. */
 #define PRS_ENTRY 0x8C04C5E0u
 #define PRS_LIT   0x8C04C5F4u
 #define PRS_BITA  0x8C04C5FAu
@@ -1299,6 +1293,14 @@ lit:
 
 bita:
     for (;;) {
+        if (RT_ON(RTN_PRS) && !TEST_EXIT()) {      /* token after token (routines.h); what it leaves goes on below */
+            u32 to = PRS_BITA;
+            const s32 n = RT_PRS(c, left, &to);
+            RT_NOTE(RTN_PRS, (u32)n);
+            left -= n;
+            if (to == PRS_COPY) goto copy;
+            if (to == PRS_LONG) goto lng;
+        }
         {
             const u32 n = prs_bit_len(r[7]) + 1;   /* bit ; bt 8C04C5F4 */
             SEG(PRS_BITA, n);
@@ -1423,109 +1425,132 @@ out:
     GN_EXIT(GN_PRS);
 }
 
-/* ---- The key searches in closed form (game_native.h g_walkcf_on) ----------------------------------------------------
+/* ---- The searches in closed form (game_native.h g_walkcf_on) --------------------------------------------------------
  *
- * gn_listc and gn_liste below walk a list (next at +0, key at +8) for a wanted key. Node by node a pass is the head
- * (3 instructions: the key into the key register, compared with the wanted one; equal: T = 1, found) and the
- * continue point (3: the link into the pointer register, tested; zero: T = 1, the list's end; else T = 0 and the
- * backward branch to the head, which calls idle_check). In closed form a run is one host loop over the nodes
- * (wcf_keylist) and one write of what the walk leaves. It is given only when all of these hold; otherwise nothing has
- * been written and the walk runs node by node from the entry, so a decline is the node-by-node code exactly:
- *   - the walk's bit in g_walkcf_on; not a census build (WCF_ALLOWED: it hooks every pass); not a random test exit;
- *   - every node the walk reads lies in main RAM inside one mirror (ram_in; there mem_read32 is a plain load): a node
- *     elsewhere is read by the node-by-node code, whose slow path may have side effects;
- *   - at most WCF_MAX backward branches: a list that ends within them has distinct nodes (each step depends only on
- *     the node and RAM does not change), so the pointer register differs at every branch and the idle detector can
- *     neither match nor stop the walk;
- *   - the whole walk fits the slice (so the node-by-node walk would not have left inside it; the scan stops at the
- *     first node the slice could not reach);
- *   - the first backward branch resets the idle detector (idle_resets: nothing in the walk changes its target or
- *     the store count before that branch), or the walk has no backward branch (then the detector is not touched).
- * The attempt is made once a run, at either entry, before anything is charged: e = 0 the head, e = 1 the continue
- * entry (node 0's key was compared before this run: only its link is read). With m backward branches:
- *   found at node q (q >= e):     cost 6q + 3 - 3e; key register = the key, pointer = node q, T = 1; m = q
- *   the list ends after L nodes:  cost 6L - 3e; key register = the key of node L - 1 (unchanged when e = 1 and
- *                                 L = 1: no key was read), pointer = 0, T = 1; m = L - 1
- * and the idle detector as idle_after leaves it, its snapshot (m >= 5) holding branch j's key register (the key of
- * node j - 1), pointer (node j) and T = 0. Every other register, the store count, stop and irq_dirty are untouched.
- * The answer hands over where the node-by-node code goes on with its own slice tests: gn_listc's found exit and its
- * list-end tail, gn_liste's found tail and its list-end exit. The host's proof instruments and counters: walkcf.h.
- * The switch g_walkcf_on is defined in walkcf.c. */
-typedef struct WcfKey { u32 node, key, m, sp, sk; int found; } WcfKey;
+ * Five loops below look through data and store nothing: gn_listc and gn_liste walk a list for a key, gn_listd an array,
+ * gn_keys runs along two streams of motion keys, gn_bsearch halves a table. In closed form a run is one host loop over the
+ * words themselves and one write of what the game's loop leaves: its registers, T, the instruction count and the idle
+ * detector after its backward branches. It is given only when all of these hold; otherwise nothing has been written and the
+ * loop runs pass by pass from the entry (the gn_*_steps), so a decline is the pass-by-pass code exactly:
+ *   - the search's bit in g_walkcf_on; not a census build (WCF_ALLOWED: it hooks every pass); not a random test exit;
+ *   - every word read lies in main RAM, in the mirror the run starts in (there mem_read32 is a plain load);
+ *   - at most about WCF_MAX backward branches: a list that ends within them has distinct nodes (each step depends only on the
+ *     node and RAM does not change), and the other searches move a register at every pass, so no two branches see the same
+ *     registers and the idle detector can neither match nor stop the loop;
+ *   - the whole run fits the slice, the few instructions after the loop that the native also answers included;
+ *   - the first backward branch resets the idle detector (idle_resets: nothing in the loop changes its target or the
+ *     store count before that branch), or there is none (then the detector is not touched).
+ * One attempt a run, at the entry (e = 0 the loop's head, 1 its other entry). m: the backward branches taken; the detector's
+ * snapshot (m >= 5) holds the registers of branch j, every fourth from the first (idle_after). Every register not named, the
+ * store count, stop and irq_dirty are untouched. The host's proof instruments and counters: walkcf.h. The switch
+ * g_walkcf_on is defined in walkcf.c. */
+#define WCF_LEAVE_AT(id, to, cost) do { \
+    c->pc = (to); \
+    c->slice_left -= (cost); \
+    NATIVE_INSNS(c, (cost)); \
+    GN_STAT(id, (cost)); \
+} while (0)
+/* The exit to a PC of the game's own code after the loop: no return address, so the return links have nothing for it, and
+ * its front-cache slot is a constant. */
+#define WCF_EXIT(id, to, cost) do { WCF_LEAVE_AT(id, to, cost); RECOMP_NEXT(c); } while (0)
 
-/* The list from p searched for want, at most cap backward branches; skip: the continue entry (p's key is not read);
- * key0: the key register at entry. 0: answered (*o); WCF_D_MEMORY: a node outside main RAM; WCF_D_CAP: more than cap
- * branches. Nothing is written but *o. */
-FORCEINLINE int wcf_keylist(u32 p, const u32 want, const u32 key0, int skip, const u32 cap, WcfKey *o) {
-    u32 m = 0, sp = 0, sk = 0, k = key0, nx;
-    for (;;) {
-        if (UNLIKELY(!ram_in(p, skip ? 4u : 12u))) return WCF_D_MEMORY;
-        const u8 *n = MEM_RAM_PTR(p);
-        if (!skip) {
-            memcpy(&k, n + 8, 4);
-            if (k == want) { o->found = 1; break; }
-        }
-        skip = 0;
-        memcpy(&nx, n, 4);
-        if (!nx) { o->found = 0; break; }
-        if (UNLIKELY(m == cap)) return WCF_D_CAP;
-        m++;
-        if ((m & 3u) == 1u) { sp = nx; sk = k; }   /* branches 1, 5, 9, ...: the detector's snapshot passes */
-        p = nx;
-    }
-    o->node = p;
-    o->key = k;
-    o->m = m;
-    o->sp = sp;
-    o->sk = sk;
-    return 0;
+/* The attempt is not made (the switch, a test exit): counted, nothing touched. called: a constant, the search is called from a
+ * whole function (gc_listd below; whole.h WHOLE_KEY). */
+#define WCF_OFF(bit) (UNLIKELY(!(g_walkcf_on & (bit)) || !WCF_ALLOWED || TEST_EXIT()))
+#define WCF_OFF_IN(bit, called) \
+    ((called) ? UNLIKELY(!WHOLE_KEY(g_walkcf_on & (bit)) || !WCF_ALLOWED || TEST_EXIT()) : WCF_OFF(bit))
+
+#ifndef __3DS__
+/* SA_DN_STATS (host): a run answered in closed form, counted as the walk itself counts one. w: the walk's DN_W index;
+ * ptr0, ptr: its pointer before and after; x: 1 found, 2 the end. */
+static inline void wcf_dn(const Sh4 *c, int w, u32 next, u32 ptr0, u32 to, u32 ptr, u32 nodes, u32 m, int x, s32 cost) {
+    dn_walk_enter(w, c->pc, next, next, ptr0);
+    if (m) { DN_W(w, DN_WFB); DN_W(w, DN_WFBRESET); DN_WADD(w, DN_WBACK, m); }
+    dn_walk_exit(w, c, to, ptr, nodes, x, cost);
 }
+#endif
 
-/* One attempt at a key search's entry: walk w (WCF_W_*, also its DN_W index), bit its switch bit, e the entry, head
- * the head PC, rp / rk / rw the pointer, key and wanted-key registers, found_pc / end_pc where the answer hands over.
- * Returns 1 (found) or 2 (the list's end) with the answer written, *pleft charged and *pm = m; 0: nothing written. */
-FORCEINLINE int wcf_keytry(Sh4 *restrict c, const int w, const int bit, const int e, const u32 head, const int rp,
-                           const int rk, const int rw, s32 *pleft, u32 *pm, const u32 found_pc, const u32 end_pc) {
+/* gn_listc and gn_liste: the list (link at +0, key at +8) from the pointer rp on, searched for the key in rw; rk: the
+ * register a key is read into. A pass is the head (3: the key read and compared; equal: T = 1, found) and the other entry
+ * (3: the link into rp; zero: T = 1, the list's end; else T = 0 and the branch to the head). At e = 1 the first node's key was
+ * compared before this run and only its link is read.
+ *   found at a node:   6m + 3 - 3e, rk = the key, rp = the node
+ *   the list's end:    6m + 6 - 3e, rk = the last node's key (as it was when no key was read), rp = 0
+ * and what follows the loop: gn_listc found: nothing; its end: r0 = 0 ; rts (2). gn_liste found: r5 = r10 ; bra (2); its end:
+ * nothing. The snapshot of branch j: rk = the key of the node it leaves, rp = the node it goes to, T = 0.
+ * Four nodes a round, so that one copy of the four keeps the node the snapshot needs (sq). Returns 1 (found) or 2 (the
+ * end) with everything written but the PC, the slice and the counters, and the cost; 0: declined. */
+#define WCF_ROUNDS (WCF_MAX / 4u + 1u)
+#define WCF_KEY_NODE(i) \
+        o = p - base; \
+        if (UNLIKELY(o >= WCF_LIST_TOP)) { WCF_LEAVE(); m = (i); goto outside; } \
+        if ((i) == 1) sq = q; \
+        q = h + o; \
+        if (UNLIKELY(wcf_rd(q + 8) == want)) { WCF_LEAVE(); m = (i); goto found; } \
+        p = wcf_rd(q)
+FORCEINLINE int wcf_keylist(Sh4 *restrict c, const int w, const int bit, const u32 head, const u32 next, const int rp,
+                            const int rk, const int rw, const int called, s32 *pcost) {
     u32 *const r = c->r;
-    const s32 left = *pleft;
+    const int e = c->pc == next;
     WCX(wcf_run(w, e));
-    if (!((g_walkcf_on & bit) && WCF_ALLOWED && !TEST_EXIT())) {
-        WCX(wcf_decline(w, e, WCF_D_SWITCH, c, NULL));
-        return 0;
-    }
+    if (WCF_OFF_IN(bit, called)) { WCX(wcf_decline(w, e, WCF_D_SWITCH, c, NULL)); return 0; }
     WCF_ENTRY();
-    /* the scan's bound: WCF_MAX; the branches the slice can hold (each costs at least 6 instructions); none when the
-     * first one would not reset the detector */
-    u32 cap = WCF_MAX;
-    int capwhy = WCF_D_CAP;
-    if (NOFIT((u32)left / 6u < cap)) { cap = (u32)left / 6u; capwhy = WCF_D_SLICE; }
-    if (!idle_resets(c, head)) { cap = 0; capwhy = WCF_D_DETECTOR; }
-    WcfKey a;
-    int why = wcf_keylist(r[rp], r[rw], r[rk], e, cap, &a);
-    if (why == WCF_D_CAP) why = capwhy;
-    if (!why) {
-        const s32 cost = (s32)(6u * a.m + (a.found ? 3u : 6u)) - 3 * e + WCF_PLANT(3);
-        if (FITS(left >= cost) || WCF_PLANT(1)) {
-            WCF_REF(cost);
-            if (a.m) {
-                if (idle_after(c, head, a.m)) {   /* the snapshot of branch j: its key register, pointer and T = 0 */
-                    c->idle_snap[rk] = a.sk;
-                    c->idle_snap[rp] = a.sp ^ (u32)WCF_PLANT(2);
-                    c->idle_snap[16] &= ~1u;
-                }
-                DNX(DN_W(w, DN_WFB); DN_W(w, DN_WFBRESET); DN_WADD(w, DN_WBACK, a.m);)
-            }
-            r[rk] = a.key;
-            r[rp] = a.found ? a.node : 0u;
-            SET_T(c, 1);
-            *pleft = left - cost;
-            *pm = a.m;
-            WCX(wcf_answer(w, e, WCF_CELL(w, e, !a.found, a.m), a.m + 1u, cost));
-            WCF_CMP(w, WCF_CELL(w, e, !a.found, a.m), a.found ? found_pc : end_pc, left - cost, cost);
-            return a.found ? 1 : 2;
-        }
-        why = WCF_D_SLICE;
+    const u8 *const h = g_ram_arr, *q = h, *sq = h;
+    const u32 want = r[rw], base = r[rp] & 0xFF000000u;
+    u32 p = r[rp], key = want, m, o, round = WCF_ROUNDS;
+    int x, why = WCF_D_MEMORY;
+    s32 cost;
+    if (UNLIKELY(!MEM_RAM(p))) goto decline;
+    if (e) {
+        o = p - base;
+        if (UNLIKELY(o >= WCF_LIST_TOP)) goto decline;
+        q = h + o;
+        p = wcf_rd(q);
+        goto one;
     }
+    do {
+        WCF_KEY_NODE(0);
+    one:
+        WCF_KEY_NODE(1);
+        WCF_KEY_NODE(2);
+        WCF_KEY_NODE(3);
+    } while (LIKELY(--round));
+    why = WCF_D_CAP;
+    goto decline;
+outside: /* the list's end, or a node the plain loads do not cover */
+    if (UNLIKELY(p)) goto decline;
+    m += 4u * (WCF_ROUNDS - round) - 1u;     /* the last link is no branch */
+    key = e && !m ? r[rk] : wcf_rd(q + 8);
+    cost = (s32)(6u * m) + 6 + (w == WCF_W_LISTC ? 2 : 0);
+    x = 2;
+    goto fits;
+found:
+    m += 4u * (WCF_ROUNDS - round);
+    cost = (s32)(6u * m) + 3 + (w == WCF_W_LISTE ? 2 : 0);
+    x = 1;
+fits:
+    cost += WCF_PLANT(3) - 3 * e;
+    if (NOFIT(c->slice_left < cost) && !WCF_PLANT(1)) { why = WCF_D_SLICE; goto decline; }
+    if (UNLIKELY(m && !idle_resets(c, head))) { why = WCF_D_DETECTOR; goto decline; }
+    WCF_REF(cost);
+    if (LIKELY(m) && idle_after(c, head, m)) {
+        c->idle_snap[rk] = wcf_rd(sq + 8);
+        c->idle_snap[rp] = wcf_rd(sq) ^ (u32)WCF_PLANT(2);
+        c->idle_snap[16] &= ~1u;
+    }
+    DNX(wcf_dn(c, w, next, r[rp], x == 1 && w == WCF_W_LISTC ? 0x8C02D304u : x == 1 || w == WCF_W_LISTE ? 0x8C029BA6u : c->pr, p,
+               m + 1u - (u32)e, m, x, cost);)
+    if (!WCF_PLANT(4)) r[rk] = key;
+    r[rp] = p;
+    SET_T(c, 1);
+    if (w == WCF_W_LISTC && x == 2 && !WCF_PLANT(5)) r[0] = 0;
+    if (w == WCF_W_LISTE && x == 1 && !WCF_PLANT(5)) r[5] = r[10];
+    WCX(wcf_answer(w, e, WCF_CELL(w, e, x - 1, m), m + 1u, cost); wcf_fam(w, cost);)
+    WCF_CMP(w, WCF_CELL(w, e, x - 1, m), w == WCF_W_LISTE ? 0x8C029BA6u : x == 1 ? 0x8C02D304u : c->pr,
+            c->slice_left - cost, cost);
+    *pcost = cost;
+    return x;
+decline:
     WCF_DECL(w, e, why);
     return 0;
 }
@@ -1538,22 +1563,12 @@ FORCEINLINE int wcf_keytry(Sh4 *restrict c, const int w, const int bit, const in
 #define LC_HEAD 0x8C02D2EEu
 #define LC_NEXT 0x8C02D2F4u
 
-static void gn_listc(Sh4 *restrict c) {
+static __attribute__((noinline)) void gn_listc_steps(Sh4 *restrict c) {
     const s32 left0 = c->slice_left;
     s32 left = left0;
     u32 pc = c->pc;
     u32 *const r = c->r;
     DNX(u32 dn_nodes = 0, dn_back = 0; int dn_x = 0; dn_walk_enter(0, pc, LC_NEXT, LC_NEXT, r[1]);)
-    {   /* the closed form (above): found leaves at 0x8C02D304, the list's end goes on in the walk's own tail */
-        u32 m;
-        const int e = pc == LC_NEXT;
-        const int x = wcf_keytry(c, WCF_W_LISTC, WCF_LISTC, e, LC_HEAD, 1, 0, 5, &left, &m, 0x8C02D304u, 0x8C02D2FAu);
-        if (x) {
-            DNX(dn_nodes = m + 1u - (u32)e;)
-            if (x == 1) { pc = 0x8C02D304u; DNX(dn_x = 1;) goto out; }
-            goto end;
-        }
-    }
     if (pc == LC_NEXT) goto next;
     for (;;) {
         SEG(LC_HEAD, 3);
@@ -1568,7 +1583,6 @@ static void gn_listc(Sh4 *restrict c) {
         left -= 3;
         if (r[1] == 0) {
             SET_T(c, 1);
-        end:
             SEG(0x8C02D2FAu, 2);
             r[0] = 0;
             pc = c->pr;
@@ -1586,6 +1600,14 @@ out:
     GN_EXIT(GN_LISTC);
 }
 
+static void gn_listc(Sh4 *restrict c) {
+    s32 cost;
+    const int x = wcf_keylist(c, WCF_W_LISTC, WCF_LISTC, LC_HEAD, LC_NEXT, 1, 0, 5, 0, &cost);
+    if (LIKELY(x == 1)) WCF_EXIT(GN_LISTC, 0x8C02D304u, cost);
+    if (LIKELY(x)) { WCF_LEAVE_AT(GN_LISTC, c->pr, cost); RECOMP_RET(c); }
+    RECOMP_MUSTTAIL return gn_listc_steps(c);
+}
+
 /* ---- 0x8C028C5E / 0x8C029B58: two more searches of the same kind ----------
  *
  *   8C028C5E  mov.l @(4,r6),r3 ; mov.l @(8,r5),r2 ; cmp/eq r2,r3 ; bf 8C028C6A
@@ -1598,7 +1620,7 @@ out:
 #define LD_HEAD 0x8C028C5Eu
 #define LD_NEXT 0x8C028C6Au
 
-static void gn_listd(Sh4 *restrict c) {
+static __attribute__((noinline)) void gn_listd_steps(Sh4 *restrict c) {
     const s32 left0 = c->slice_left;
     s32 left = left0;
     u32 pc = c->pc;
@@ -1636,31 +1658,90 @@ static void gn_listd(Sh4 *restrict c) {
     }
 out:
     DNX(dn_walk_exit(2, c, pc, r[6], dn_nodes, dn_x, left0 - left);)
+    WCX(wcf_fam(WCF_W_LISTD, left0 - left);)
     GN_EXIT(GN_LISTD);
+}
+
+/* In closed form: an entry is 12 bytes, its key at +4; the wanted key is the word at r5 + 8. n0 = the entries the counter
+ * r4 allows (at least one); at e = 1 the first one's key was compared before this run.
+ *   found at entry i:   8i + 6 - 4e, m = i: r4 -= i, r6 += 12i, r2 = r3 = the key, r7 = 1, T = 1
+ *   none:               8 n0 - 4e, m = n0 - 1: r4 -= n0, r6 += 12 n0, r3 = the last key read, r2 = the wanted one, T = 0
+ * The snapshot of branch j: r4 - j, r6 + 12j, r3 = the key before it, r2 = the wanted one, T = 1. Returns 1 with everything
+ * written but the PC, the slice and the counters, and the cost; 0: declined. */
+FORCEINLINE int wcf_array(Sh4 *restrict c, const int called, s32 *pcost) {
+    u32 *const r = c->r;
+    const int e = c->pc == LD_NEXT;
+    int why;
+    WCX(wcf_run(WCF_W_LISTD, e));
+    if (WCF_OFF_IN(WCF_LISTD, called)) { WCX(wcf_decline(WCF_W_LISTD, e, WCF_D_SWITCH, c, NULL)); return 0; }
+    WCF_ENTRY();
+    const u32 n0 = (s32)(r[4] - 1u) > 0 ? r[4] : 1u, a = r[6] + (e ? 16u : 4u), o = a & (RAM_SIZE - 1u);
+    u32 n = n0 - (u32)e, want = r[2], key = r[3];
+    const u8 *const h = g_ram_arr + o, *q = h;
+    if (LIKELY(n)) {
+        why = WCF_D_CAP;
+        if (UNLIKELY(n0 > WCF_MAX + 1u)) goto decline;
+        why = WCF_D_MEMORY;
+        if (UNLIKELY(!MEM_RAM(a) || o + 12u * n > RAM_SIZE || !ram_in(r[5] + 8u, 4))) goto decline;
+        want = wcf_rd(MEM_RAM_PTR(r[5] + 8u));
+        do {
+            key = wcf_rd(q);
+            if (key == want) break;
+            q += 12;
+        } while (--n);
+    }
+    {
+        const int found = n != 0;
+        const u32 i = n0 - n, m = found ? i : n0 - 1u;
+        const s32 cost = (s32)(8u * i) + (found ? 6 : 0) - 4 * e + WCF_PLANT(3);
+        why = WCF_D_SLICE;
+        if (NOFIT(c->slice_left < cost) && !WCF_PLANT(1)) goto decline;
+        why = WCF_D_DETECTOR;
+        if (UNLIKELY(m && !idle_resets(c, LD_HEAD))) goto decline;
+        WCF_REF(cost);
+        if (m) {
+            const u32 j = idle_after(c, LD_HEAD, m);
+            if (j) {
+                c->idle_snap[4] -= j;
+                c->idle_snap[6] += 12u * j + (u32)WCF_PLANT(2);
+                c->idle_snap[3] = wcf_rd(h + 12u * (j - 1u - (u32)e));
+                c->idle_snap[2] = want;
+                c->idle_snap[16] |= 1u;
+            }
+        }
+        DNX(const u32 ptr0 = r[6];)
+        r[2] = want;
+        if (!WCF_PLANT(4)) r[3] = key;
+        r[4] -= i;
+        r[6] += 12u * i;
+        if (found && !WCF_PLANT(5)) r[7] = 1;
+        SET_T(c, found);
+        DNX(wcf_dn(c, WCF_W_LISTD, LD_NEXT, ptr0, 0x8C028C72u, r[6], i + (u32)found - (u32)e, m, 2 - found, cost);)
+        WCX(wcf_answer(WCF_W_LISTD, e, WCF_CELL(WCF_W_LISTD, e, !found, m), i + (u32)found, cost); wcf_fam(WCF_W_LISTD, cost);)
+        WCF_CMP(WCF_W_LISTD, WCF_CELL(WCF_W_LISTD, e, !found, m), 0x8C028C72u, c->slice_left - cost, cost);
+        *pcost = cost;
+        return 1;
+    }
+decline:
+    WCF_DECL(WCF_W_LISTD, e, why);
+    return 0;
+}
+
+static void gn_listd(Sh4 *restrict c) {
+    s32 cost;
+    if (LIKELY(wcf_array(c, 0, &cost))) WCF_EXIT(GN_LISTD, 0x8C028C72u, cost);
+    RECOMP_MUSTTAIL return gn_listd_steps(c);
 }
 
 #define LE_HEAD 0x8C029B58u
 #define LE_NEXT 0x8C029BA0u
 
-static void gn_liste(Sh4 *restrict c) {
+static __attribute__((noinline)) void gn_liste_steps(Sh4 *restrict c) {
     const s32 left0 = c->slice_left;
     s32 left = left0;
     u32 pc = c->pc;
     u32 *const r = c->r;
     DNX(u32 dn_nodes = 0, dn_back = 0; int dn_x = 0; dn_walk_enter(1, pc, LE_NEXT, LE_NEXT, r[4]);)
-    {   /* the closed form (above gn_listc): found goes on in the walk's found tail, the list's end leaves at
-         * 0x8C029BA6 */
-        u32 m;
-        const int e = pc == LE_NEXT;
-        const int x = wcf_keytry(c, WCF_W_LISTE, WCF_LISTE, e, LE_HEAD, 4, 3, 6, &left, &m, 0x8C029B5Eu, 0x8C029BA6u);
-        if (x) {
-            DNX(dn_nodes = m + 1u - (u32)e;)
-            if (x == 1) goto found;
-            pc = 0x8C029BA6u;
-            DNX(dn_x = 2;)
-            goto out;
-        }
-    }
     if (pc == LE_NEXT) goto next;
     for (;;) {
         SEG(LE_HEAD, 3);
@@ -1669,7 +1750,6 @@ static void gn_liste(Sh4 *restrict c) {
         left -= 3;
         if (r[3] == r[6]) {
             SET_T(c, 1);
-        found:
             SEG(0x8C029B5Eu, 2);
             r[5] = r[10];
             left -= 2;
@@ -1693,6 +1773,12 @@ out:
     GN_EXIT(GN_LISTE);
 }
 
+static void gn_liste(Sh4 *restrict c) {
+    s32 cost;
+    if (LIKELY(wcf_keylist(c, WCF_W_LISTE, WCF_LISTE, LE_HEAD, LE_NEXT, 4, 3, 6, 0, &cost))) WCF_EXIT(GN_LISTE, 0x8C029BA6u, cost);
+    RECOMP_MUSTTAIL return gn_liste_steps(c);
+}
+
 /* ---- 0x8C057C1C: motion key scan (keys of 16 bytes, two streams) ----------
  *
  *   8C057C1C  add #16,r4 ; mov.l @r4,r2 ; cmp/hi r2,r6 ; bf/s 8C057C2C ;
@@ -1701,7 +1787,7 @@ out:
 #define KS_HEAD 0x8C057C1Cu
 #define KS_TAIL 0x8C057C26u
 
-static void gn_keys(Sh4 *restrict c) {
+static __attribute__((noinline)) void gn_keys_steps(Sh4 *restrict c) {
     const s32 left0 = c->slice_left;
     s32 left = left0;
     u32 pc = c->pc;
@@ -1727,7 +1813,193 @@ static void gn_keys(Sh4 *restrict c) {
         BACK(KS_HEAD, 0x8C057C2Au);
     }
 out:
+    WCX(wcf_fam(WCF_W_KEYS, left0 - left);)
     GN_EXIT(GN_KEYS);
+}
+
+/* In closed form: pass i (from 1) reads A = [r4 + 16i], then B = [r5 + 16i]; e = 1: the run starts at B of pass 0.
+ *   out at the head of pass i (A >= r6):   8i - 3 + 3e, r2 = A, r1 = the B before it (as it was when none was read)
+ *   out at the tail of pass i (B > r6):    8i + 3e, r1 = B, r2 = A (as it was at pass 0)
+ * both with m = i - 1 + e, r4 += 16i, r5 += 16i, T = 0. The snapshot of branch j, after pass p = j - e: r4 + 16p, r5 + 16p,
+ * its A and B, T = 1. Returns as wcf_array. */
+FORCEINLINE int wcf_keyscan(Sh4 *restrict c, const int called, s32 *pcost) {
+    u32 *const r = c->r;
+    const int e = c->pc == KS_TAIL;
+    int why;
+    WCX(wcf_run(WCF_W_KEYS, e));
+    if (WCF_OFF_IN(WCF_KEYS, called)) { WCX(wcf_decline(WCF_W_KEYS, e, WCF_D_SWITCH, c, NULL)); return 0; }
+    WCF_ENTRY();
+    {
+        const u32 want = r[6], oa = r[4] & (RAM_SIZE - 1u), ob = r[5] & (RAM_SIZE - 1u), top = oa > ob ? oa : ob;
+        const u8 *const ha = g_ram_arr + oa, *const hb = g_ram_arr + ob, *a = ha, *b = hb;
+        u32 ka = r[2], kb = r[1];
+        int tail = 1;
+        why = WCF_D_MEMORY;
+        if (UNLIKELY(!MEM_RAM(r[4]) || !MEM_RAM(r[5]) || top > RAM_SIZE - 4u)) goto decline;
+        u32 n = (RAM_SIZE - 4u - top) >> 4;    /* the passes whose words are all in the mirror */
+        if (n > WCF_MAX) { n = WCF_MAX; why = WCF_D_CAP; }
+        if (e) {
+            kb = wcf_rd(b);
+            if (kb > want) goto done;
+        }
+        for (;;) {
+            if (UNLIKELY(!n--)) goto decline;
+            a += 16;
+            ka = wcf_rd(a);
+            if (ka >= want) { tail = 0; goto done; }
+            b += 16;
+            kb = wcf_rd(b);
+            if (kb > want) goto done;
+        }
+    done:;
+        const u32 i = (u32)(a - ha) >> 4, m = i - 1u + (u32)e;
+        const s32 cost = (s32)(8u * i) + 3 * e - (tail ? 0 : 3) + WCF_PLANT(3);
+        why = WCF_D_SLICE;
+        if (NOFIT(c->slice_left < cost) && !WCF_PLANT(1)) goto decline;
+        why = WCF_D_DETECTOR;
+        if (UNLIKELY(m && !idle_resets(c, KS_HEAD))) goto decline;
+        WCF_REF(cost);
+        if (m) {
+            const u32 j = idle_after(c, KS_HEAD, m);
+            if (j) {
+                const u32 p = 16u * (j - (u32)e);
+                c->idle_snap[4] += p + (u32)WCF_PLANT(2);
+                c->idle_snap[5] += p;
+                c->idle_snap[2] = wcf_rd(ha + p);
+                c->idle_snap[1] = wcf_rd(hb + p);
+                c->idle_snap[16] |= 1u;
+            }
+        }
+        if (!WCF_PLANT(4)) r[1] = kb;
+        r[2] = ka;
+        r[4] += 16u * i;
+        if (!WCF_PLANT(5)) r[5] += 16u * i;
+        SET_T(c, 0);
+        WCX(wcf_answer(WCF_W_KEYS, e, WCF_CELL(WCF_W_KEYS, e, tail, m), m + 1u, cost); wcf_fam(WCF_W_KEYS, cost);)
+        WCF_CMP(WCF_W_KEYS, WCF_CELL(WCF_W_KEYS, e, tail, m), 0x8C057C2Cu, c->slice_left - cost, cost);
+        *pcost = cost;
+        return 1;
+    }
+decline:
+    WCF_DECL(WCF_W_KEYS, e, why);
+    return 0;
+}
+
+static void gn_keys(Sh4 *restrict c) {
+    s32 cost;
+    if (LIKELY(wcf_keyscan(c, 0, &cost))) WCF_EXIT(GN_KEYS, 0x8C057C2Cu, cost);
+    RECOMP_MUSTTAIL return gn_keys_steps(c);
+}
+
+/* ---- 0x8C03FEC6: binary search over 16-byte keys (motion key lookup) ------
+ *
+ *   8C03FEC6  mov r5,r7 ; add r14,r7 ; shlr r7 ; mov r7,r0 ; nop ; shll2 r0 ;
+ *             shll2 r0 ; mov.l @(r0,r4),r0 ; cmp/hs r0,r1 ; bf 8C03FEDE
+ *   8C03FEDA  bra 8C03FEE0 ; mov r7,r14
+ *   8C03FEDE  mov r7,r5
+ *   8C03FEE0  mov r5,r3 ; sub r14,r3 ; add #-1,r3 ; mov #0,r2 ; cmp/hi r2,r3 ;
+ *             bt 8C03FEC6 */
+#define BS_BODY 0x8C03FEC6u
+#define BS_TEST 0x8C03FEE0u
+
+static __attribute__((noinline)) void gn_bsearch_steps(Sh4 *restrict c) {
+    const s32 left0 = c->slice_left;
+    s32 left = left0;
+    u32 pc = c->pc;
+    u32 *const r = c->r;
+    if (pc == BS_BODY) goto body;
+    for (;;) {
+        SEG(BS_TEST, 6);
+        r[3] = r[5] - r[14] - 1u;
+        r[2] = 0;
+        left -= 6;
+        if (r[3] == 0) { SET_T(c, 0); pc = 0x8C03FEECu; goto out; }
+        SET_T(c, 1);
+        BACK(BS_BODY, 0x8C03FEEAu);
+    body:
+        SEG(BS_BODY, 10);
+        r[7] = (r[5] + r[14]) >> 1;
+        r[0] = mem_read32((r[7] << 4) + r[4]);
+        left -= 10;
+        if (r[1] >= r[0]) {
+            SET_T(c, 1);
+            SEG(0x8C03FEDAu, 2);
+            r[14] = r[7];
+            left -= 2;
+        } else {
+            SET_T(c, 0);
+            SEG(0x8C03FEDEu, 1);
+            r[5] = r[7];
+            left -= 1;
+        }
+    }
+out:
+    WCX(wcf_fam(WCF_W_BSEARCH, left0 - left);)
+    GN_EXIT(GN_BSEARCH);
+}
+
+/* In closed form, from the test at 0x8C03FEE0 (0x8C03FEC6, a run cut inside a pass, goes on pass by pass): the table is at
+ * r4, 16 bytes an entry; the key at half way between r14 and r5 against r1 until they are neighbours. A pass is the
+ * test (6), the body (10) and 2 (the key is not above r1: r14 = the half) or 1 (r5 = the half); the last test is 6:
+ *   cost 17m + the passes that moved r14 + 6; r3 = r2 = 0, r7 the last half, r0 its key (both as they were at m = 0), T = 0
+ * The snapshot of branch j: r14 and r5 at its test, r3 = r5 - r14 - 1, r2 = 0, r7 and r0 of the pass before it, T = 1. */
+static void gn_bsearch(Sh4 *restrict c) {
+    u32 *const r = c->r;
+    int why;
+    WCX(wcf_run(WCF_W_BSEARCH, c->pc == BS_BODY));
+    if (c->pc != BS_TEST) { WCX(wcf_noatt(WCF_W_BSEARCH, 1)); goto steps; }
+    if (WCF_OFF(WCF_BSEARCH)) { WCX(wcf_decline(WCF_W_BSEARCH, 0, WCF_D_SWITCH, c, NULL)); goto steps; }
+    WCF_ENTRY();
+    {
+        const u32 want = r[1], a = r[4] + (r[14] << 4), o = a & (RAM_SIZE - 1u), span = r[5] - r[14];
+        u32 lo = r[14], hi = r[5], mid = r[7], key = r[0], m = 0, up = 0, st[2 * 20];
+        why = WCF_D_MEMORY;     /* 2^19 entries at most, both ends below 2^31: r14 < r5 and no sum wraps, so every half lies
+                                 * between them, in the table */
+        if (UNLIKELY(!MEM_RAM(a) || span - 1u >= 0x80000u || (lo | hi) > 0x7FFFFFFFu || o + (span << 4) > RAM_SIZE)) goto decline;
+        const uintptr_t tab = (uintptr_t)(g_ram_arr + o) - ((uintptr_t)lo << 4);
+        while (hi - lo != 1u) {
+            st[2 * m] = lo;
+            st[2 * m + 1] = hi;
+            m++;
+            mid = (hi + lo) >> 1;
+            key = wcf_rd((const u8 *)(tab + ((uintptr_t)mid << 4)));
+            if (want >= key) { lo = mid; up++; }
+            else hi = mid;
+        }
+        const s32 cost = (s32)(17u * m + up) + 6 + WCF_PLANT(3);
+        why = WCF_D_SLICE;
+        if (NOFIT(c->slice_left < cost) && !WCF_PLANT(1)) goto decline;
+        why = WCF_D_DETECTOR;
+        if (UNLIKELY(m && !idle_resets(c, BS_BODY))) goto decline;
+        WCF_REF(cost);
+        if (m) {
+            const u32 j = idle_after(c, BS_BODY, m);
+            if (j) {
+                const u32 *const v = st + 2 * (j - 1u), was = (v[-1] + v[-2]) >> 1;
+                c->idle_snap[14] = v[0];
+                c->idle_snap[5] = v[1];
+                c->idle_snap[3] = v[1] - v[0] - 1u;
+                c->idle_snap[2] = 0;
+                c->idle_snap[7] = was ^ (u32)WCF_PLANT(2);
+                c->idle_snap[0] = wcf_rd((const u8 *)(tab + ((uintptr_t)was << 4)));
+                c->idle_snap[16] |= 1u;
+            }
+        }
+        r[0] = key;
+        r[2] = 0;
+        if (!WCF_PLANT(5)) r[3] = 0;
+        r[5] = hi;
+        if (!WCF_PLANT(4)) r[7] = mid;
+        r[14] = lo;
+        SET_T(c, 0);
+        WCX(wcf_answer(WCF_W_BSEARCH, 0, WCF_CELL(WCF_W_BSEARCH, 0, 0, m), m + 1u, cost); wcf_fam(WCF_W_BSEARCH, cost);)
+        WCF_CMP(WCF_W_BSEARCH, WCF_CELL(WCF_W_BSEARCH, 0, 0, m), 0x8C03FEECu, c->slice_left - cost, cost);
+        WCF_EXIT(GN_BSEARCH, 0x8C03FEECu, cost);
+    }
+decline:
+    WCF_DECL(WCF_W_BSEARCH, 0, why);
+steps:;
+    RECOMP_MUSTTAIL return gn_bsearch_steps(c);
 }
 
 /* ---- 0x8C09133E: per-object visibility loop (16-byte entries at r12) ------
@@ -1748,7 +2020,8 @@ out:
  * Culled entries stay native; a visible one leaves at 0x8C091416 (its
  * processing calls other functions). Every branch is forward except the
  * loop's bra at 0x8C0914C2. Needs FPSCR.PR = SZ = 0. Two hashed ranges: the
- * loop with its literal pool, and the leaf. */
+ * loop with its literal pool, and the leaf. The entries that are too far, in
+ * one pass: rt_far (routines.h). */
 #define CL_TOP 0x8C09133Eu
 
 static void gn_cull(Sh4 *restrict c) {
@@ -1765,6 +2038,15 @@ static void gn_cull(Sh4 *restrict c) {
     default: break;
     }
     for (;;) {
+        if (RT_ON(RTN_NEAR) && !TEST_EXIT()) {
+            const s32 n = rt_far(c, left, &pc);
+            RT_NOTE(RTN_NEAR, (u32)n);
+            if (n) {
+                left -= n;
+                RT_CMP(RTN_NEAR, c, pc, left);
+                if (pc != CL_TOP) goto out;
+            }
+        }
         /* 0x8C09133E: mov.w @(2,r12),r0 ; mov r0,r4 ; cmp/pz r4 ; bf 8C09134A */
         SEG(CL_TOP, 4);
         r[0] = gn_sext16(mem_read16(r[12] + 2u));
@@ -2066,7 +2348,8 @@ out:
  *
  * The recursion runs on the real SH-4 stack: the block follows the PC, and
  * a return to an address other than the two call sites leaves. No branch is
- * backward, so idle_check is never involved. */
+ * backward, so idle_check is never involved. A whole search from its first
+ * node: rt_tree (routines.h), which returns to pr like the routine. */
 #define TR_ENTRY 0x8C056678u
 #define TR_RET1  0x8C05669Cu
 #define TR_RET2  0x8C0566AEu
@@ -2079,6 +2362,18 @@ static void gn_tree(Sh4 *restrict c) {
     const u32 gen = c->code_gen;
     if (pc == TR_RET1) goto ret1;
     if (pc == TR_RET2) goto ret2;
+    if (RT_ON(RTN_TREE) && !TEST_EXIT()) {
+        const s32 n = rt_tree(c, left);
+        RT_NOTE(RTN_TREE, (u32)n);
+        if (n) {
+            left -= n;
+            pc = c->pr;
+            RT_CMP(RTN_TREE, c, pc, left);
+            if (pc == TR_RET1) goto ret1;
+            if (pc == TR_RET2) goto ret2;
+            goto out;
+        }
+    }
     for (;;) {
     entry:
         SEG(TR_ENTRY, 9);
@@ -2182,26 +2477,197 @@ out:
     GN_EXIT(GN_TREE);
 }
 
+/* ---- 0x8C089738: the place on a path at a given distance --------------------
+ *
+ * The routine up to 0x8C0897FA, where the loop over the segments ends: its
+ * entry, for a closed path the wrap of the distance, and the loop (rt_path_in,
+ * rt_path_wrap and rt_path_walk, routines.h). Only at the entry: the places
+ * after it are targets of direct links. Where one of the three declines, the
+ * generated code goes on. Four hashed ranges: this part with its literal pool,
+ * and the three functions of the wrap. */
+#define PATH_PART(fn) do { \
+    const s32 n_ = TEST_EXIT() ? 0 : fn(c, left, &pc); \
+    RT_NOTE(RTN_PATH, (u32)n_); \
+    if (!n_) goto out; \
+    left -= n_; \
+    RT_CMP(RTN_PATH, c, pc, left); \
+} while (0)
+static void gn_path(Sh4 *restrict c) {
+    const s32 left0 = c->slice_left;
+    s32 left = left0;
+    u32 pc = c->pc;
+    PATH_PART(rt_path_in);
+    if (pc == RT_PATH_WRAP) PATH_PART(rt_path_wrap);
+    if (pc != RT_PATH_NONE) PATH_PART(rt_path_walk);
+out:
+    GN_EXIT(GN_PATH);
+}
+
+/* ---- 0x8C09190C, 0x8C091928: does an object stay? (rt_range, routines.h) ---- */
+#define GN_RANGE_BODY(c, outer) \
+    const s32 left0 = c->slice_left; \
+    s32 left = left0; \
+    u32 pc = (outer) ? RT_RANGE_OUTER : RT_RANGE_INNER; \
+    const s32 n = TEST_EXIT() ? 0 : rt_range(c, left, &pc, outer); \
+    RT_NOTE(RTN_RANGE, (u32)n); \
+    if (n) { \
+        left -= n; \
+        RT_CMP(RTN_RANGE, c, pc, left); \
+    } \
+    GN_EXIT(GN_RANGE)
+static void gn_range(Sh4 *restrict c) { GN_RANGE_BODY(c, 1); }
+static void gn_range_in(Sh4 *restrict c) { GN_RANGE_BODY(c, 0); }
+
+/* ---- 0x8C0342E0: every object against every other (rt_pairs, routines.h) ----
+ *
+ * The entry, and the places in RAM's mirror where the game's code comes back to
+ * after a pair that rt_pairs left to it (rt_pairs_back). There the switch is
+ * read here, not in the lookup: with the bit off the generated code goes on at
+ * the real address. The hashed ranges: all of the pass's code with the four
+ * routines and the two they call, and its literal pool. */
+static void gn_pairs(Sh4 *restrict c) {
+    const s32 left0 = c->slice_left;
+    s32 left = left0;
+    u32 pc = c->pc;
+    const int back = pc != RT_PAIRS;
+    if (back) pc = rt_pairs_back(c, pc);
+    else RT_PASS(c);
+    const s32 n = !RT_ON(RTN_PAIRS) || TEST_EXIT() ? 0 : RT_DO_PAIRS(c, left, &pc);
+    RT_NOTE(RTN_PAIRS, (u32)n);
+    left -= n;
+    if (back && !n) {
+        c->pc = pc;
+        RECOMP_RET(c);
+    }
+    if (g_fast && rt_pairs_out(pc)) c->pr ^= RT_MIRROR;
+    GN_EXIT(GN_PAIRS);
+}
+
+/* ---- 0x8C654DA0, 0x8C655560: a polygon header built, and handed to the library (rt_head, rt_hcopy, routines.h) ----
+ *
+ * Whole routines, back at pr. The call as the sprites make it is answered here; any other goes to the general form (the _any
+ * block), and what that declines runs on in the interpreter as far as the next block. */
+#define GN_WHOLE_BODY(c, fn, bit, id, other) \
+    const s32 left = c->slice_left; \
+    const s32 n = TEST_EXIT() ? 0 : fn(c, left); \
+    if (UNLIKELY(!n)) other; \
+    RT_NOTE(bit, (u32)n); \
+    RT_CMP(bit, c, c->pr, left - n); \
+    c->pc = c->pr; \
+    c->slice_left = left - n; \
+    NATIVE_INSNS(c, n); \
+    GN_STAT(id, n); \
+    RECOMP_RET(c)
+#define GN_WHOLE(fn, rt, bit, id) \
+    static __attribute__((noinline, cold)) void fn##_any(Sh4 *restrict c) { \
+        GN_WHOLE_BODY(c, rt##_any, bit, id, { RT_NOTE(bit, 0u); sh4_step1(c); return; }); \
+    } \
+    static void fn(Sh4 *restrict c) { GN_WHOLE_BODY(c, rt, bit, id, RECOMP_MUSTTAIL return fn##_any(c)); }
+GN_WHOLE(gn_head, rt_head, RTN_HEAD, GN_HEAD)
+GN_WHOLE(gn_hcopy, rt_hcopy, RTN_HCOPY, GN_HCOPY)
+
+/* ---- 0x8C63FA28, 0x8C63FA58, 0x8C605568: one item of the drawing state set (rt_state, routines.h) ----
+ *
+ * Whole calls too, for the three entries alike. What it declines runs on in the game's code, which calls the two above. */
+static void gn_state(Sh4 *restrict c) {
+    GN_WHOLE_BODY(c, rt_state, RTN_STATE, GN_STATE, { RT_NOTE(RTN_STATE, 0u); sh4_step1(c); return; });
+}
+
+/* ---- 0x8C63EEB4: a small sprite drawn (rt_sprite, routines.h) ---- */
+static void gn_sprite(Sh4 *restrict c) {
+    GN_WHOLE_BODY(c, rt_sprite, RTN_SPRITE, GN_SPRITE, { RT_NOTE(RTN_SPRITE, 0u); sh4_step1(c); return; });
+}
+
+/* ---- 0x8C02907A: the level's pieces that can move, made into collision triangles (rt_pieces, pieces.h) ----
+ *
+ * One entry, which nothing in the generated code jumps to directly. After a piece that is left to the game the game's own code does
+ * the rest of them: its loop's head and the places its calls come back to are targets of direct jumps, where no native may
+ * stand (recomp.c links_build). */
+static void gn_pieces(Sh4 *restrict c) {
+    const s32 left0 = c->slice_left;
+    s32 left = left0;
+    u32 pc = c->pc;
+    const s32 n = TEST_EXIT() ? 0 : RT_DO_PIECES(c, left, &pc);
+    RT_NOTE(RTN_PIECES, (u32)n);
+    left -= n;
+    GN_EXIT(GN_PIECES);
+}
+
+#if KEYMIX_BUILT
+/* The lookup itself reads the switches of these routines (RTN_PATH, RTN_RANGE, RTN_PAIRS, RTN_HEAD, RTN_HCOPY, RTN_STATE,
+ * RTN_SPRITE, RTN_PIECES). In a mixed run (core/keymix.h) it gives these doors instead, which read them at every call. */
+#define KEYMIX_DOOR(fn, bit) static void fn##_door(Sh4 *c) { \
+    if (RT_ON(bit)) RECOMP_MUSTTAIL return fn(c); \
+    RECOMP_MUSTTAIL return keymix_behind(c); \
+}
+KEYMIX_DOOR(gn_path, RTN_PATH)
+KEYMIX_DOOR(gn_range, RTN_RANGE)
+KEYMIX_DOOR(gn_range_in, RTN_RANGE)
+KEYMIX_DOOR(gn_pairs, RTN_PAIRS)
+KEYMIX_DOOR(gn_head, RTN_HEAD)
+KEYMIX_DOOR(gn_hcopy, RTN_HCOPY)
+KEYMIX_DOOR(gn_state, RTN_STATE)
+KEYMIX_DOOR(gn_sprite, RTN_SPRITE)
+KEYMIX_DOOR(gn_pieces, RTN_PIECES)
+#endif
+
+#if KEYMIX_BUILT && defined(SA_STAMPS)
+/* ---- 0x8C0519C0, called at 0x8C0986F6: a clock around the level's task --------------------------------------------
+ * The task that draws the level's own geometry, as the walk over the tasks calls it. Not a native: its entry and the
+ * instruction after the call get a door that reads the stamps' clock (where.h; the hardware test and a host test build)
+ * and goes on with the block behind it. The walk comes back there after every task, so the stack pointer says whose
+ * return it is. A call that never comes back (a level that ends in it) is dropped at the next one. */
+#define LEVEL_TASK 0x8C0519C0u
+#define LEVEL_BACK 0x8C0986FAu
+static struct { u32 t0, sp; int open; } g_lvl;
+static void gn_level_in(Sh4 *c) {
+    g_lvl.open = STAMP_ON() && c->pr == LEVEL_BACK;
+    if (g_lvl.open) { g_lvl.sp = c->r[15]; g_lvl.t0 = stamp_now(); }
+    RECOMP_MUSTTAIL return keymix_behind(c);
+}
+static void gn_level_out(Sh4 *c) {
+    if (UNLIKELY(g_lvl.open) && c->r[15] == g_lvl.sp) {
+        g_lvl.open = 0;
+        g_sfield.lvl_t += stamp_now() - g_lvl.t0;
+        g_sfield.n_lvl++;
+    }
+    RECOMP_MUSTTAIL return keymix_behind(c);
+}
+#endif
+
 /* ---- table ---------------------------------------------------------------- */
 
 typedef struct GameNativeBlock {
     u32 pc;         /* entry PC */
     u32 lo;         /* first code byte the block depends on */
-    u32 bytes;      /* at most two 256-byte chunks */
+    u32 bytes;      /* any number of 256-byte chunks (recomp_code_ok) */
     u32 hash;       /* FNV-1a of those bytes */
     RecompFn fn;
     u32 lo2, bytes2, hash2; /* optional second range (a called leaf); bytes2 = 0: none */
     u32 lo3, bytes3, hash3; /* optional third range; bytes3 = 0: none */
+    u32 lo4, bytes4, hash4; /* optional fourth range; bytes4 = 0: none */
 } GameNativeBlock;
 
 #define CULL_RANGES 0x8C09133Eu, 0x188u, 0x3EDC2C7Eu
 #define CULL_LEAF   0x8C09105Au, 0x2Eu, 0x9823BA7Au
+/* gn_range: the routine, the leaf, its literal pool */
+#define RANGE_CODE(fn) 0x8C09190Cu, 0xC6u, 0xB8344DD0u, fn, CULL_LEAF, 0x8C091A00u, 0x18u, 0xD6BC08F9u
+/* gn_pairs: 0x8C03339E to the pass's last instruction, its literal pool; PAIRS_AT: a place in the mirror it comes back to */
+#define PAIRS_CODE 0x8C03339Eu, 0xF7Eu, 0xD66C4C09u, gn_pairs, 0x8C034440u, 0x28u, 0xBD27CE07u
+#define PAIRS_AT(at) {0x0C030000u + (at), PAIRS_CODE}
+/* a polygon header: the build with its literal pools and jump tables, and the copy */
+#define HEAD_CODE   0x8C654DA0u, 0x7ACu, 0x70385383u
+#define HCOPY_CODE  0x8C655560u, 0x2C8u, 0x89D254A9u
 /* gn_vmuwait: the 8-byte loop at h, the status call + its literal, the leaf + its literal */
 #define VW_LOOP(h)  {(h), (h), 0x8u, 0x754DC2B9u, gn_vmuwait, 0x8C603324u, 0x108u, 0xE0A79A86u, \
                      0x8C647BE4u, 0x70u, 0xCE9FA932u}
 
 /* Sorted by pc. */
 static const GameNativeBlock k_gn[] = {
+    PAIRS_AT(0x3F36u), PAIRS_AT(0x3F4Eu), PAIRS_AT(0x3F6Au), PAIRS_AT(0x3F86u), PAIRS_AT(0x3FA2u), PAIRS_AT(0x3FBEu),
+    PAIRS_AT(0x3FDAu), PAIRS_AT(0x3FF6u), PAIRS_AT(0x4012u), PAIRS_AT(0x4048u), PAIRS_AT(0x4064u), PAIRS_AT(0x4080u),
+    PAIRS_AT(0x409Cu), PAIRS_AT(0x40B8u), PAIRS_AT(0x40D4u), PAIRS_AT(0x41A2u), PAIRS_AT(0x41E4u), PAIRS_AT(0x4224u),
+    PAIRS_AT(0x428Cu),
     VW_LOOP(0x8C010B42u),
     VW_LOOP(0x8C0114A4u),
     VW_LOOP(0x8C0114D8u),
@@ -2222,10 +2688,13 @@ static const GameNativeBlock k_gn[] = {
     {0x8C028FE0u, 0x8C028F6Au, 0x9Au, 0x2E3C60AEu, gn_cwa, 0, 0, 0},
     {0x8C02901Cu, 0x8C029010u, 0x6Au, 0x6632F4AAu, gn_cwb, 0, 0, 0},
     {0x8C029060u, 0x8C029010u, 0x6Au, 0x6632F4AAu, gn_cwb, 0, 0, 0},
+    {0x8C02907Au, 0x8C02907Au, 0x172u, 0xC60AB270u, gn_pieces, 0x8C028666u, 0x556u, 0x9A3ED8B7u, 0x8C02CEF4u, 0x15Cu, 0x03139F96u,
+     0x8C638E0Cu, 0x19ACu, 0xAC602D77u}, /* (the loop; the walk, a model's sets, the points; the pools and lists; the matrix library) */
     {0x8C029B58u, 0x8C029B58u, 0x4Eu, 0xF77B9942u, gn_liste, 0, 0, 0},
     {0x8C029BA0u, 0x8C029B58u, 0x4Eu, 0xF77B9942u, gn_liste, 0, 0, 0},
-    {0x8C02D2EEu, 0x8C02D2EEu, 0x0Eu, 0x0E76A20Fu, gn_listc, 0, 0, 0},
-    {0x8C02D2F4u, 0x8C02D2EEu, 0x0Eu, 0x0E76A20Fu, gn_listc, 0, 0, 0},
+    {0x8C02D2EEu, 0x8C02D2EEu, 0x10u, 0xD6016BC7u, gn_listc, 0, 0, 0},
+    {0x8C02D2F4u, 0x8C02D2EEu, 0x10u, 0xD6016BC7u, gn_listc, 0, 0, 0},
+    {0x8C0342E0u, PAIRS_CODE},
     {0x8C03FEC6u, 0x8C03FEC6u, 0x26u, 0xDFD35BA8u, gn_bsearch, 0, 0, 0},
     {0x8C03FEE0u, 0x8C03FEC6u, 0x26u, 0xDFD35BA8u, gn_bsearch, 0, 0, 0},
     {0x8C04C5E0u, 0x8C04C5E0u, 0x98u, 0xDDDFAB87u, gn_prs, 0, 0, 0},
@@ -2234,6 +2703,9 @@ static const GameNativeBlock k_gn[] = {
     {0x8C04C63Cu, 0x8C04C5E0u, 0x98u, 0xDDDFAB87u, gn_prs, 0, 0, 0},
     {0x8C04C64Au, 0x8C04C5E0u, 0x98u, 0xDDDFAB87u, gn_prs, 0, 0, 0},
     {0x8C051794u, 0x8C051794u, 0x06u, 0x0B1DFE75u, gn_poll, 0, 0, 0},
+#if KEYMIX_BUILT && defined(SA_STAMPS)
+    {LEVEL_TASK, LEVEL_TASK, 0x18u, 0xCF521FF7u, gn_level_in, 0, 0, 0},
+#endif
     VW_LOOP(0x8C053AD4u),
     {0x8C055E54u, 0x8C055E54u, 0x16u, 0xA4691F6Eu, gn_lerp, 0, 0, 0},
     {0x8C0565A4u, 0x8C0565A4u, 0x48u, 0xD278A88Bu, gn_normals, 0, 0, 0},
@@ -2244,26 +2716,40 @@ static const GameNativeBlock k_gn[] = {
     {0x8C0566AEu, 0x8C056678u, 0x4Cu, 0x011E925Fu, gn_tree, 0, 0, 0},
     {0x8C057C1Cu, 0x8C057C1Cu, 0x10u, 0x1D707EDDu, gn_keys, 0, 0, 0},
     {0x8C057C26u, 0x8C057C1Cu, 0x10u, 0x1D707EDDu, gn_keys, 0, 0, 0},
+    {0x8C089738u, 0x8C089738u, 0xC2u, 0x509A8DBFu, gn_path, 0x8C0566C4u, 0xC0u, 0x8F9E500Du, 0x8C10D0D8u, 0x50u, 0x04AD0B99u,
+     0x8C10E698u, 0x60u, 0x2EAFA2CDu},
     {0x8C09133Eu, CULL_RANGES, gn_cull, CULL_LEAF},
     {0x8C0914BAu, CULL_RANGES, gn_cull, CULL_LEAF},
     {0x8C0914BEu, CULL_RANGES, gn_cull, CULL_LEAF},
     {0x8C0914C2u, CULL_RANGES, gn_cull, CULL_LEAF},
+    {0x8C09190Cu, RANGE_CODE(gn_range)},
+    {0x8C091928u, RANGE_CODE(gn_range_in)},
+#if KEYMIX_BUILT && defined(SA_STAMPS)
+    {LEVEL_BACK, 0x8C0986ECu, 0x18u, 0x2DE48056u, gn_level_out, 0, 0, 0},
+#endif
     {0x8C107E0Eu, 0x8C107E0Eu, 0x08u, 0xE20BBFDFu, gn_fill, 0, 0, 0},
     {0x8C10FAD4u, 0x8C10FAD4u, 0x24u, 0x7DCDA82Eu, gn_poly, 0, 0, 0},
     {0x8C10FADEu, 0x8C10FAD4u, 0x24u, 0x7DCDA82Eu, gn_poly, 0, 0, 0},
+    {0x8C605568u, 0x8C605568u, 0x114u, 0x99900723u, gn_state, HEAD_CODE, HCOPY_CODE},
+    {0x8C63EEB4u, 0x8C63EEB4u, 0x69Cu, 0xD53B3DF7u, gn_sprite, 0x8C605CECu, 0x11Cu, 0x521A22D1u, 0x8C6064F0u, 0x5ACu, 0x316E4FE8u,
+     0x8C608C0Cu, 0x48u, 0xAC2D05A2u}, /* (the draw and its corners; the context; the texture, the polygon; the list) */
+    {0x8C63FA28u, 0x8C63FA28u, 0x60u, 0x5E493603u, gn_state, HEAD_CODE, HCOPY_CODE},
+    {0x8C63FA58u, 0x8C63FA28u, 0x60u, 0x5E493603u, gn_state, HEAD_CODE, HCOPY_CODE},
     {0x8C641F98u, 0x8C641F98u, 0x94u, 0x5195AD6Du, gn_wait, 0, 0, 0},
     {0x8C641FA0u, 0x8C641F98u, 0x94u, 0x5195AD6Du, gn_wait, 0, 0, 0},
     {0x8C64E6EEu, 0x8C64E6EEu, 0x1Eu, 0xC13B958Cu, gn_search, 0, 0, 0},
     {0x8C64E706u, 0x8C64E6EEu, 0x1Eu, 0xC13B958Cu, gn_search, 0, 0, 0},
     {0x8C652480u, 0x8C652480u, 0x0Au, 0xC39E3B15u, gn_copy, 0, 0, 0},
+    {0x8C654DA0u, HEAD_CODE, gn_head, 0x8C654AA0u, 0x86u, 0xA7D3E903u}, /* (and the helper it calls) */
+    {0x8C655560u, HCOPY_CODE, gn_hcopy, 0, 0, 0},
     {0x8C664A3Cu, 0x8C664A3Cu, 0x12u, 0x364B84D0u, gn_scan, 0, 0, 0},
     {0x8C664A40u, 0x8C664A3Cu, 0x12u, 0x364B84D0u, gn_scan, 0, 0, 0},
     {0x8C664A46u, 0x8C664A3Cu, 0x12u, 0x364B84D0u, gn_scan, 0, 0, 0},
 };
 #define GN_N (sizeof(k_gn) / sizeof(k_gn[0]))
 
-static u32 g_gn_epoch[GN_N], g_gn_epoch2[GN_N], g_gn_epoch3[GN_N];
-static u8 g_gn_ok[GN_N], g_gn_ok2[GN_N], g_gn_ok3[GN_N];
+static u32 g_gn_epoch[GN_N], g_gn_epoch2[GN_N], g_gn_epoch3[GN_N], g_gn_epoch4[GN_N];
+static u8 g_gn_ok[GN_N], g_gn_ok2[GN_N], g_gn_ok3[GN_N], g_gn_ok4[GN_N];
 /* Entry-PC filter: bit (pc >> 1) & 4095 is set for every k_gn[i].pc (built on
  * the first lookup; k_gn is const). A clear bit proves pc is no entry, so the
  * binary search below would find nothing: the same result without it. */
@@ -2284,6 +2770,7 @@ int game_native_lookup(u32 pc, RecompFront *fe) {
         g_cwi_oracle = o && strcmp(o, "0");
         if ((v && strcmp(v, "0")) || g_cwi_oracle) atexit(cw_report);
         wcf_env(); /* SA_WALKCF, SA_WALK_ORACLE, SA_WALK_PLANT (walkcf.h); game_native2_lookup calls it too */
+        rt_env();  /* SA_ROUTINES, SA_ROUTINES_CHECK (routines.h) */
     }
 #endif
     if (UNLIKELY(!g_gn_bits_ready)) {
@@ -2299,12 +2786,123 @@ int game_native_lookup(u32 pc, RecompFront *fe) {
     }
     if (lo >= GN_N || k_gn[lo].pc != pc) return 0;
     const GameNativeBlock *b = &k_gn[lo];
+    RecompFn fn = b->fn;
+#if KEYMIX_BUILT
+    if (keymix_mask()) fn = fn == gn_path ? gn_path_door : fn == gn_range ? gn_range_door : fn == gn_range_in ? gn_range_in_door :
+                            pc == RT_PAIRS ? gn_pairs_door : fn == gn_head ? gn_head_door : fn == gn_hcopy ? gn_hcopy_door :
+                            fn == gn_state ? gn_state_door : fn == gn_sprite ? gn_sprite_door : fn == gn_pieces ? gn_pieces_door : fn;
+    else
+#endif
+    if ((fn == gn_path && !RT_ON(RTN_PATH)) || ((fn == gn_range || fn == gn_range_in) && !RT_ON(RTN_RANGE)) ||
+        (pc == RT_PAIRS && !RT_ON(RTN_PAIRS)) ||
+        (fn == gn_head && !RT_ON(RTN_HEAD)) || (fn == gn_hcopy && !RT_ON(RTN_HCOPY)) || (fn == gn_state && !RT_ON(RTN_STATE)) ||
+        (fn == gn_sprite && !RT_ON(RTN_SPRITE)) || (fn == gn_pieces && !RT_ON(RTN_PIECES))) return 0;
     if (!recomp_code_ok(b->lo, b->bytes, b->hash, &g_gn_epoch[lo], &g_gn_ok[lo])) return 0;
     if (b->bytes2 && !recomp_code_ok(b->lo2, b->bytes2, b->hash2, &g_gn_epoch2[lo], &g_gn_ok2[lo])) return 0;
     if (b->bytes3 && !recomp_code_ok(b->lo3, b->bytes3, b->hash3, &g_gn_epoch3[lo], &g_gn_ok3[lo])) return 0;
+    if (b->bytes4 && !recomp_code_ok(b->lo4, b->bytes4, b->hash4, &g_gn_epoch4[lo], &g_gn_ok4[lo])) return 0;
     fe->n = 1;  /* the block checks the slice itself */
-    fe->fn = b->fn;
+    fe->fn = fn;
     return 1;
 }
+
+#if WHOLE_BUILT
+/* ---- the called forms, for the whole functions (whole.h WholeCalled) ----
+ * The answers of the blocks above without their ways out. A call that needs a search's steps, or the game's own code, is
+ * refused with nothing written.
+ *
+ * The three searches begin inside a routine that a whole function runs, and end inside it: a slice given back means that the game
+ * goes on where the loop ends (tools/recomp/whole_functions.txt "inside"); a refused one goes on in the blocks at its beginning. */
+#define GC_DONE(id, left, cost) do { NATIVE_INSNS(c, (cost)); GN_STAT(id, (cost)); return (left) - (cost); } while (0)
+
+/* 0x8C028C6A to 0x8C028C72 */
+static s32 gc_listd(Sh4 *restrict c, s32 left) {
+    s32 cost;
+    c->pc = LD_NEXT;
+    c->slice_left = left;
+    if (UNLIKELY(!wcf_array(c, 1, &cost))) return WHOLE_REFUSED;
+    GC_DONE(GN_LISTD, left, cost);
+}
+/* 0x8C029BA0 to 0x8C029BA6 */
+static s32 gc_liste(Sh4 *restrict c, s32 left) {
+    s32 cost;
+    c->pc = LE_NEXT;
+    c->slice_left = left;
+    if (UNLIKELY(!wcf_keylist(c, WCF_W_LISTE, WCF_LISTE, LE_HEAD, LE_NEXT, 4, 3, 6, 1, &cost))) return WHOLE_REFUSED;
+    GC_DONE(GN_LISTE, left, cost);
+}
+/* 0x8C057C1C to 0x8C057C2C */
+static s32 gc_keys(Sh4 *restrict c, s32 left) {
+    s32 cost;
+    c->pc = KS_HEAD;
+    c->slice_left = left;
+    if (UNLIKELY(!wcf_keyscan(c, 1, &cost))) return WHOLE_REFUSED;
+    GC_DONE(GN_KEYS, left, cost);
+}
+
+/* 0x8C09190C: an object near the first point stays, and the call is over. For the others the routine goes on in the game's own
+ * code: refused. */
+static s32 gc_range(Sh4 *restrict c, s32 left) {
+    u32 pc = RT_RANGE_OUTER;
+    const s32 cost = TEST_EXIT() ? 0 : rt_range_if(c, left, &pc, 1, 1);
+    RT_NOTE(RTN_RANGE, (u32)cost);
+    if (UNLIKELY(!cost)) return WHOLE_REFUSED;
+    RT_CMP(RTN_RANGE, c, pc, left - cost);
+    GC_DONE(GN_RANGE, left, cost);
+}
+
+/* 0x8C654DA0, 0x8C655560: a polygon header, by the lean form, else the general one */
+#define GC_WHOLE(name, rt, bit, id) \
+    static __attribute__((noinline, cold)) s32 name##_any(Sh4 *restrict c, s32 left) { return rt##_any(c, left); } \
+    static s32 name(Sh4 *restrict c, s32 left) { \
+        if (TEST_EXIT()) return WHOLE_REFUSED; \
+        s32 n = rt(c, left); \
+        if (UNLIKELY(!n)) n = name##_any(c, left); \
+        RT_NOTE(bit, (u32)n); \
+        if (UNLIKELY(!n)) return WHOLE_REFUSED; \
+        RT_CMP(bit, c, c->pr, left - n); \
+        GC_DONE(id, left, n); \
+    }
+GC_WHOLE(gc_head, rt_head, RTN_HEAD, GN_HEAD)
+GC_WHOLE(gc_hcopy, rt_hcopy, RTN_HCOPY, GN_HCOPY)
+
+/* 0x8C605568, 0x8C63FA28, 0x8C63FA58: one item of the drawing state set, an entry for each (rt_state asks c->pc which it is);
+ * 0x8C63EEB4: a small sprite drawn. What they decline is refused: the game's routine runs by the general way. */
+#define GC_ONCE(name, rt, bit, id) \
+    static __attribute__((noinline)) s32 name(Sh4 *restrict c, s32 left) { \
+        const s32 n = TEST_EXIT() ? 0 : rt(c, left); \
+        RT_NOTE(bit, (u32)n); \
+        if (UNLIKELY(!n)) return WHOLE_REFUSED; \
+        RT_CMP(bit, c, c->pr, left - n); \
+        GC_DONE(id, left, n); \
+    }
+GC_ONCE(gc_state, rt_state, RTN_STATE, GN_STATE)
+GC_ONCE(gc_sprite, rt_sprite, RTN_SPRITE, GN_SPRITE)
+static s32 gc_blend(Sh4 *restrict c, s32 left) { c->pc = RT_STATE_BLEND; return gc_state(c, left); }
+static s32 gc_nofog(Sh4 *restrict c, s32 left) { c->pc = RT_STATE_NOFOG; return gc_state(c, left); }
+static s32 gc_fog(Sh4 *restrict c, s32 left) { c->pc = RT_STATE_FOG; return gc_state(c, left); }
+
+/* 0x8C056678: a whole search from its first node */
+static s32 gc_tree(Sh4 *restrict c, s32 left) {
+    if (UNLIKELY(!WHOLE_KEY(RT_ON(RTN_TREE)) || TEST_EXIT())) return WHOLE_REFUSED;
+    const s32 n = rt_tree(c, left);
+    RT_NOTE(RTN_TREE, (u32)n);
+    if (UNLIKELY(!n)) return WHOLE_REFUSED;
+    RT_CMP(RTN_TREE, c, c->pr, left - n);
+    GC_DONE(GN_TREE, left, n);
+}
+
+const WholeCalledRow k_gn_called[] = {
+    {gn_listd, gc_listd, LD_NEXT}, {gn_liste, gc_liste, LE_NEXT}, {gn_keys, gc_keys, KS_HEAD}, {gn_range, gc_range, 0},
+    {gn_tree, gc_tree, TR_ENTRY},
+    {gn_head, gc_head, 0}, {gn_hcopy, gc_hcopy, 0}, {gn_sprite, gc_sprite, 0},
+    {gn_state, gc_blend, RT_STATE_BLEND}, {gn_state, gc_nofog, RT_STATE_NOFOG}, {gn_state, gc_fog, RT_STATE_FOG},
+#if KEYMIX_BUILT
+    {gn_range_door, gc_range, 0}, {gn_head_door, gc_head, 0}, {gn_hcopy_door, gc_hcopy, 0}, {gn_sprite_door, gc_sprite, 0},
+    {gn_state_door, gc_blend, RT_STATE_BLEND}, {gn_state_door, gc_nofog, RT_STATE_NOFOG}, {gn_state_door, gc_fog, RT_STATE_FOG},
+#endif
+    {NULL, NULL, 0},
+};
+#endif
 
 #endif /* NO_NATIVE_GAME */

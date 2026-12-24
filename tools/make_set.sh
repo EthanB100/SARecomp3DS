@@ -22,8 +22,10 @@
 #   static    static discovery of every program file on the disc (build/trace/static_*.satb)
 #   generate  the fast set: source/recomp_fast/recomp_*.c
 #   arm7      the sound driver compiled: source/recomp/arm7_static.inc
+#   hidden    the table of the drawing work that a step nobody sees leaves out: source/recomp/hidden_table.inc
 #   links     the fast set's runner (build/host-fast/sarecomp-host.exe) checks the direct links; targets that do
 #             not verify go into build/nolink_fast.txt and the set is generated again without them
+#   whole     the routines that run in one piece, beside the set: source/recomp_fast/recomp_whole*
 #
 # Settings come from tools/local.env (SA_GDI, SA_CONTENT, CLANG; tools/localenv.sh). PYTHON names the python
 # (default python). At most two emulators run at once. Everything this writes is made from the game: it stays
@@ -33,7 +35,7 @@ cd "$(dirname "$0")/.." || exit 1
 REPO=$PWD
 . "$REPO/tools/localenv.sh"
 PY=${PYTHON:-python}
-STEPS="runner boot warp static generate arm7 links"
+STEPS="runner boot warp static generate arm7 hidden links whole"
 CHAINS=tools/recomp/chains.txt
 FORCE=0
 REDO=""
@@ -246,6 +248,24 @@ step_arm7() {
   echo "$s" > "$W/arm7.sig"
 }
 
+# ---------------------------------------------------------------- hidden
+step_hidden() {
+  local t=$(date +%s) s
+  s=$(sig "$SA_GDI" "$CONTENT/postpal-main-ram.bin" "$CONTENT/boot.bin" tools/recomp/{hiddentab,hiddenread,sh4live,sh4static}.py)
+  if [ -f source/recomp/hidden_table.inc ] && fresh hidden "$s" && ! redo hidden; then
+    say "hidden: source/recomp/hidden_table.inc is up to date"; return
+  fi
+  say "hidden: reading the drawing work of every program on the disc (a minute or two)"
+  if ! "$PY" -I tools/recomp/hiddentab.py make --gdi "$G" --content "$C" --work build/hidden > "$W/hidden.log" 2>&1; then
+    # the apps build and run without it, a little slower (a release needs it: build.sh --release)
+    tail -20 "$W/hidden.log"
+    say "hidden: WARNING: tools/recomp/hiddentab.py failed (log $W/hidden.log): going on without the table; hidden_draw stays off"
+    return 0
+  fi
+  echo "$s" > "$W/hidden.sig"
+  say "hidden: done in $(mins $t)"
+}
+
 # ---------------------------------------------------------------- links
 build_fast_runner() {
   say "links: building the runner of the fast set (3 to 10 minutes)"
@@ -285,6 +305,23 @@ step_links() {
     step_generate
   done
   die "links: the links still do not verify after three rounds (the set works, with links off: you may build the app)"
+}
+
+# ---------------------------------------------------------------- whole
+step_whole() {
+  local s
+  s=$(sig source/recomp_fast/recomp_table.c "$CONTENT/postpal-main-ram.bin" tools/recomp/{sh4gen_whole,sh4gen_v2,sh4recomp}.py \
+      tools/recomp/whole_{functions,natives}.txt source/core/fast/fast_sync.def)
+  if [ -f source/recomp_fast/recomp_whole.c ] && fresh whole "$s" && ! redo whole; then
+    say "whole: source/recomp_fast/recomp_whole.c is up to date"; return
+  fi
+  say "whole: the routines that run in one piece (under a minute)"
+  # plain python: it imports its sibling modules
+  "$PY" tools/recomp/sh4recomp.py --whole tools/recomp/whole_functions.txt --out source/recomp_fast \
+    --image "$C/postpal-main-ram.bin" > "$W/whole.log" 2>&1 ||
+    { tail -20 "$W/whole.log"; die "whole: tools/recomp/sh4gen_whole.py failed (log $W/whole.log)"; }
+  echo "$s" > "$W/whole.sig"
+  grep '^whole: ' "$W/whole.log"
 }
 
 say "make_set: chains $(basename "$CHAINS"), snapshot $C, disc $G"

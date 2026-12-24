@@ -2,7 +2,8 @@
 
 These scripts run the two 3DS apps in [Azahar](https://github.com/azahar-emu/azahar) unattended, for tests and
 benchmarks: a replay goes onto the emulated SD card, the app runs, and its log or run folder is copied out. Windows
-only (Windows PowerShell 5.1 and Git Bash). Azahar runs the `.3dsx` files, never the CIAs.
+only (Windows PowerShell 5.1 and Git Bash). Azahar runs the `.3dsx` files, never the CIAs; `novram.sh` packs a test title
+that it starts too.
 
 ## Setup
 
@@ -25,6 +26,7 @@ lifted for that one process only.
 | `azrun.ps1` | the benchmark build (`EXTRA_CFLAGS=-DSA_AUTOSTART ./build.sh`) | one benchmark run with an optional replay and `config.txt` lines; copies `log.txt` and `bench_frames.csv` out | `azrun.ps1 -App b\sarecomp3ds.3dsx -Tag run73 -Replay <recording>_log.txt -Minutes 15` |
 | `runseq.sh` | as `azrun.ps1` | several `azrun.ps1` runs in a row on one replay; `--config` gives each its own lines, `AZ_MIN` the minutes | `tools/azahar/runseq.sh <recording>_log.txt base/sarecomp3ds.3dsx run73 new/sarecomp3ds.3dsx run74` |
 | `azfx.ps1` | the hardware test (`./build.sh --hwtest`) | one run followed through its run folder until it ends; `-Replay` becomes `replay.txt`, `-HwConfig` `test_config.txt`; copies `logs/NNNN` out | `azfx.ps1 -App sarecomp3ds-hwtest.3dsx -Tag r1 -Replay <recording>\log.txt -HwConfig cfg.txt` |
+| `novram.sh` | the app, or `--hwtest` | packs the built program as a title without any video memory, where Azahar's log names each access to it, and counts them: a write by the processor would end the game on a console ([docs/TESTING.md](../../docs/TESTING.md), "Other checks"). It does not start Azahar | `tools/azahar/novram.sh`, a run by hand, `tools/azahar/novram.sh --count <Azahar folder>/user/log/azahar_log.txt` |
 | `azcommon.ps1` | | shared helpers, dot-sourced by the others | |
 
 A recording is a log made with the Bug-report recording on ([docs/LOGS.md](../../docs/LOGS.md)); the hardware test
@@ -41,9 +43,11 @@ them when done. `tools/reports/benchreport.py` gives fps per category from a log
 - **Four settings in `user\config\qt-config.ini`**: New 3DS mode, the CPU clock (100%), the GPU timings, the GDB stub
   off. After the run they are put back. Until then the old values are also in `azcfg-restore.txt`, and the next run
   restores them first if a run could not.
-- **The emulated SD card's `sarecomp\` folder.** Every run gets `card=0` and `log=1` at the end of both `config.txt`
-  and `test_config.txt`, so neither app opens a memory card and the play app never waits at its first-start question.
-  Your `config.txt`, `test_config.txt`, `replay.txt`, `settings.txt`, `settings.tmp` and log files are moved aside as
+- **The emulated SD card's `sarecomp\` folder.** Every run gets `card=0`, `log=1` and `update_check=0` at the end of
+  both `config.txt` and `test_config.txt`, so neither app opens a memory card, the play app never waits at its
+  first-start question and never checks for updates. In an emulator the game draws the top screen at 400 dots by itself:
+  Azahar's window shows only the first 400 of 800 columns. `top800=1` in a run's lines asks for the 800 dots all the
+  same. Your `config.txt`, `test_config.txt`, `replay.txt`, `settings.txt`, `settings.tmp` and log files are moved aside as
   `<name>.<driver>-bak` and put back afterwards, also when the run fails. A driver refuses to start while an earlier
   run's `-bak` file is still there. The run's own log files end up in the output folder's `run-files\`.
 - **Your memory card is never used, moved or renamed.** `vmu_a1.bin` and its `.bak` and `.tmp` stay where they are. A
@@ -52,7 +56,10 @@ them when done. `tools/reports/benchreport.py` gives fps per category from a log
   and copies them to the output folder. After the run it hashes them again. If anything changed or appeared, it keeps
   the copies, names each file in `run.txt` and `USER_FILES_CHANGED.txt`, and exits with code 4. A driver also refuses
   to start when its output folder still holds such copies from an earlier run.
-- **Nothing else.** No keystrokes, no save states written or loaded, no screen captures, no network.
+- **No network.** The drivers also add `update_check=0` to every run's `config.txt` and `test_config.txt` (and your
+  `settings.txt` is moved aside, as above), so no emulator run contacts GitHub; the drivers themselves open no
+  connection.
+- **Nothing else.** No keystrokes, no save states written or loaded, no screen captures.
 
 A driver that was killed (a time-out, a closed window, a shutdown) cleans up nothing. It leaves `LOCK.txt`, your files
 as `<name>.<driver>-bak`, and the run's `config.txt` and `test_config.txt`, which end in `card=0`: the app would then

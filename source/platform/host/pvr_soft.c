@@ -534,7 +534,7 @@ void pvr_soft_print_fog(const PvrFrame *f) {
     for (int i = 0; i < 128; i++) printf("%04X%c", PVR_REG(f, 0x005F8200u + i * 4) & 0xFFFF, (i % 16) == 15 ? '\n' : ' ');
 }
 
-/* ---- stereo pictures (stereo_soft.c, SA_S3D_*; research and the 3D build's reference, never called otherwise) ----
+/* ---- stereo pictures (stereo_soft.c, SA_S3D_*; research and the 3DS's 3D reference, never called otherwise) ----
  *
  * pvr_soft_draw_eye draws the frame of the last pvr_soft_render again into the accumulation buffer, every vertex
  * moved horizontally by what the 3DS vertex shader adds for its polygon's class (core/video/pvr_s3d.h): the class

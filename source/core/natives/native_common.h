@@ -85,6 +85,20 @@ static inline NATIVE_COMMON_UNUSED int idle_resets(const Sh4 *c, u32 target) {
     return c->idle_target != target || c->mem_stores != c->idle_stores;
 }
 
+/* sh4_ops.h idle_state into the detector's own snapshot. On the 3DS the sixteen registers go as one block (raw words through
+ * the VFP's registers: no value is interpreted). */
+static inline NATIVE_COMMON_UNUSED void idle_snapshot(Sh4 *c) {
+#if defined(__3DS__)
+    u32 *const o = c->idle_snap;
+    __asm__("vldmia %2, {s0-s15}\n\tvstmia %1, {s0-s15}"
+            : "=m"(*(u32(*)[16])o) : "r"(o), "r"(c->r), "m"(*(const u32(*)[16])c->r)
+            : "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15");
+    o[16] = c->sr; o[17] = c->gbr; o[18] = c->mach; o[19] = c->macl; o[20] = c->pr; o[21] = c->fpul;
+#else
+    idle_state(c, c->idle_snap);
+#endif
+}
+
 /* The idle detector after the m >= 1 backward branches (to target) of one search that stores nothing, the first of
  * which resets it (idle_resets). Passes 2..m count; every 4th compares the registers with the snapshot taken 4 passes
  * before and takes a new one. The search's pointer register differs in every pass (distinct nodes of an acyclic list;
@@ -97,7 +111,7 @@ static inline NATIVE_COMMON_UNUSED u32 idle_after(Sh4 *c, u32 target, u32 m) {
     c->idle_passes = m - 1;
     if (m - 1 < 4) { c->idle_valid = 0; return 0; }
     c->idle_valid = 1;
-    idle_state(c, c->idle_snap);
+    idle_snapshot(c);
     return 1 + 4 * ((m - 1) / 4);
 }
 

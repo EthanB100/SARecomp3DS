@@ -18,6 +18,7 @@
 #include "core/natives/ninja_native.h"
 #include "core/sh4_ops.h"
 #include "core/natives/native_common.h"
+#include "core/whole.h" /* the called forms */
 
 u64 g_shcdiv_insns;
 
@@ -106,15 +107,12 @@ static inline void set_tqm(Sh4 *c, u32 t, u32 q, u32 m) {
     c->sr = (c->sr & ~(SR_T | SR_Q | SR_M)) | (t ? SR_T : 0) | (q ? SR_Q : 0) | (m ? SR_M : 0);
 }
 
-static inline void div_ret(Sh4 *c, s32 n) {
-    c->pc = c->pr;
-    c->slice_left -= n;
-    dv_count(n);
-}
+/* Each helper on the state in c, whatever calls it: its instructions, or 0: declined, nothing written. */
+#define DV_CORE(name) static inline __attribute__((always_inline)) s32 name(Sh4 *restrict c, const s32 left)
 
-DV_BLOCK(shc_divls) {
+DV_CORE(dv_divls) {
     const u32 D = c->r[0], N = c->r[1], sp = c->r[15];
-    if (UNLIKELY(D == 0 || NOFIT(c->slice_left < 79) || !ram_span_w(sp - 8, 8) || TEST_EXIT())) { dv_step(c); return; }
+    if (UNLIKELY(D == 0 || NOFIT(left < 79) || !ram_span_w(sp - 8, 8) || TEST_EXIT())) return 0;
     c->mem_stores++;
     wr32(sp - 4, c->r[2]);
     wr32(sp - 8, c->r[3]);
@@ -124,33 +122,31 @@ DV_BLOCK(shc_divls) {
     c->r[0] = q;
     c->r[1] = q;
     set_tqm(c, neg && q == 0, (D >> 31) ^ (~qp & 1), D >> 31);
-    div_ret(c, 79);
-    DV_DONE(c);
+    return 79;
 }
 
-DV_BLOCK(shc_divlu) {
+DV_CORE(dv_divlu) {
     const u32 D = c->r[0], N = c->r[1], sp = c->r[15];
-    if (UNLIKELY(D == 0 || NOFIT(c->slice_left < 73) || !ram_span_w(sp - 4, 4) || TEST_EXIT())) { dv_step(c); return; }
+    if (UNLIKELY(D == 0 || NOFIT(left < 73) || !ram_span_w(sp - 4, 4) || TEST_EXIT())) return 0;
     c->mem_stores++;
     wr32(sp - 4, c->r[2]);
     const u32 q = N / D;
     c->r[0] = q;
     c->r[1] = q;
     set_tqm(c, 0, ~q & 1, 0);
-    div_ret(c, 73);
-    DV_DONE(c);
+    return 73;
 }
 
-DV_BLOCK(shc_modls) {
+DV_CORE(dv_modls) {
     const u32 D = c->r[0], N = c->r[1], sp = c->r[15];
-    if (UNLIKELY(D == 0 || !ram_span_w(sp - 12, 12) || TEST_EXIT())) { dv_step(c); return; }
+    if (UNLIKELY(D == 0 || !ram_span_w(sp - 12, 12) || TEST_EXIT())) return 0;
     const s32 sd = (s32)D, sn = (s32)N;
     const u32 q = sd == -1 ? 0u - N : (u32)(sn / sd);
     const u32 rem = sd == -1 ? 0u : (u32)(sn % sd);
     const u32 sN = N >> 31, sD = D >> 31, neg = sN ^ sD, qp = q - neg;
     const int lng = (qp & 1) == neg;
     const s32 n = lng ? 89 : 86;
-    if (UNLIKELY(NOFIT(c->slice_left < n))) { dv_step(c); return; }
+    if (UNLIKELY(NOFIT(left < n))) return 0;
     c->mem_stores++;
     wr32(sp - 4, c->r[2]);
     wr32(sp - 8, c->r[3]);
@@ -159,13 +155,12 @@ DV_BLOCK(shc_modls) {
     c->r[1] = (qp >> 1) | (neg << 31);
     if (lng) set_tqm(c, sN == sD, sN, sD);
     else set_tqm(c, 0, sN, 0);
-    div_ret(c, n);
-    DV_DONE(c);
+    return n;
 }
 
-DV_BLOCK(shc_modlu) {
+DV_CORE(dv_modlu) {
     const u32 D = c->r[0], N = c->r[1], sp = c->r[15];
-    if (UNLIKELY(D == 0 || NOFIT(c->slice_left < 76) || !ram_span_w(sp - 8, 8) || TEST_EXIT())) { dv_step(c); return; }
+    if (UNLIKELY(D == 0 || NOFIT(left < 76) || !ram_span_w(sp - 8, 8) || TEST_EXIT())) return 0;
     c->mem_stores++;
     wr32(sp - 4, c->r[3]);
     wr32(sp - 8, c->r[4]);
@@ -173,9 +168,44 @@ DV_BLOCK(shc_modlu) {
     c->r[0] = N % D;
     c->r[1] = q >> 1;
     set_tqm(c, q & 1, ~q & 1, 0);
-    div_ret(c, 76);
-    DV_DONE(c);
+    return 76;
 }
+
+/* The blocks. */
+#define DV_HELPER(name, core) DV_BLOCK(name) { \
+    const s32 n = core(c, c->slice_left); \
+    if (UNLIKELY(!n)) { dv_step(c); return; } \
+    c->pc = c->pr; \
+    c->slice_left -= n; \
+    dv_count(n); \
+    DV_DONE(c); \
+}
+DV_HELPER(shc_divls, dv_divls)
+DV_HELPER(shc_divlu, dv_divlu)
+DV_HELPER(shc_modls, dv_modls)
+DV_HELPER(shc_modlu, dv_modlu)
+
+#if WHOLE_BUILT
+/* The called forms, for the whole functions (whole.h WholeCalled); none in the self-test's build, which compares the blocks. */
+#ifndef NATIVE_SELFTEST
+#define DV_CALLED(name, core) static s32 name(Sh4 *restrict c, s32 left) { \
+    const s32 n = core(c, left); \
+    if (UNLIKELY(!n)) return WHOLE_REFUSED; \
+    dv_count(n); \
+    return left - n; \
+}
+DV_CALLED(divls_called, dv_divls)
+DV_CALLED(divlu_called, dv_divlu)
+DV_CALLED(modls_called, dv_modls)
+DV_CALLED(modlu_called, dv_modlu)
+#endif
+const WholeCalledRow k_dv_called[] = {
+#ifndef NATIVE_SELFTEST
+    {shc_divls, divls_called, 0}, {shc_divlu, divlu_called, 0}, {shc_modls, modls_called, 0}, {shc_modlu, modlu_called, 0},
+#endif
+    {NULL, NULL, 0},
+};
+#endif
 
 /* ---- code pieces and table ------------------------------------------------ */
 

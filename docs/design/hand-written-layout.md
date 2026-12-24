@@ -23,8 +23,8 @@ say which pays, so the list is empty.
 ## Hot/cold split of hand-written files (off)
 
 `HAND_SPLIT=ta.o,hle.o` applies [hot-cold-split.md](hot-cold-split.md) to the named objects. GCC's static block counts say
-almost nothing about what these files run (`tools/layout/blockprof.py` shows most moved code is hot), so it is off; PGO
-would be the proper route.
+almost nothing about what these files run (`tools/layout/blockprof.py` shows most moved code is hot), so it is off:
+counts from the game do it instead ([code-order.md](code-order.md)).
 
 ## Checks
 

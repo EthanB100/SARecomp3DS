@@ -7,9 +7,7 @@
  * resolved colours in draw order plus a snapshot of the PVR registers) and
  * hands it to the platform renderer through g_pvr_render_hook. */
 #include "core/video/ta.h"
-#ifdef SA_3D
 #include "core/video/ta_cull.h"
-#endif /* SA_3D */
 #include "core/hw/dc_hw.h"
 #include "core/hw/mem.h"
 #include "core/video/render_job.h"
@@ -50,6 +48,26 @@ typedef struct TaChunk {
 #define TA_DEFER_CHUNKS 8
 #define TA_DEFER_BUF_MAX (3u * 1024u * 1024u) /* bytes a context keeps for chunks; more goes the old way */
 
+/* stripjob and stripidx ("Strip records" below): whole strips whose triangles the job makes, or nobody. A record
+ * (TaStripRec, ta.h) says which slots they have. The arena is counted in words, not vertices: a thinner form of a vertex
+ * can follow, its number a word of the record, strips of another form another record. */
+#ifndef TA_STRIP_WORDS /* (tests/ta_strips_check.c also builds with a small arena) */
+#define TA_STRIP_WORDS (8u * 32768u)            /* a context's arena: room for 32,768 vertex parameters of 32 bytes (the largest
+                                                   picture met has 28,542) ... */
+#define TA_STRIP_RECS 1024u                     /* ... for the records (301); what does not fit goes the old way ... */
+#endif
+#define TA_STRIP_LENS (TA_STRIP_WORDS / 16u)    /* ... and for the strips' lengths: a strip has 2 vertices or more, so these never run out first */
+#ifdef __3DS__
+#define TA_STRIP_BYTES (TA_STRIP_WORDS * 4u + TA_STRIP_LENS * 4u + TA_STRIP_RECS * (u32)sizeof(TaStripRec))
+#else /* the host check: the polygon of each strip */
+#define TA_STRIP_BYTES (TA_STRIP_WORDS * 4u + TA_STRIP_LENS * 8u + TA_STRIP_RECS * (u32)sizeof(TaStripRec))
+#endif
+#define TA_STRIP_RETRY 600 /* stripidx: the captures a context goes without an arena before it asks for one again */
+#ifndef TA_STRIP_AGE
+#define TA_STRIP_AGE 8u    /* a capture this many TA_LIST_INITs old gives its arena up to a context that needs one */
+#endif
+const u32 g_ta_strip_block = TA_STRIP_BYTES;
+
 typedef struct TaCtx {
     u32 key;
     int used;
@@ -67,7 +85,35 @@ typedef struct TaCtx {
     u8 *hv; u32 hv_n, hv_cap;       /* one byte per polygon header the walk met: 1 = a polygon record was made */
     TaChunk dch[TA_DEFER_CHUNKS];
     u32 dn, ddone;
+    /* stripjob, stripidx: the arena (one block from the vertex hooks, NULL until the context first needs it, then kept; one
+     * the GPU still reads is given back for another at the TA_LIST_INIT) and what of it is used since then. The emulation
+     * thread's until the first STARTRENDER that holds the context, read-only from then on; rdone (atomic) counts the
+     * records whose triangles are made (zlo/zhi include them then). */
+    int ix;                         /* stripidx: this capture's opaque triangles go into the arena (settled at its start) */
+    u32 *sv;                        /* the block: vertex parameters, strip lengths, records */
+    u32 *svt, *slt;                 /* the first free word of the vertices and of the lengths */
+    u32 swl;                        /* words left for vertices (0 with no arena) */
+    u32 rend;                       /* the slot after the last record's triangles (0xFFFFFFFF: no record) */
+    TaStripRec *sr; u32 rn, rdone;  /* records */
+    int snomem;                     /* an arena could not be allocated: not tried again (stripidx: for so many captures) */
+    /* ta_defer and stripjob: the slots the completion wrote (PvrFrame.dfr_first/dfr_count of every frame of this
+     * capture), the completing thread's while the context is held */
+    u32 jfirst, jcount;
 } TaCtx;
+
+#ifndef SJ_PLANT /* the faults tests/ta_strips_check.c plants in stripjob (its argument PLANT): none here */
+#define SJ_PLANT(k) 0
+#endif
+
+static inline void strips_clear(TaCtx *c) {
+    c->ix = 0;
+    c->svt = c->sv;
+    c->slt = c->sv ? c->sv + TA_STRIP_WORDS : NULL;
+    c->swl = c->sv ? TA_STRIP_WORDS : 0;
+    c->rend = 0xFFFFFFFFu;
+    c->rn = 0;
+    if (!SJ_PLANT(1)) __atomic_store_n(&c->rdone, 0, __ATOMIC_RELAXED);
+}
 
 static inline void ctx_clear(TaCtx *c) {
     c->rendered = 0;
@@ -79,6 +125,8 @@ static inline void ctx_clear(TaCtx *c) {
     c->hv_n = 0;
     c->dn = 0;
     __atomic_store_n(&c->ddone, 0, __ATOMIC_RELAXED);
+    strips_clear(c);
+    c->jfirst = c->jcount = 0;
 }
 
 #define TA_CTX_N 4
@@ -96,12 +144,8 @@ typedef struct TaSortParams {
     int local;          /* the local-pair pass runs for this frame (local_wanted(): it reads the game's event variable) */
     int sum_only;       /* host SA_PVR_SORT_SUM */
     f32 w, h;           /* the render area (GLOB_TILE_CLIP) */
-#ifndef SA_3D
-    u32 cull_wb, cull_hb; /* the cull rectangle's edges as float bits: max(W, 640), max(H, 480) */
-#else /* SA_3D */
     TaCull cull;        /* the cull rectangle's edges as float bits (ta_cull.h): max(W, 640) and max(H, 480), the
-                         * sides widened by g_ta_cull_xpad's margin in a frame the 3D build draws as a pair */
-#endif /* SA_3D */
+                         * sides widened by g_ta_cull_xpad's margin in a frame drawn as a 3D pair */
 } TaSortParams;
 typedef struct TaSlot {
     PvrFrame f;
@@ -109,10 +153,11 @@ typedef struct TaSlot {
     TaSortParams sp;
     int sort;           /* auto-sort mode (ISP_FEED_CFG bit 0 clear) */
     int busy;           /* atomic: 1 from the STARTRENDER that filled the slot until ta_frame_release */
-    int zpend;          /* the frame's vert_zmin/zmax wait for the context's deferred chunks (ta_frame_order sets them) */
+    int zpend;          /* the frame's vert_zmin/zmax wait for the context's deferred chunks and strip records (ta_frame_order sets them) */
+    int byidx;          /* stripidx: the renderer draws this frame by index (ta_frame_by_index): the records stay as they are */
 #ifdef PVR_RJ_VERIFY
-    int vd_set;         /* the verify build: the first completion decoded chunks [vd_from, dn) and kept the digest of the result */
-    u32 vd_from, vd_dig;
+    int vd_set;         /* the verify build: the first completion made chunks [vd_from, dn) and records [vd_rfrom, rn) and kept the digest of the result */
+    u32 vd_from, vd_rfrom, vd_dig;
 #endif
 } TaSlot;
 static TaSlot g_slot[2];
@@ -133,11 +178,23 @@ void (*g_ta_job_wait)(void);
 #endif
 int g_ta_defer = SA_TA_DEFER_DEFAULT;
 int g_ta_pld = 1;
+#ifndef SA_STRIPJOB_DEFAULT
+#define SA_STRIPJOB_DEFAULT 0 /* the same for stripjob (-DSA_STRIPJOB_DEFAULT=1) */
+#endif
+int g_ta_stripjob = SA_STRIPJOB_DEFAULT;
+#ifndef SA_STRIPIDX_DEFAULT
+#define SA_STRIPIDX_DEFAULT 0 /* the same for stripidx (-DSA_STRIPIDX_DEFAULT=1) */
+#endif
+int g_ta_stripidx = SA_STRIPIDX_DEFAULT;
+int g_ta_index_ok = 1;
 void ta_job_stats(TaJobStats *s) {
     *s = g_jst;
-    u32 units = 0;
-    for (int i = 0; i < TA_CTX_N; i++) units += g_ctx[i].dcap;
+    u32 units = 0, arenas = 0;
+    for (int i = 0; i < TA_CTX_N; i++) { units += g_ctx[i].dcap; arenas += g_ctx[i].sv != NULL; }
     s->defer_buf_kb = units >> 5; /* units of 32 bytes */
+    s->strip_buf_kb = arenas * (TA_STRIP_BYTES >> 10);
+    s->strip_vcap = TA_STRIP_WORDS / 8u;
+    s->strip_rcap = TA_STRIP_RECS;
 }
 
 /* Capture memory and losses (renderer input only; emulation is unaffected).
@@ -177,6 +234,8 @@ static void job_alloc_failed(const char *what, u32 bytes) {
 /* Vertex array storage (ta.h); malloc/free unless the platform installs hooks. */
 static void *vert_malloc(size_t bytes) { return malloc(bytes); }
 static TaVertHooks g_vh = {vert_malloc, free, NULL};
+static void ctx_strips_now(TaCtx *c);
+static void loose_end(int capture);
 
 void ta_set_vert_hooks(const TaVertHooks *hooks) {
     TaVertHooks old = g_vh;
@@ -184,6 +243,14 @@ void ta_set_vert_hooks(const TaVertHooks *hooks) {
     /* move arrays made with the previous allocator */
     for (int i = 0; i < TA_CTX_N; i++) {
         TaCtx *c = &g_ctx[i];
+        if (c->sv) { /* the arena is not moved: its strips become triangles here, the next ones get a new arena */
+            ctx_strips_now(c);
+            old.release(c->sv);
+            c->sv = NULL;
+            strips_clear(c);
+            if (c == g_cur) loose_end(1); /* (a list open in it goes on the old way) */
+        }
+        c->snomem = 0;
         if (!c->verts) continue;
         PvrVert *nv = (PvrVert *)g_vh.alloc((size_t)c->cap_tris * 3 * sizeof(PvrVert));
         if (nv) memcpy(nv, c->verts, (size_t)c->ntris * 3 * sizeof(PvrVert));
@@ -223,11 +290,28 @@ static int g_strip_n;
  * a polygon (not a sprite or modifier volume) with Gouraud shading, packed
  * colour, 32-bit UVs and a texture, in a list STARTRENDER draws. A function
  * of the variables it reads, recomputed after every change of them (ta_reset,
- * ta_list_cont, ta_param, ta_fifo_write's 64-byte half). */
-static int g_vfast;
+ * ta_list_cont, ta_param, ta_fifo_write's 64-byte half).
+ *
+ * stripidx: g_ix is 1 while the capture in progress is one of that kind and
+ * was not drawn yet. Only then can g_loose be 1: the current polygon's
+ * triangles go into the arena (an opaque polygon without a scan-order YUV
+ * picture). g_vfast is 2 then: such vertices have a path of their own
+ * (loose_vertex), so what the others cost does not change. */
+static int g_vfast, g_loose, g_ix;
+static __attribute__((noinline)) void loose_update(void) {
+    g_loose = g_list_type == PVR_LIST_OPAQUE && g_poly_idx >= 0 && !pvr_tex_yuv_scan(g_cur->polys[g_poly_idx].tcw);
+    g_vfast <<= g_loose;
+}
 static void vfast_update(void) {
     g_vfast = g_pbuf_words == 0 && g_vertex_size == 32 && g_poly_idx >= 0 && !g_is_sprite && !g_is_modvol &&
               (g_pcw & 0x7Bu) == 0x0Au && ((0x15u >> (g_list_type & 7)) & 1);
+    if (g_ix) loose_update();
+}
+/* The rest of this capture, or of this polygon, goes the old way (stripidx). */
+static void loose_end(int capture) {
+    if (capture) g_ix = 0;
+    g_loose = 0;
+    if (g_vfast == 2) g_vfast = 1;
 }
 
 void ta_reset(void) {
@@ -286,8 +370,59 @@ static TaCtx *ctx_for_key(u32 key, int create) {
     return oldest;
 }
 
+#ifndef __3DS__
+static int g_sj_env_done;
+static void ta_strips_env(void);
+static int sh_init(void);
+#endif
+
+/* A block for the context's arena: the one it has when the GPU does not read it any more; else one that another context
+ * holds and does not need (its key is gone, or its capture is old: should that one be drawn again, its strips are
+ * triangles by then), so that the blocks are as many as the last few pictures need, not one for every context; else a
+ * new one. The one it had goes back to the hooks, which keep it until it has been read. 0: there is none, and nothing
+ * may go into the arena. */
+static int arena_fresh(TaCtx *cx) {
+    const int busy = cx->sv && g_vh.busy && g_vh.busy(cx->sv);
+    if (cx->sv && !busy) return 1;
+    u32 *b = NULL;
+    for (int i = 0; i < TA_CTX_N && !b; i++) {
+        TaCtx *const c = &g_ctx[i];
+        if (c == cx || !c->sv || ctx_is_busy(c) || (c->used && g_stamp - c->stamp < TA_STRIP_AGE) ||
+            (g_vh.busy && g_vh.busy(c->sv)))
+            continue;
+        if (c->used) ctx_strips_now(c);
+        b = c->sv;
+        c->sv = NULL;
+        strips_clear(c);
+    }
+    if (!b && !cx->snomem) {
+        b = (u32 *)g_vh.alloc(TA_STRIP_BYTES);
+#ifndef __3DS__
+        if (b && (g_ta_stripjob == 2 || g_ta_stripidx == 2) && !sh_init()) { g_vh.release(b); b = NULL; }
+#endif
+        if (!b) {
+            cx->snomem = TA_STRIP_RETRY;
+            ta_alloc_failed(busy ? "the strip arena (spare for a busy one)" : "the strip arena", TA_STRIP_BYTES);
+        }
+    }
+    if (!b) return 0;
+    if (cx->sv) g_vh.release(cx->sv);
+    cx->sv = b;
+    cx->sr = (TaStripRec *)((u8 *)b + TA_STRIP_BYTES - TA_STRIP_RECS * sizeof(TaStripRec));
+    strips_clear(cx);
+    return 1;
+}
+
+int g_ta_640;
+u32 g_ta_640_other;
+static inline int clip_640(u32 tc) { return (tc & 0x000F003Fu) == 0x000E0013u; } /* GLOB_TILE_CLIP: 20 x 15 tiles */
+
 void ta_list_init(void) {
+#ifndef __3DS__
+    if (UNLIKELY(!g_sj_env_done)) ta_strips_env();
+#endif
     ta_reset();
+    g_ta_640 = clip_640(*holly_reg_ptr(0x005F813Cu)) && !g_ta_640_other;
     u32 key = *holly_reg_ptr(0x005F8128u) & 0x00F00000u; /* TA_ISP_BASE */
     g_cur = ctx_for_key(key, 1);
     ctx_clear(g_cur);
@@ -303,6 +438,14 @@ void ta_list_init(void) {
             ta_alloc_failed("vertices (spare for a busy array)", g_cur->cap_tris * 3 * (u32)sizeof(PvrVert));
         }
     }
+    /* stripidx: this capture's opaque triangles go into the arena, if one is there that nobody reads. An arena the GPU
+     * reads is closed to stripjob too, also when that key is off now: it can be turned on in the middle of a capture. */
+    if (g_ta_stripidx && g_ta_index_ok && !g_pvr_fullbright) {
+        if (g_cur->snomem) g_cur->snomem--;
+        if (arena_fresh(g_cur)) { g_cur->ix = 1; g_jst.idx_captures++; }
+        else { g_cur->swl = 0; g_jst.idx_nospare++; }
+    } else if (g_cur->sv && g_vh.busy && g_vh.busy(g_cur->sv) && !(g_ta_stripjob && arena_fresh(g_cur))) g_cur->swl = 0;
+    g_ix = g_cur->ix;
 }
 
 void ta_list_cont(void) {
@@ -313,6 +456,12 @@ void ta_list_cont(void) {
 }
 
 void ta_stats(u32 *lists, u32 *bytes) { *lists = g_stat_lists; *bytes = g_stat_bytes; }
+#ifndef __3DS__
+int ta_capture_open(u32 *capture) {
+    *capture = g_stamp;
+    return g_list_type != LIST_NONE || g_pbuf_words != 0;
+}
+#endif
 
 static const u32 k_list_end_irq[5] = {
     HOLLY_TA_OPAQUE_END, HOLLY_TA_OPAQUE_MOD_END, HOLLY_TA_TRANS_END, HOLLY_TA_TRANS_MOD_END, HOLLY_TA_PUNCH_END,
@@ -425,7 +574,10 @@ static int poly_record(TaCtx *c, int list_type, const u32 *p, int sprite, const 
     return (int)c->npolys++;
 }
 
+int g_ta_poly_ask; /* ta.h */
+void (*g_ta_poly_hook)(void);
 static void new_poly(const u32 *p, int sprite) {
+    if (UNLIKELY(g_ta_poly_ask) && !(g_cur->npolys & 7u)) g_ta_poly_hook();
     g_strip_n = 0;
     g_poly_idx = poly_record(g_cur, g_list_type, p, sprite, g_uclip);
 }
@@ -466,6 +618,29 @@ static int tri_room(TaCtx *c) {
     return 1;
 }
 
+#ifndef __3DS__
+/* Every capture array at its largest from here on, so none moves while a run may be taken back (platform/host/wholecheck.c). */
+void ta_host_room(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    for (int i = 0; i < TA_CTX_N; i++) {
+        TaCtx *c = &g_ctx[i];
+        PvrPoly *np = (PvrPoly *)realloc(c->polys, TA_MAX_POLYS * sizeof(PvrPoly));
+        u32 *nt = (u32 *)realloc(c->tri_poly, TA_MAX_TRIS * sizeof(u32));
+        PvrVert *nv = (PvrVert *)g_vh.alloc((size_t)TA_MAX_TRIS * 3 * sizeof(PvrVert));
+        if (!np || !nt || !nv) { dc_log("ta_host_room: out of memory\n"); exit(1); }
+        if (c->verts) {
+            memcpy(nv, c->verts, (size_t)c->ntris * 3 * sizeof(PvrVert));
+            g_vh.release(c->verts);
+        }
+        c->polys = np; c->tri_poly = nt; c->verts = nv;
+        c->cap_polys = TA_MAX_POLYS; c->cap_tris = TA_MAX_TRIS;
+    }
+}
+#endif
+static void loose_tri(TaCtx *cx, const PvrVert *o);
+
 static void emit_tri(const PvrVert *a, const PvrVert *b, const PvrVert *c) {
     if (g_poly_idx < 0) return;
     if (!tri_room(g_cur)) return;
@@ -482,6 +657,7 @@ static void emit_tri(const PvrVert *a, const PvrVert *b, const PvrVert *c) {
         o[0].col = o[1].col = c->col;
         o[0].ofs = o[1].ofs = c->ofs;
     }
+    if (UNLIKELY(g_loose)) loose_tri(g_cur, o); /* stripidx */
     g_cur->tri_poly[g_cur->ntris++] = (u32)g_poly_idx;
 }
 
@@ -640,6 +816,7 @@ static int param_size(u32 pcw) {
 
 /* The inline vertex (below, at the direct entry): ta_fifo_write takes it too. */
 static inline __attribute__((always_inline)) void vfast_vertex(const u32 *restrict p);
+static void loose_vertex(const u32 *p);
 
 u64 g_prof_ta;
 void ta_fifo_write(u32 addr, const u8 *data, u32 len) {
@@ -654,7 +831,8 @@ void ta_fifo_write(u32 addr, const u8 *data, u32 len) {
     for (u32 off = 0; off + 32 <= len; off += 32) {
         memcpy(&g_pbuf[g_pbuf_words], data + off, 32);
         /* g_vfast implies g_pbuf_words == 0 and 32-byte vertices: ta_param(g_pbuf) of this vertex, inline */
-        if (g_vfast && (g_pbuf[0] >> 29) == 7 && !g_pvr_fullbright) { vfast_vertex(g_pbuf); continue; }
+        if (g_vfast == 1 && (g_pbuf[0] >> 29) == 7 && !g_pvr_fullbright) { vfast_vertex(g_pbuf); continue; }
+        if (g_vfast == 2 && (g_pbuf[0] >> 29) == 7 && !g_pvr_fullbright) { loose_vertex(g_pbuf); continue; }
         if (g_pbuf_words == 0 && param_size(g_pbuf[0]) == 64) { g_pbuf_words = 8; g_vfast = 0; continue; }
         g_pbuf_words = 0;
         ta_param(g_pbuf);
@@ -727,6 +905,121 @@ static inline __attribute__((always_inline)) void vfast_vertex(const u32 *restri
     g_strip_n = (p[0] >> 28) & 1 ? 0 : n + 1;
 }
 
+/* ---- stripidx: triangles that do not come as whole strips (ta.h) ---- */
+
+/* The place in the arena for nw more words of strips whose triangles take the slots from cx->ntris on: a new record when
+ * these do not go on where the last record's end. NULL (counted): no room, the old way. */
+static inline __attribute__((always_inline)) u32 *arena_place(TaCtx *cx, u32 nw) {
+    const int gap = cx->rend != cx->ntris && !(SJ_PLANT(18) && cx->rn);
+    if (UNLIKELY(nw > cx->swl || (gap && cx->rn >= TA_STRIP_RECS))) { g_jst.strip_inline[TA_SI_FULL]++; return NULL; }
+    if (gap) {
+        TaStripRec *const r = &cx->sr[cx->rn++];
+        r->tri0 = cx->ntris;
+        r->w = cx->svt;
+        r->l = cx->slt;
+#ifndef __3DS__
+        r->chk_zlo = 0xFFFFFFFFu;
+        r->chk_zhi = 0;
+#endif
+    }
+    return cx->svt;
+}
+#ifndef __3DS__
+static void loose_check(TaCtx *cx, const PvrVert *o);
+#endif
+
+/* The triangle emit_tri has just made at o, the slot cx->ntris (which counts it next): into the arena as a strip of three.
+ * When the frame is drawn by index the GPU does not read what verts holds there; when it is not, it is made again. Every
+ * triangle without a texture comes this way (vfast_update asks for one), so its slot always holds it: the bottom screen's
+ * darkness looks for a scene's black among those (game/pvr_hud.c black_cover). */
+static __attribute__((noinline)) void loose_tri(TaCtx *cx, const PvrVert *o) {
+    u32 *const q = arena_place(cx, 24);
+    if (!q) return;
+    for (u32 k = 0; k < 3; k++) {
+        q[8 * k] = 0xE0000000u;
+        *(TaVertWords *)(q + 8 * k + 1) = ((const TaVertWords *)o)[k];
+    }
+    cx->svt = q + 24;
+    cx->swl -= 24;
+    *cx->slt++ = 3;
+    cx->rend = cx->ntris + 1;
+    g_jst.idx_loose++;
+#ifndef __3DS__
+    if (g_ta_stripidx == 2) loose_check(cx, o);
+#endif
+}
+
+/* vfast_vertex for a polygon whose triangles go into the arena (g_vfast 2): the strip grows there vertex by vertex, from its
+ * third on (the ring has the first two). With more than two the strip's last triangle is the last one made, so it is the
+ * arena's last strip when that triangle went there (rend). When there is no room (the arena or the capture array is full)
+ * the rest of the polygon goes the old way, this vertex first. */
+static __attribute__((noinline)) void loose_vertex(const u32 *p) {
+    TaCtx *const cx = g_cur;
+    const TaVertWords *const v = (const TaVertWords *)(p + 1);
+    const int n = g_strip_n;
+    if (n >= 2) {
+        const u32 t = cx->ntris;
+        u32 *q;
+        if (LIKELY(t < cx->cap_tris) && n > 2 && cx->rend == t && cx->swl >= 8) {
+            q = cx->svt;
+            *(TaParam32 *)q = *(const TaParam32 *)p;
+            cx->svt = q + 8;
+            cx->swl -= 8;
+            cx->slt[-1]++;
+        } else if (LIKELY(t < cx->cap_tris) && n == 2 && (q = arena_place(cx, 24)) != NULL) {
+            q[0] = q[8] = 0xE0000000u;
+            *(TaVertWords *)(q + 1) = *(const TaVertWords *)&g_strip[0];
+            *(TaVertWords *)(q + 9) = *(const TaVertWords *)&g_strip[1];
+            *(TaParam32 *)(q + 16) = *(const TaParam32 *)p;
+            cx->svt = q + 24;
+            cx->swl -= 24;
+            *cx->slt++ = 3;
+            z_range(cx, f2u(g_strip[0].z));
+            z_range(cx, f2u(g_strip[1].z));
+        } else {
+            PvrVert c;
+            memcpy(&c, v, sizeof c);
+            loose_end(0);
+            emit_tri(&g_strip[0], &g_strip[1], &c);
+            goto ring;
+        }
+        z_range(cx, v->w[2]);
+        cx->tri_poly[t] = (u32)g_poly_idx;
+        g_jst.idx_loose++;
+#ifndef __3DS__
+        if (g_ta_stripidx == 2) {
+            PvrVert o[3];
+            *(TaVertPair *)o = *(const TaVertPair *)g_strip;
+            *(TaVertWords *)&o[2] = *v;
+            loose_check(cx, o);
+        }
+#endif
+        cx->ntris = cx->rend = t + 1;
+    }
+ring:
+    *(TaVertWords *)&g_strip[n & 1] = *v;
+    g_strip_n = (p[0] >> 28) & 1 ? 0 : n + 1;
+}
+
+/* ta_strip_vertex for a vertex that the inline path does not take */
+static __attribute__((noinline)) int strip_vertex_rest(const u32 *p) {
+    if (g_pbuf_words != 0 || g_vertex_size != 32 || (p[0] >> 29) != 7) return 0;
+#ifndef __3DS__
+    u64 t0 = g_prof_clock ? g_prof_clock() : 0;
+#endif
+    if (UNLIKELY(g_state_extra)) dc_ta_hash_fifo(p);
+    g_frame_bytes += 32;
+    if (g_vfast == 2 && !g_pvr_fullbright) loose_vertex(p); /* stripidx */
+    else {
+        memcpy(g_pbuf, p, 32);
+        ta_param(g_pbuf);
+    }
+#ifndef __3DS__
+    if (g_prof_clock) g_prof_ta += g_prof_clock() - t0;
+#endif
+    return 1;
+}
+
 /* The hardware test's strip mark (dc_hw.h EW_TA_STRIP): g_emu_where says "the strips' copy into the capture" while
  * ta_strips and ta_strip_vertex run, for the where: line's strip share (platform whereprof.c). The mark (a load
  * and two stores of a word nothing in the emulation reads, and the wrapper's register pressure) costs about 10
@@ -738,7 +1031,7 @@ static inline __attribute__((always_inline)) int ta_strip_vertex_body(const u32 
 int ta_strip_vertex(const u32 *restrict p) {
 #endif
     const u32 w0 = p[0];
-    if (LIKELY(g_vfast && (w0 >> 29) == 7 && !g_pvr_fullbright)) {
+    if (LIKELY(g_vfast == 1 && (w0 >> 29) == 7 && !g_pvr_fullbright)) {
 #ifndef __3DS__
         u64 t0 = g_prof_clock ? g_prof_clock() : 0;
 #endif
@@ -750,18 +1043,7 @@ int ta_strip_vertex(const u32 *restrict p) {
 #endif
         return 1;
     }
-    if (g_pbuf_words != 0 || g_vertex_size != 32 || (w0 >> 29) != 7) return 0;
-#ifndef __3DS__
-    u64 t0 = g_prof_clock ? g_prof_clock() : 0;
-#endif
-    if (UNLIKELY(g_state_extra)) dc_ta_hash_fifo(p);
-    g_frame_bytes += 32;
-    memcpy(g_pbuf, p, 32);
-    ta_param(g_pbuf);
-#ifndef __3DS__
-    if (g_prof_clock) g_prof_ta += g_prof_clock() - t0;
-#endif
-    return 1;
+    return strip_vertex_rest(p);
 }
 #ifdef SA_HWTEST
 int ta_strip_vertex(const u32 *restrict p) {
@@ -793,38 +1075,21 @@ int ta_strip_vertex(const u32 *restrict p) {
  * g_strip_n is 2, the new one always): every vertex of a strip of three or
  * more, none of a strip of two. The ring keeps the last two vertices,
  * g_strip[m & 1] = v_m, and the end bit sets g_strip_n back to 0. Here the
- * triangles copy the vertices straight from w. */
+ * triangles copy the vertices straight from w (strips_make), now or, with
+ * stripjob, when the frame is completed (below). */
 int ta_strip_fast(void) { return g_vfast && !g_pvr_fullbright; }
 
-#ifdef SA_HWTEST
-static inline __attribute__((always_inline)) int ta_strips_body(const u32 (*restrict w)[8], const u32 *restrict len,
-                                                                u32 k) {
-#else
-int ta_strips(const u32 (*restrict w)[8], const u32 *restrict len, u32 k) {
-#endif
-    if (!ta_strip_fast()) return 0;
-    TaCtx *const cx = g_cur;
-    u32 n = 0, nt = 0;
-    for (u32 j = 0; j < k; j++) {
-        if (len[j] < 2) return 0;
-        n += len[j];
-        nt += len[j] - 2;
-    }
-    if (g_strip_n != 0 || n == 0 || nt > cx->cap_tris - cx->ntris) return 0;
-#ifndef __3DS__
-    u64 t0 = g_prof_clock ? g_prof_clock() : 0;
-#endif
-    if (UNLIKELY(g_state_extra)) for (u32 i = 0; i < n; i++) dc_ta_hash_fifo(w[i]);
-    g_frame_bytes += 32u * n;
-    TaVertWords *o = (TaVertWords *)&cx->verts[cx->ntris * 3];
+/* The triangles of the k strips of len[0..k-1] vertices whose parameters start at p - 1 (p: word 1 of the first, the
+ * PvrVert's first word), into the slots from o on; their z range merged into *zlo, *zhi. Returns the slot after. */
+static inline __attribute__((always_inline)) TaVertWords *strips_make(TaVertWords *restrict o, const u32 *restrict p,
+                                                                       const u32 *restrict len, u32 k, u32 *zlo, u32 *zhi) {
     /* The z range: z_range counts a z only if d = z - 0x00800000 <= zc. The
      * minimum of d over the counted vertices and the others is a counted z's
      * exactly when there is one (any other d is > zc); e = zc - d is > zc for
      * the others too, and the minimum of e gives the largest counted z. */
     const u32 zc = 0x7149F2CAu - 0x00800000u;
     u32 dmin = 0xFFFFFFFFu, emin = 0xFFFFFFFFu;
-    const u32 *p = w[0] + 1;                 /* v_0 of the strip; v_1, v_2, ... follow every 8 words */
-    for (u32 j = 0; j < k; j++) {
+    for (u32 j = 0; j < k; j++) {            /* p: v_0 of the strip; v_1, v_2, ... follow every 8 words */
         const u32 ns = len[j];
         if (ns >= 3) {
             for (u32 i = 0; i < ns; i++) {
@@ -848,12 +1113,262 @@ int ta_strips(const u32 (*restrict w)[8], const u32 *restrict len, u32 k) {
 #undef TA_V
         p += 8 * ns;
     }
-    if (dmin <= zc && dmin + 0x00800000u < cx->zlo) cx->zlo = dmin + 0x00800000u;
-    if (emin <= zc && zc - emin + 0x00800000u > cx->zhi) cx->zhi = zc - emin + 0x00800000u;
+    if (dmin <= zc && dmin + 0x00800000u < *zlo) *zlo = dmin + 0x00800000u;
+    if (emin <= zc && zc - emin + 0x00800000u > *zhi) *zhi = zc - emin + 0x00800000u;
+    return o;
+}
+
+/* ---- Strip records (ta.h "stripjob") --------------------------------------------------------------------------
+ *
+ * With g_ta_stripjob, ta_strips keeps the strips instead of making their triangles: the vertex parameters and the
+ * lengths go into the context's arena (a caller that asked ta_strips_room built them there, else they are copied), a
+ * record says which slots their triangles get, and ctx_expand (the job part: the render job, or whoever completes the
+ * frame) makes them with the same strips_make. What the guest, the rest of the TA or STARTRENDER's own half can see is
+ * done at once, as ever: g_frame_bytes, the state log's hash, the ring, the triangle count and the triangle -> polygon
+ * index. The slots are in the order of arrival, so everything that reads the frame sees the capture it would have seen;
+ * the z range is merged when the triangles are made (min and max: the order does not matter), and the frame's
+ * vert_zmin/zmax wait for it as they do for a deferred chunk.
+ *
+ * The old way, here and now, for strips
+ *   - of a context that was drawn already (a job may read it; without the job its frame is complete);
+ *   - of a polygon with a scan-order YUV picture (the movies): the 3DS renderer's texture lookup reads such a polygon's
+ *     vertices on the emulation thread at the post, before the job makes them (pvr_yuv_need.h);
+ *   - that the arena has no room for, or whose context has no arena (no memory).
+ * All that ta_strips itself declines (an open strip, a full capture array, the full-bright view, sprites) never gets
+ * here. The records are in the arena beside what they point at.
+ *
+ * stripidx (ta.h) keeps the opaque strips in the same arena with the same records (strips_index below, arena_place and
+ * loose_vertex above), for the GPU to read: such a capture holds nothing else there, its z range is counted at once, and
+ * its triangles are made only for a frame that is not drawn by index (ctx_expand, as stripjob's). */
+
+#ifndef __3DS__
+static TaStripCheck g_sck;                          /* host: counts, and the check of g_ta_stripjob 2 */
+void ta_strip_check_stats(TaStripCheck *s) { *s = g_sck; }
+static u32 *strip_poly_of(const u32 *l) { return (u32 *)l + TA_STRIP_LENS; } /* a strip's polygon, kept beside its length */
+static void strips_check_inline(TaCtx *cx, const u32 (*w)[8], const u32 *len, u32 k);
+static void chk_strips(const char *what, u32 a, u32 b);
+#endif
+
+/* The arena is not ready for nw more words, or these strips may not go into it: 1 when they can now (the arena was
+ * allocated here), 0 when they go the old way (counted by reason, ta.h). */
+static __attribute__((noinline, cold)) int strips_slow(TaCtx *cx, u32 nw) {
+    if (cx->ix) return 0; /* a capture of stripidx: its arena holds what the GPU reads and nothing else */
+    if (cx->rendered) { g_jst.strip_inline[TA_SI_DRAWN]++; return 0; }
+    if (pvr_tex_yuv_scan(cx->polys[g_poly_idx].tcw) && !SJ_PLANT(2)) { g_jst.strip_inline[TA_SI_YUV]++; return 0; }
+    if (!cx->sv && !arena_fresh(cx)) { g_jst.strip_inline[TA_SI_NOMEM]++; return 0; }
+    if (nw > cx->swl || (cx->rend != cx->ntris && cx->rn >= TA_STRIP_RECS)) { g_jst.strip_inline[TA_SI_FULL]++; return 0; }
+    return 1;
+}
+
+/* The k strips (n vertices, their triangles in the slots from cx->ntris on) into the arena: 1, or 0 with nothing done
+ * when they go the old way. */
+static inline __attribute__((always_inline)) int strips_keep(TaCtx *cx, const u32 (*restrict w)[8], const u32 *restrict len,
+                                                              u32 k, u32 n) {
+    const u32 nw = 8u * n;
+    if (UNLIKELY(nw > cx->swl || cx->rendered || cx->ix || pvr_tex_yuv_scan(cx->polys[g_poly_idx].tcw) ||
+                 (cx->rend != cx->ntris && cx->rn >= TA_STRIP_RECS)) && !strips_slow(cx, nw))
+        return 0;
+    u32 *const v = cx->svt, *const l = cx->slt;
+    if (cx->rend != cx->ntris && !(SJ_PLANT(5) && cx->rn)) { /* the slots do not go on where the last record's end: another one */
+        TaStripRec *const r = &cx->sr[cx->rn++];
+        r->tri0 = cx->ntris;
+        r->w = v;
+        r->l = l;
+#ifndef __3DS__
+        r->chk_zlo = 0xFFFFFFFFu;
+        r->chk_zhi = 0;
+#endif
+    }
+    if (w[0] != v) for (u32 i = 0; i < n; i++) { /* not built in place (ta_strips_room) */
+        ((TaParam32 *)v)[i] = *(const TaParam32 *)w[i];
+        __asm__("" : : : "memory"); /* or GCC calls memcpy, on the 3DS a loop of single words: 26 instructions a vertex, not 10 */
+    }
+    if (len != l) for (u32 j = 0; j < k; j++) {
+        l[j] = len[j];
+        __asm__("" : : : "memory");
+    }
+    cx->svt = v + nw;
+    cx->swl -= nw;
+    cx->slt = l + k - (SJ_PLANT(6) && k > 1);
+    return 1;
+}
+
+int ta_z_has(u32 lo, u32 hi) { return lo >= g_cur->zlo && hi <= g_cur->zhi; }
+void ta_z_add(u32 z) { z_range(g_cur, z); }
+
+u32 (*ta_strips_room(u32 **len))[8] {
+    TaCtx *const cx = g_cur;
+    if (g_vfast == 2) { /* stripidx, and ta_strips will keep them */
+        if (cx->swl < 8u * TA_STRIPS_ROOM || g_strip_n != 0 || g_pvr_fullbright) return NULL;
+    } else if (!g_ta_stripjob || !cx || cx->swl < 8u * TA_STRIPS_ROOM || cx->rendered || cx->ix) return NULL;
+    *len = cx->slt;
+    return (u32 (*)[8])cx->svt;
+}
+
+/* ---- whole strips made in their place (ta.h) ---- */
+int ta_tris_open(TaTris *t) {
+    TaCtx *const cx = g_cur;
+    if (!g_vfast || (g_strip_n != 0 && !SJ_PLANT(24)) || g_pvr_fullbright || g_ta_stripjob) return 0;
+    const u32 room = cx->cap_tris - cx->ntris;
+    if (room < 8) return 0;
+    if (g_vfast == 2) {
+        t->o = cx->svt;
+        t->len = cx->slt;
+        t->room = room < cx->swl / 8u ? room : cx->swl / 8u;
+        return 2;
+    }
+    t->o = (u32 *)&cx->verts[cx->ntris * 3];
+    t->room = SJ_PLANT(23) ? room + 1 : room - 4; /* what the caller writes past its last triangle, and ta_tris_close past the last polygon number */
+    t->zlo = cx->zlo;
+    t->zspan = cx->zhi - cx->zlo;
+    return 1;
+}
+void ta_tris_close(const TaTris *t, u32 nv, u32 nt) {
+    typedef struct TA_MAY_ALIAS { u32 w[4]; } Four;
+    TaCtx *const cx = g_cur;
+    const u32 poly = (u32)g_poly_idx;
+    const Four f = {{poly, poly, poly, poly}};
+    g_frame_bytes += 32u * nv;
+    Four *tp = (Four *)(cx->tri_poly + cx->ntris);
+    cx->ntris += nt;
+    const Four *const e = (const Four *)(cx->tri_poly + cx->ntris);
+    do *tp++ = f; while (tp < e);
+    cx->zlo = t->zlo;
+    if (!SJ_PLANT(22)) cx->zhi = t->zlo + t->zspan;
+}
+__attribute__((noinline, cold)) void ta_tris_hash(const u32 *o, u32 n) {
+    const TaVertWords *const v = (const TaVertWords *)o;
+    for (u32 k = 0; k < n; k++) { /* vertex k: the last one of triangle k - 2; the first two begin the first triangle */
+        u32 w[8];
+        w[0] = k + 1 == n ? 0xF0000000u : 0xE0000000u;
+        *(TaVertWords *)&w[1] = v[k < 2 ? k : 3 * k - 4];
+        dc_ta_hash_fifo(w);
+    }
+}
+
+/* The z range of n vertex parameters 8 words apart (z: the z word of the first), as z_range counts them one by one: a z
+ * inside the range so far changes nothing, whatever it is, so only one outside is looked at (an empty range is 0xFFFFFFFF
+ * to 0: "inside" are then only 0 and 0xFFFFFFFF, which do not count). */
+static inline __attribute__((always_inline)) void z_run(TaCtx *cx, const u32 *restrict z, u32 n) {
+    u32 lo = cx->zlo, span = cx->zhi - lo;
+#define Z_LOOK(x) if (UNLIKELY((x) - lo > span)) { z_range(cx, (x)); lo = cx->zlo; span = cx->zhi - lo; }
+    for (; n >= 4; n -= 4, z += 32) {
+        const u32 a = z[0], b = z[8], c = z[16], d = z[24];
+        if (UNLIKELY(a - lo > span || b - lo > span || c - lo > span || d - lo > span)) {
+            Z_LOOK(a) Z_LOOK(b) Z_LOOK(c) Z_LOOK(d)
+        }
+    }
+    for (; n; n--, z += 8) { const u32 a = z[0]; Z_LOOK(a) }
+#undef Z_LOOK
+}
+
+/* ta_strips for a polygon whose triangles go into the arena (stripidx, g_vfast 2): the strips stay as they are, with a
+ * record. The ring is not kept up: with no strip open nothing reads it before it is written. */
+static __attribute__((noinline)) int strips_index(const u32 (*restrict w)[8], const u32 *restrict len, u32 k) {
+    TaCtx *const cx = g_cur;
+    u32 n = 0, few = 0;
+    for (u32 j = 0; j < k; j++) {
+        n += len[j];
+        few |= len[j] - 3u;
+    }
+    const u32 nt = n - 2u * k;
+    int ok = g_strip_n == 0 && n != 0 && !g_pvr_fullbright;
+    if (UNLIKELY((s32)few < 0)) /* a strip of two: no triangle, and its z do not count */
+        for (u32 j = 0; j < k; j++) ok &= len[j] >= 2;
+    if (UNLIKELY(!ok || nt > cx->cap_tris - cx->ntris)) {
+        /* Declined: the caller sends them one by one, from the arena itself when they were built there, and looks at the
+         * last two again afterwards (the natives' store queues): the rest of this polygon goes the old way then, so that
+         * nothing is written there meanwhile. */
+        if (w[0] == cx->svt && !SJ_PLANT(21)) loose_end(0);
+#ifndef __3DS__
+        g_sck.declined++;
+#endif
+        return 0;
+    }
+#ifndef __3DS__
+    u64 t0 = g_prof_clock ? g_prof_clock() : 0;
+    const u32 zlo0 = cx->zlo, zhi0 = cx->zhi;
+#endif
+    if (UNLIKELY(g_state_extra)) for (u32 i = 0; i < n; i++) dc_ta_hash_fifo(w[i]);
+    g_frame_bytes += 32u * n;
+    u32 *const v = arena_place(cx, 8u * n);
+    if (LIKELY(v)) {
+        u32 *const l = cx->slt;
+        if (w[0] != v) for (u32 i = 0; i < n; i++) { /* as strips_keep */
+            ((TaParam32 *)v)[i] = *(const TaParam32 *)w[i];
+            __asm__("" : : : "memory");
+        }
+        if (len != l) for (u32 j = 0; j < k; j++) {
+            l[j] = len[j];
+            __asm__("" : : : "memory");
+        }
+        if (LIKELY((s32)few >= 0)) z_run(cx, v + 3, SJ_PLANT(17) ? 1 : n);
+        else {
+            const u32 *z = v + 3;
+            for (u32 j = 0; j < k; z += 8 * l[j++]) if (l[j] >= 3) z_run(cx, z, l[j]);
+        }
+        cx->svt = v + 8u * n;
+        cx->swl -= 8u * n;
+        cx->slt = l + k;
+        cx->rend = cx->ntris + nt;
+    } else strips_make((TaVertWords *)&cx->verts[cx->ntris * 3], w[0] + 1, len, k, &cx->zlo, &cx->zhi);
+#ifndef __3DS__
+    if (v && g_ta_stripidx == 2) { /* the host check: both ways, and the z range z_run has counted */
+        const u32 zl = cx->zlo, zh = cx->zhi;
+        cx->zlo = zlo0;
+        cx->zhi = zhi0;
+        strips_check_inline(cx, (const u32 (*)[8])v, cx->slt - k, k);
+        if (zl != cx->zlo || zh != cx->zhi) { g_sck.bad_z++; chk_strips("z range at once", zl, cx->zlo); }
+    }
+    g_sck.calls++, g_sck.strips += k, g_sck.verts += n, g_sck.tris += nt;
+    if (v) g_sck.kept_calls++, g_sck.kept_strips += k, g_sck.kept_verts += n, g_sck.kept_tris += nt;
+#endif
     u32 *const tp = cx->tri_poly + cx->ntris;
     const u32 poly = (u32)g_poly_idx;
     for (u32 i = 0; i < nt; i++) tp[i] = poly;
     cx->ntris += nt;
+#ifndef __3DS__
+    if (g_prof_clock) g_prof_ta += g_prof_clock() - t0;
+#endif
+    return 1;
+}
+
+/* ta_strips with stripjob (job, a constant at each of its two uses) or without */
+static inline __attribute__((always_inline)) int strips_take(const u32 (*restrict w)[8], const u32 *restrict len, u32 k,
+                                                              const int job) {
+#ifndef __3DS__
+    g_sck.declined++; /* taken back when they are taken */
+#endif
+    if (!ta_strip_fast()) return 0;
+    TaCtx *const cx = g_cur;
+    u32 n = 0, nt = 0;
+    for (u32 j = 0; j < k; j++) {
+        if (len[j] < 2) return 0;
+        n += len[j];
+        nt += len[j] - 2;
+    }
+    if (g_strip_n != 0 || n == 0 || nt > cx->cap_tris - cx->ntris) return 0;
+#ifndef __3DS__
+    g_sck.declined--;
+    u64 t0 = g_prof_clock ? g_prof_clock() : 0;
+#endif
+    if (UNLIKELY(g_state_extra)) for (u32 i = 0; i < n; i++) dc_ta_hash_fifo(w[i]);
+    g_frame_bytes += 32u * n;
+    const int kept = job && (strips_keep(cx, w, len, k, n) || SJ_PLANT(4)); /* stripjob: the job makes the triangles */
+    if (!kept) strips_make((TaVertWords *)&cx->verts[cx->ntris * 3], w[0] + 1, len, k, &cx->zlo, &cx->zhi);
+#ifndef __3DS__
+    else if (g_ta_stripjob == 2) strips_check_inline(cx, w, len, k); /* the host check: both ways */
+    if (job) {
+        g_sck.calls++, g_sck.strips += k, g_sck.verts += n, g_sck.tris += nt;
+        if (kept) g_sck.kept_calls++, g_sck.kept_strips += k, g_sck.kept_verts += n, g_sck.kept_tris += nt;
+    }
+#endif
+    u32 *const tp = cx->tri_poly + cx->ntris;
+    const u32 poly = (u32)g_poly_idx;
+    for (u32 i = 0; i < nt; i++) tp[i] = poly;
+    if (SJ_PLANT(7) && kept && nt && poly) tp[nt - 1] = poly - 1;
+    cx->ntris += nt;
+    if (kept) cx->rend = cx->ntris;
     /* the last strip's last two vertices: v_{n-1} in g_strip[(n-1) & 1] (n counted
      * within that strip) */
     const u32 nl = len[k - 1];
@@ -864,6 +1379,16 @@ int ta_strips(const u32 (*restrict w)[8], const u32 *restrict len, u32 k) {
     if (g_prof_clock) g_prof_ta += g_prof_clock() - t0;
 #endif
     return 1;
+}
+/* stripjob and stripidx have functions of their own: with both off, a call is the code without them and two tests. */
+static __attribute__((noinline)) int strips_take_job(const u32 (*w)[8], const u32 *len, u32 k) { return strips_take(w, len, k, 1); }
+#ifdef SA_HWTEST
+static inline __attribute__((always_inline)) int ta_strips_body(const u32 (*w)[8], const u32 *len, u32 k) {
+#else
+int ta_strips(const u32 (*w)[8], const u32 *len, u32 k) {
+#endif
+    if (g_vfast == 2) return strips_index(w, len, k);
+    return UNLIKELY(g_ta_stripjob) ? strips_take_job(w, len, k) : strips_take(w, len, k, 0);
 }
 #ifdef SA_HWTEST
 int ta_strips(const u32 (*restrict w)[8], const u32 *restrict len, u32 k) {
@@ -1175,9 +1700,7 @@ static PvrVert *g_sh_verts; /* the host check's decode target */
 /* 0-3: see above (ta.h). Read once per frame. */
 int g_ta_tsort = 2;
 int g_ta_tlocal = 2; /* the local-pair pass: 0 off, 1 on (it costs 4.4% of the 3DS's work time, see "local pairs"), 2 (default) while a story event plays: gameplay costs nothing */
-#ifdef SA_3D
-f32 (*g_ta_cull_xpad)(f32 w); /* the 3D build's: the cull's side margin of a frame drawn as a pair (ta.h) */
-#endif /* SA_3D */
+f32 (*g_ta_cull_xpad)(f32 w); /* 3D's: the cull's side margin of a frame drawn as a pair (ta.h) */
 #define SORT_CULL(m) ((m) != 0)
 #define SORT_CENTRE_KEY(m) ((m) & 1)
 #define SORT_REFINE(m) ((m) >= 2)
@@ -1265,19 +1788,21 @@ static inline void ta_dec_vertex(const TaParse *s, const u32 *p, PvrVert *v) {
 
 #ifndef __3DS__
 static void defer_check_decoded(const TaCtx *c, const TaChunk *ch, const TaRun *R);
+static void strips_check_made(const TaCtx *c, const TaStripRec *r, const u32 *end, u32 nt, u32 zlo, u32 zhi);
+/* the host checks (mode 2 of the capture's kind): its strips' triangles were made at once as well */
+static inline int strips_twice(const TaCtx *c) { return (c->ix ? g_ta_stripidx : g_ta_stripjob) == 2; }
 #endif
 
 /* Decodes the context's chunks not decoded yet into verts (the context's array; the host check: its shadow), and
- * with merge adds their z range to the context's. first/count: the triangle range [first, first + count) written
- * (0, 0 when none). The context belongs to the frame being completed (busy), so nobody else writes it. */
+ * with merge adds their z range to the context's. lo, hi: widened to the triangle slots [lo, hi) written. The context
+ * belongs to the frame being completed (busy), so nobody else writes it. */
 static inline u32 fnv_words(u32 h, const void *p, size_t bytes) {
     const u32 *w = (const u32 *)p;
     for (size_t i = 0; i < bytes / 4; i++) h = (h ^ w[i]) * 16777619u;
     return h;
 }
 
-static void ctx_decode(TaCtx *c, PvrVert *verts, u32 from, u32 dn, int merge, u32 *dig, u32 *first, u32 *count) {
-    u32 lo = 0xFFFFFFFFu, hi = 0;
+static void ctx_decode(TaCtx *c, PvrVert *verts, u32 from, u32 dn, int merge, u32 *dig, u32 *lo, u32 *hi) {
     for (u32 i = from; i < dn; i++) {
         const TaChunk *const ch = &c->dch[i];
         TaRun R;
@@ -1296,8 +1821,8 @@ static void ctx_decode(TaCtx *c, PvrVert *verts, u32 from, u32 dn, int merge, u3
             if (R.zhi > c->zhi) c->zhi = R.zhi;
         }
         if (ch->stored) {
-            if (ch->tri0 < lo) lo = ch->tri0;
-            if (ch->tri0 + ch->stored > hi) hi = ch->tri0 + ch->stored;
+            if (ch->tri0 < *lo) *lo = ch->tri0;
+            if (ch->tri0 + ch->stored > *hi) *hi = ch->tri0 + ch->stored;
         }
 #ifndef __3DS__
         defer_check_decoded(c, ch, &R);
@@ -1309,40 +1834,83 @@ static void ctx_decode(TaCtx *c, PvrVert *verts, u32 from, u32 dn, int merge, u3
         }
         __atomic_fetch_add(&g_jst.defer_decoded, 1u, __ATOMIC_RELAXED);
     }
-    *first = lo < hi ? lo : 0;
-    *count = lo < hi ? hi - lo : 0;
 }
 
-static void ctx_complete(TaCtx *c, PvrVert *verts, int merge, u32 *dig, u32 *first, u32 *count) {
-    const u32 done = __atomic_load_n(&c->ddone, __ATOMIC_ACQUIRE), dn = c->dn;
-    ctx_decode(c, verts, done, dn, merge, dig, first, count);
-    __atomic_store_n(&c->ddone, dn, __ATOMIC_RELEASE);
+/* stripjob: the triangles of the context's records [from, rn) into verts, with ctx_decode's merge, digest and range.
+ * Reads the records and what they point at in the arena; nobody writes either while the frame holds the context. */
+static void ctx_expand(TaCtx *c, PvrVert *verts, u32 from, u32 rn, int merge, u32 *dig, u32 *lo, u32 *hi) {
+    for (u32 i = from; i < rn; i++) {
+        const TaStripRec *const r = &c->sr[i];
+        const u32 *const end = i + 1 < rn ? r[1].l : c->slt;
+        TaVertWords *const o = (TaVertWords *)&verts[(size_t)r->tri0 * 3];
+        u32 zlo = 0xFFFFFFFFu, zhi = 0;
+        const u32 nt = (u32)(strips_make(o, r->w + (SJ_PLANT(3) ? 9 : 1), r->l, (u32)(end - r->l), &zlo, &zhi) - o) / 3u;
+        if (merge && !SJ_PLANT(8)) {
+            if (zlo < c->zlo) c->zlo = zlo;
+            if (zhi > c->zhi) c->zhi = zhi;
+        }
+        if (nt) {
+            if (r->tri0 < *lo) *lo = r->tri0;
+            if (r->tri0 + nt > *hi && !(SJ_PLANT(9) && i > from)) *hi = r->tri0 + nt;
+        }
+#ifndef __3DS__
+        if (strips_twice(c) && verts == g_sh_verts) strips_check_made(c, r, end, nt, zlo, zhi);
+#endif
+        if (dig) { /* the verify build's digest */
+            *dig = fnv_words(*dig, o, (size_t)nt * 3 * sizeof(PvrVert));
+            *dig = (*dig ^ zlo) * 16777619u;
+            *dig = (*dig ^ zhi) * 16777619u;
+        }
+    }
 }
 
-/* The frame is complete: its deferred chunks decoded and its z range final (the first call does the work). */
+/* What the capture left to the job, made: the chunks [dd, dn) and the strip records [rd, rn), each into the context's
+ * array or (the host checks, mode 2) the shadow one. */
+static void ctx_make(TaCtx *c, u32 dd, u32 rd, int merge, u32 *dig, u32 *lo, u32 *hi) {
+    PvrVert *dv = c->verts, *rv = c->verts;
+    int dm = merge, rm = merge;
+#ifndef __3DS__
+    if (g_ta_defer == 2) dv = g_sh_verts, dm = 0;
+    if (strips_twice(c)) rv = g_sh_verts, rm = 0;
+#endif
+    ctx_decode(c, dv, dd, c->dn, dm, dig, lo, hi);
+    ctx_expand(c, rv, rd, c->rn - (SJ_PLANT(10) && c->rn > 1), rm, dig, lo, hi);
+}
+
+/* The records of a context whose arena goes away (ta_set_vert_hooks: the emulation thread, no job in flight). */
+static void ctx_strips_now(TaCtx *c) {
+    u32 lo = 0xFFFFFFFFu, hi = 0;
+    ctx_expand(c, c->verts, __atomic_load_n(&c->rdone, __ATOMIC_ACQUIRE), c->rn, 1, NULL, &lo, &hi);
+}
+
+/* The frame is complete: its deferred chunks decoded, its strip records made triangles and its z range final (the first
+ * call does the work). A frame drawn by index (stripidx) leaves the records as they are. */
 static void frame_complete(TaSlot *s) {
     TaCtx *const c = s->ctx;
     PvrFrame *const f = &s->f;
     if (!c) return;
-    if (__atomic_load_n(&c->ddone, __ATOMIC_ACQUIRE) != c->dn) {
-        u32 first, count, dig = 2166136261u;
+    const u32 dd = __atomic_load_n(&c->ddone, __ATOMIC_ACQUIRE);
+    const u32 rd = s->byidx ? c->rn : __atomic_load_n(&c->rdone, __ATOMIC_ACQUIRE);
+    if (dd != c->dn || rd != c->rn) {
+        u32 lo = 0xFFFFFFFFu, hi = 0, dig = 2166136261u;
         u32 *pdig = NULL; /* the digest is the verify build's */
         (void)dig;
+        if (SJ_PLANT(13)) __atomic_store_n(&c->rdone, c->rn, __ATOMIC_RELEASE);
         render_job_step(RJ_STEP_DECODE);
 #ifdef PVR_RJ_VERIFY
-        s->vd_from = __atomic_load_n(&c->ddone, __ATOMIC_ACQUIRE);
+        s->vd_from = dd;
+        s->vd_rfrom = rd;
         pdig = &dig;
 #endif
-#ifndef __3DS__
-        if (g_ta_defer == 2) {
-            ctx_complete(c, g_sh_verts, 0, pdig, &first, &count);
-        } else
-#endif
-        {
-            ctx_complete(c, c->verts, 1, pdig, &first, &count);
+        ctx_make(c, dd, rd, 1, pdig, &lo, &hi);
+        if (c->jcount && lo < hi) { /* the capture's second frame makes what the first one, drawn by index, left */
+            if (c->jfirst < lo) lo = c->jfirst;
+            if (c->jfirst + c->jcount > hi) hi = c->jfirst + c->jcount;
         }
-        f->dfr_first = first;
-        f->dfr_count = count;
+        c->jfirst = lo < hi ? lo : 0;
+        c->jcount = lo < hi ? hi - lo : 0;
+        __atomic_store_n(&c->ddone, c->dn, __ATOMIC_RELEASE);
+        if (!s->byidx || SJ_PLANT(20)) __atomic_store_n(&c->rdone, c->rn, __ATOMIC_RELEASE);
 #ifdef PVR_RJ_VERIFY
         s->vd_dig = dig;
         s->vd_set = 1;
@@ -1351,18 +1919,20 @@ static void frame_complete(TaSlot *s) {
 #ifdef PVR_RJ_VERIFY
     else if (s->vd_set) {
         /* the verify build (docs/design/fast-apps.md "Render job", rule 8): the second completion of a frame (the job after the emulation
-         * thread's shadow build, or the other way round on the host) decodes the same chunks again, into the same
-         * slots, from the buffers as it sees them now, and compares: a stale view of the chunk data, or a change of it
-         * after the first decode, shows. Not for g_ta_defer 2 (the shadow array). */
-        u32 first, count, dig = 2166136261u;
+         * thread's shadow build, or the other way round on the host) makes the same chunks and records again, into the
+         * same slots, from the buffers as it sees them now, and compares: a stale view of them, or a change after the
+         * first time, shows. Not with a mode 2 (the shadow array). */
+        u32 lo = 0xFFFFFFFFu, hi = 0, dig = 2166136261u;
         s->vd_set = 0;
-        if (g_ta_defer != 2) {
-            ctx_decode(c, c->verts, s->vd_from, c->dn, 0, &dig, &first, &count);
+        if (g_ta_defer != 2 && g_ta_stripjob != 2 && g_ta_stripidx != 2) {
+            ctx_make(c, s->vd_from, s->vd_rfrom, 0, &dig, &lo, &hi);
             __atomic_fetch_add(&g_jst.defer_verified, 1u, __ATOMIC_RELAXED);
             if (dig != s->vd_dig) __atomic_fetch_add(&g_jst.defer_verify_bad, 1u, __ATOMIC_RELAXED);
         }
     }
 #endif
+    f->dfr_first = c->jfirst; /* also for a second frame of the same capture: its flush asks for the same slots */
+    f->dfr_count = c->jcount;
     if (s->zpend) {
         if (c->zlo <= c->zhi) { f->vert_zmin = u2f(c->zlo); f->vert_zmax = u2f(c->zhi); }
         else { f->vert_zmin = 1.0f; f->vert_zmax = 0.0f; } /* no vertex counted */
@@ -1374,15 +1944,11 @@ static void frame_complete(TaSlot *s) {
 static f32 g_sort_w = 640.0f, g_sort_h = 480.0f;
 /* The frame's mode (g_ta_tsort clamped to 0..3) and the cull rectangle's
  * edges as float bits: max(W, 640), max(H, 480), and the sides' margin
- * (ta_cull.h; 0 but in a frame the 3D build draws as a pair). */
+ * (ta_cull.h; 0 but in a frame drawn as a 3D pair). */
 static int g_sort_mode = 2;
 /* The local-pair pass runs for this frame (TaSortParams.local). */
 static int g_sort_local;
-#ifndef SA_3D
-static u32 g_cull_wb = 0x44200000u, g_cull_hb = 0x43F00000u;
-#else /* SA_3D */
 static TaCull g_cull = {0x80000000u, 0x44200000u, 0x43F00000u};
-#endif /* SA_3D */
 /* Host SA_PVR_SORT_SUM=1: sort by the plain corner sum (the order before the
  * clamp), for comparisons. Never set on the 3DS. */
 static int g_sort_sum_only;
@@ -1398,27 +1964,9 @@ static inline int tri_inside(const PvrVert *v) {
            f2u(v[1].y) <= hb && f2u(v[2].y) <= hb;
 }
 
-#ifndef SA_3D
-/* Float bits b < 0 (negative and finite, or -inf; not -0, not NaN), and
- * lim < b <= +inf for lim the bits of a positive float (not NaN). */
-static inline int below0_bits(u32 b) { return b - 0x80000001u <= 0x7F7FFFFFu; }
-static inline int above_bits(u32 b, u32 lim) { return b - (lim + 1u) <= 0x7F800000u - (lim + 1u); }
-
-/* The cull test (see above): all corners beyond one edge of [0, Wc] x [0, Hc]. */
-static inline int tri_offscreen(const PvrVert *v) {
-    const u32 x0 = f2u(v[0].x), x1 = f2u(v[1].x), x2 = f2u(v[2].x);
-    const u32 y0 = f2u(v[0].y), y1 = f2u(v[1].y), y2 = f2u(v[2].y);
-    const u32 wb = g_cull_wb, hb = g_cull_hb;
-    return (below0_bits(x0) && below0_bits(x1) && below0_bits(x2)) ||
-           (above_bits(x0, wb) && above_bits(x1, wb) && above_bits(x2, wb)) ||
-           (below0_bits(y0) && below0_bits(y1) && below0_bits(y2)) ||
-           (above_bits(y0, hb) && above_bits(y1, hb) && above_bits(y2, hb));
-}
-#else /* SA_3D */
 /* The cull test (see above): all corners beyond one edge of [-m, Wc + m] x [0, Hc] (ta_cull.h; m = 0 but in a 3D
  * pair, and then the test is the one before the margin existed, bit for bit). */
 static inline int tri_offscreen(const PvrVert *v) { return ta_cull_offscreen(v, &g_cull); }
-#endif /* SA_3D */
 
 /* The depth of triangle v (corner sum `sum`), which reaches outside the
  * render area, from its visible part (see above); `sum` itself if no part is
@@ -2657,12 +3205,7 @@ static void sort_apply(const TaSortParams *p) {
     g_sort_sum_only = p->sum_only;
     g_sort_w = p->w;
     g_sort_h = p->h;
-#ifndef SA_3D
-    g_cull_wb = p->cull_wb;
-    g_cull_hb = p->cull_hb;
-#else /* SA_3D */
     g_cull = p->cull;
-#endif /* SA_3D */
 }
 
 /* The draw order of a context into out (room for c->ntris): counts of the
@@ -2698,7 +3241,8 @@ int ta_frame_order(const PvrFrame *fr) {
         return 0;
     }
     PvrFrame *const f = &s->f;
-    frame_complete(s); /* ta_defer: the deferred chunks' vertices and the final z range, if not done yet */
+    if (SJ_PLANT(12) && s->ctx) __atomic_fetch_sub(&s->ctx->busy, 1, __ATOMIC_RELEASE);
+    frame_complete(s); /* ta_defer, stripjob: the deferred vertices and the final z range, if not done yet */
     if (f->ntris > g_cap_order) {
         u32 *no = (u32 *)realloc(g_order, f->ntris * sizeof(u32));
         if (!no) { job_alloc_failed("draw order", f->ntris * 4u); return 0; }
@@ -2723,6 +3267,41 @@ int ta_frame_order(const PvrFrame *fr) {
     return 1;
 }
 
+/* The triangles of record i: its vertices less two for each strip. Nothing lies between two records in the arena, so one
+ * ends where the next begins. */
+static inline u32 rec_tris(const TaCtx *c, u32 i) {
+    const TaStripRec *const r = &c->sr[i];
+    const int last = i + 1 == c->rn;
+    return ((u32)((last ? c->svt : r[1].w) - r->w) >> 3) - 2u * (u32)((last ? c->slt : r[1].l) - r->l);
+}
+
+/* stripidx (ta.h): where a frame drawn by index has its strips, and which triangles are left that the emulation thread made
+ * in verts itself (normally none: the slots between the records and the deferred chunks; both lists are in slot order). */
+int ta_frame_strips(const PvrFrame *fr, TaFrameStrips *o) {
+    const TaSlot *const s = (const TaSlot *)fr;
+    const TaCtx *const c = s->ctx;
+    if (!c || !s->byidx) return 0;
+    o->v = c->sv;
+    o->nv = (u32)(c->svt - c->sv) >> 3;
+    o->r = c->sr;
+    o->nr = c->rn;
+    o->lend = c->slt;
+    u32 at = 0, lo = 0, hi = 0, i = 0, k = 0;
+    while (at < fr->ntris) {
+        u32 a = fr->ntris, b = a;
+        if (i < c->rn && (k >= c->dn || c->sr[i].tri0 <= c->dch[k].tri0)) { a = c->sr[i].tri0; b = a + rec_tris(c, i); i++; }
+        else if (k < c->dn) { a = c->dch[k].tri0; b = a + c->dch[k].stored; k++; }
+        if (a > at) {
+            if (!hi) lo = at;
+            hi = a;
+        }
+        if (b > at) at = b;
+    }
+    o->own0 = lo;
+    o->nown = SJ_PLANT(19) ? 0 : hi - lo;
+    return 1;
+}
+
 /* The end of a frame's hold (ta.h): its capture context and its slot are the TA's again, the order buffer is free
  * for the next frame. Any thread, once per frame. */
 void ta_frame_release(const PvrFrame *fr) {
@@ -2732,7 +3311,7 @@ void ta_frame_release(const PvrFrame *fr) {
     __atomic_compare_exchange_n(&g_order_owner, &me, NULL, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
     TaCtx *const c = s->ctx;
     s->ctx = NULL;
-    if (c) __atomic_fetch_sub(&c->busy, 1, __ATOMIC_RELEASE);
+    if (c && !SJ_PLANT(12)) __atomic_fetch_sub(&c->busy, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&s->busy, 0, __ATOMIC_RELEASE); /* last: the emulation thread reuses the slot when it sees this */
 }
 
@@ -2858,6 +3437,90 @@ static void defer_check_decoded(const TaCtx *c, const TaChunk *ch, const TaRun *
     }
     if (R->k != ch->stored && R->k < ch->stored) g_dck.bad_other++;
 }
+
+/* ---- the host check of stripjob (SA_STRIPJOB=2) -------------------------------------------------------------------
+ * ta_strips makes the triangles as ever and keeps the strips as well. When the frame is completed the records are made
+ * into the shadow array and compared, record by record: the vertices, the z range of the record's strips, and each
+ * triangle's polygon index against the polygon its strip came with. */
+static void strips_check_inline(TaCtx *cx, const u32 (*w)[8], const u32 *len, u32 k) {
+    TaStripRec *const r = &cx->sr[cx->rn - 1];
+    u32 zlo = 0xFFFFFFFFu, zhi = 0;
+    strips_make((TaVertWords *)&cx->verts[cx->ntris * 3], w[0] + 1, len, k, &zlo, &zhi);
+    if (zlo < cx->zlo) cx->zlo = zlo;
+    if (zhi > cx->zhi) cx->zhi = zhi;
+    if (zlo < r->chk_zlo) r->chk_zlo = zlo;
+    if (zhi > r->chk_zhi) r->chk_zhi = zhi;
+    u32 *const sp = strip_poly_of(cx->slt - k);
+    for (u32 j = 0; j < k; j++) sp[j] = (u32)g_poly_idx;
+}
+
+static void chk_strips(const char *what, u32 a, u32 b) {
+    static int n;
+    if (n++ < 12) printf("stripjob check: %s differs (%u / %u)\n", what, a, b);
+}
+
+/* stripidx: one triangle that went into the arena by itself, or as the next of the strip in progress, made in verts too */
+static void loose_check(TaCtx *cx, const PvrVert *o) {
+    TaStripRec *const r = &cx->sr[cx->rn - 1];
+    memmove(&cx->verts[cx->ntris * 3], o, 3 * sizeof *o);
+    for (int k = 0; k < 3; k++) {
+        const u32 b = f2u(o[k].z);
+        if (b - 0x00800000u > 0x7149F2CAu - 0x00800000u) continue;
+        if (b < r->chk_zlo) r->chk_zlo = b;
+        if (b > r->chk_zhi) r->chk_zhi = b;
+    }
+    *strip_poly_of(cx->slt - 1) = (u32)g_poly_idx;
+}
+
+static void strips_check_made(const TaCtx *c, const TaStripRec *r, const u32 *end, u32 nt, u32 zlo, u32 zhi) {
+    g_sck.records++;
+    if (nt && memcmp(c->verts + (size_t)r->tri0 * 3, g_sh_verts + (size_t)r->tri0 * 3, (size_t)nt * 3 * sizeof(PvrVert))) {
+        const PvrVert *const a = c->verts + (size_t)r->tri0 * 3, *const b = g_sh_verts + (size_t)r->tri0 * 3;
+        u32 at = 0;
+        while (!memcmp(&a[at], &b[at], sizeof(PvrVert))) at++;
+        g_sck.bad_verts++;
+        chk_strips("vertices (the first that differs, of)", at, nt * 3);
+    }
+    u32 t = r->tri0, bad = 0;
+    const u32 *sp = strip_poly_of(r->l);
+    for (const u32 *l = r->l; l < end; l++, sp++)
+        for (u32 m = 2; m < *l; m++, t++) bad += t >= c->ntris || c->tri_poly[t] != *sp;
+    if (bad || t != r->tri0 + nt) { g_sck.bad_poly++; chk_strips("polygon index or slots (triangles)", bad, nt); }
+    if (zlo != r->chk_zlo || zhi != r->chk_zhi) { g_sck.bad_z++; chk_strips("z range", zlo, r->chk_zlo); }
+}
+
+/* at exit of a host run with stripjob or stripidx */
+static void ta_strips_report(void) {
+    const TaStripCheck *const k = &g_sck;
+    if (g_ta_stripidx) {
+        printf("stripidx: mode %d: %u captures into the arena, %u frames drawn by index; %u calls (%u strips, %u vertices, %u triangles), "
+               "kept %u (%u, %u, %u), %u triangles more that came by themselves; %u records of %u pictures; no room %u, no spare arena %u, "
+               "declined %u; the largest picture %u of %u vertices, %u records\n", g_ta_stripidx, g_jst.idx_captures, g_jst.idx_frames,
+               k->calls, k->strips, k->verts, k->tris, k->kept_calls, k->kept_strips, k->kept_verts, k->kept_tris, g_jst.idx_loose,
+               g_jst.strip_recs, g_jst.strip_frames, g_jst.strip_inline[TA_SI_FULL], g_jst.idx_nospare, k->declined, g_jst.strip_vmax,
+               TA_STRIP_WORDS / 8u, g_jst.strip_rmax);
+        if (g_ta_stripidx == 2)
+            printf("stripidx check: %u records compared: differences: vertices %u, polygon index %u, z range %u\n", k->records,
+                   k->bad_verts, k->bad_poly, k->bad_z);
+        if (!g_ta_stripjob) return;
+    }
+    printf("stripjob: mode %d: %u calls (%u strips, %u vertices, %u triangles), kept for the job %u (%u, %u, %u) in %u records of %u "
+           "pictures; the old way: drawn %u, YUV picture %u, arena full %u, no memory %u; declined: %u; the largest picture %u "
+           "vertices, %u records\n", g_ta_stripjob, k->calls, k->strips, k->verts, k->tris, k->kept_calls, k->kept_strips,
+           k->kept_verts, k->kept_tris, g_jst.strip_recs, g_jst.strip_frames, g_jst.strip_inline[TA_SI_DRAWN], g_jst.strip_inline[TA_SI_YUV],
+           g_jst.strip_inline[TA_SI_FULL], g_jst.strip_inline[TA_SI_NOMEM], k->declined, g_jst.strip_vmax, g_jst.strip_rmax);
+    if (g_ta_stripjob == 2)
+        printf("stripjob check: %u records compared: differences: vertices %u, polygon index %u, z range %u\n", k->records,
+               k->bad_verts, k->bad_poly, k->bad_z);
+}
+/* host runner: SA_STRIPJOB=0|1|2 and SA_STRIPIDX=0|1|2 (ta.h), read at the first TA_LIST_INIT */
+static void ta_strips_env(void) {
+    const char *const v = getenv("SA_STRIPJOB"), *const x = getenv("SA_STRIPIDX");
+    g_sj_env_done = 1;
+    if (v) g_ta_stripjob = atoi(v);
+    if (x) g_ta_stripidx = atoi(x);
+    if (g_ta_stripjob || g_ta_stripidx) atexit(ta_strips_report);
+}
 #endif /* !__3DS__ */
 
 /* ---- the emulation thread's part of STARTRENDER ---------------------------------------------------------- */
@@ -2919,13 +3582,8 @@ static void sort_params(const u32 *regs, TaSortParams *p) {
     p->local = local_wanted();
     p->w = (f32)(((tc & 0x3Fu) + 1u) * 32u);
     p->h = (f32)((((tc >> 16) & 0xFu) + 1u) * 32u);
-#ifndef SA_3D
-    p->cull_wb = f2u(p->w > 640.0f ? p->w : 640.0f);
-    p->cull_hb = f2u(p->h > 480.0f ? p->h : 480.0f);
-#else /* SA_3D */
-    /* the sides' margin of a frame the 3D build will draw as a pair (ta.h g_ta_cull_xpad; NULL or 0: none) */
+    /* the sides' margin of a frame that will be drawn as a 3D pair (ta.h g_ta_cull_xpad; NULL or 0: none) */
     p->cull = ta_cull_make(p->w, p->h, g_ta_cull_xpad ? g_ta_cull_xpad(p->w) : 0.0f);
-#endif /* SA_3D */
     p->sum_only = 0;
 #ifndef __3DS__
     static int once, sum_only;
@@ -2992,9 +3650,19 @@ static TaSlot *slot_begin(TaCtx *c) {
     g_jst.frames++;
     __atomic_store_n(&s->busy, 1, __ATOMIC_RELAXED); /* published to a worker by the hook's post */
     s->ctx = c;
+    s->byidx = 0;
     __atomic_fetch_add(&c->busy, 1, __ATOMIC_ACQ_REL);
+    if (c->rn && !c->rendered) { /* stripjob, stripidx: what this capture kept */
+        const u32 n = (TA_STRIP_WORDS - c->swl) >> 3;
+        g_jst.strip_frames++;
+        g_jst.strip_recs += c->rn;
+        g_jst.strip_verts += n;
+        if (n > g_jst.strip_vmax) g_jst.strip_vmax = n;
+        if (c->rn > g_jst.strip_rmax) g_jst.strip_rmax = c->rn;
+    }
     c->rendered = 1;
     c->tris_at_render = c->ntris;
+    if (g_ix && c == g_cur) loose_end(1); /* stripidx: what this capture holds is settled */
 
     PvrFrame *const f = &s->f;
     memcpy(f->regs, holly_reg_ptr(0x005F8000u), sizeof(f->regs));
@@ -3007,7 +3675,9 @@ static TaSlot *slot_begin(TaCtx *c) {
 #ifdef PVR_RJ_VERIFY
     s->vd_set = 0;
 #endif
-    if (__atomic_load_n(&c->ddone, __ATOMIC_ACQUIRE) != c->dn) { /* chunks whose vertices are not decoded: ta_frame_order sets the range */
+    if (__atomic_load_n(&c->ddone, __ATOMIC_ACQUIRE) != c->dn ||
+        (__atomic_load_n(&c->rdone, __ATOMIC_ACQUIRE) != c->rn && !SJ_PLANT(11))) {
+        /* chunks not decoded or strips not made triangles: ta_frame_order sets the range */
         f->vert_zmin = 1.0f;
         f->vert_zmax = 0.0f;
         s->zpend = 1;
@@ -3019,6 +3689,7 @@ static TaSlot *slot_begin(TaCtx *c) {
     /* Auto-sort mode: ISP_FEED_CFG bit 0 clear. */
     s->sort = !(PVR_REG(f, 0x005F8098u) & 1);
     sort_params(f->regs, &s->sp);
+    g_ta_640_other += g_ta_640 && !clip_640(PVR_REG(f, 0x005F813Cu));
     read_background(f);
     if (g_ta_job_deferred && c == g_cur) {
         /* the TA goes on with this context until its next TA_LIST_INIT only if the game sends parameters with none
@@ -3031,6 +3702,28 @@ static TaSlot *slot_begin(TaCtx *c) {
     if (g_ta_clock) { g_ta_prep_ticks += g_ta_clock() - clock0; g_ta_prep_n++; }
 #endif
     return s;
+}
+
+/* ta.h. A chunk's slots are the ones it stored. */
+int ta_tri_waits(const PvrFrame *fr, u32 t) {
+    const TaSlot *const s = (const TaSlot *)fr;
+    const TaCtx *const c = s->ctx;
+    if (!s->zpend || !c) return 0; /* the capture was complete when the frame was taken */
+    for (u32 i = __atomic_load_n(&c->ddone, __ATOMIC_ACQUIRE); i < c->dn; i++)
+        if (t - c->dch[i].tri0 < c->dch[i].stored) return 1;
+    for (u32 i = __atomic_load_n(&c->rdone, __ATOMIC_ACQUIRE); i < c->rn; i++)
+        if (t - c->sr[i].tri0 < rec_tris(c, i)) return 1;
+    return 0;
+}
+
+/* stripidx (ta.h). A capture of stripjob is never drawn so: its records can be of any list, and their z range waits. */
+const void *ta_frame_by_index(const PvrFrame *fr) {
+    TaSlot *const s = (TaSlot *)fr;
+    const TaCtx *const c = s->ctx;
+    if (!c || !c->ix || __atomic_load_n(&c->rdone, __ATOMIC_ACQUIRE) == c->rn) return NULL;
+    s->byidx = 1;
+    g_jst.idx_frames++;
+    return c->sv;
 }
 
 static void start_render(void) {

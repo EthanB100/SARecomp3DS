@@ -49,5 +49,6 @@
 | v2 | the fast recompiler tier: registers in C locals, inline code |
 | VMU | the Dreamcast memory card; `vmu_a1.bin` |
 | warp bot, warp machine | the PC runner's automatic player; the shared code that makes and logs warps |
+| whole function | a routine of the game translated as one C function, with its loops and calls |
 | work fps | emulated fields per second of work time; 59.94 is full speed. Not the bottom-screen fps |
-| yardstick | a recording of the six slowest acts made by the warp bot (`tools/yardstick.sh`) |
+| yardstick | a recording of six of the slowest acts made by the warp bot (`tools/yardstick.sh`) |

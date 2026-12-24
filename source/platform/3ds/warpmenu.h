@@ -8,6 +8,8 @@ enum { WM_RESUME = 0, WM_APT_EXIT = 2 };
 
 typedef struct WarpMenuCtx {
     u32 frame; /* the boundary the game is paused at (dc_stats()->frames) */
+    int update_page; /* 1: not the Menu, but the update check's page that was not ready at the start (update.h
+                      * update_late_page), in the same pause */
 } WarpMenuCtx;
 
 /* After bottom_handover and bottom_ui_init: 1 if the menu can be shown (the
@@ -35,13 +37,24 @@ int warpmenu_run(const WarpMenuCtx *ctx);
  * again at the next start. -1: not asked; else WM_RESUME, or WM_APT_EXIT when the app is closing (the caller then
  * takes its own exit path). Nothing in the hardware test or the benchmark builds. */
 int warpmenu_question(u32 frame);
-#ifdef SA_3D
-/* Stereo 3D's notice (the 3D build): "3D is switched off", once, at the start after a 3D picture never finished (the
+/* Stereo 3D's notice (a start armed for 3D whose guard stopped it): "3D is switched off", once, at the start after a 3D picture never finished (the
  * guard: pvr_c3d_stereo_notice_due). After warpmenu_question, before the first field; its own paused loop with the
  * same key rules, one row (OK). -1: not shown; else WM_RESUME or WM_APT_EXIT. Nothing in the hardware test (its log
  * says it: "s3d: ... guard"). */
 int warpmenu_s3d_notice(u32 frame);
-#endif /* SA_3D */
+/* The update check's page "A new version is out" (update.c update_slot): its texts given, one row (ok_text) or two
+ * (ok_text preselected, then ok2_text: Not now and Update now, step 2), the question's key rules (shown Q_SHOWN_MIN
+ * vblanks before A counts, keys seen released first, HOME and the lid serviced, the watchdog beaten, a key held 10 s
+ * gives up). *ok: 0 none, 1 the first row, 2 the second. -1: not shown (no Menu drawing); else WM_RESUME or
+ * WM_APT_EXIT. Play apps only (SETTINGS_ON). */
+int warpmenu_update_page(u32 frame, const char *title, const char *p1, const char *p2, const char *p3,
+                         const char *ok_text, const char *ok2_text, int *ok);
+/* The bullet the update page's points start with: the system font's U+2022, or "-" without it. */
+const char *warpmenu_bullet(void);
+/* Update now's page (update.c step 2): starts it (update_install_begin) and shows it to its end. in_menu: called from
+ * the open Menu (its bottom screen and watchdog rules already hold). WM_RESUME after a failure or a stop; WM_APT_EXIT
+ * after the install (A closes the game) or when the app closes (update_install_exit). Play apps only. */
+int warpmenu_install_page(u32 frame, int in_menu);
 /* After a close, for the game's input: every 3DS key held at the close stays
  * masked until it is released, the circle pad until it is back near the
  * centre. The masked values are what input: logs, so a replay sees exactly

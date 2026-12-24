@@ -33,6 +33,7 @@ extern u64 (*g_mn_clock_us)(void);  /* platform: a microsecond clock for the cos
 int movie_native_lookup(u32 pc, RecompFront *fe);
 int movie_native_interp(Sh4 *c);  /* the interpreter at 0x8CED7F2C: 1 if it ran the call (or a step of it) */
 void movie_native_report(void);
+u32 movie_native_pictures(void);  /* pictures the game has asked for so far, by this decoder or the game's own */
 
 /* ahead: the platform's worker thread runs mn_worker_run() whenever kick() wakes it; wait() is how a
  * fence waits (sleep or yield briefly). Without them, ahead decodes inline. */

@@ -9,7 +9,7 @@
  *   run field cat look S P Zc crossing selected cut pieces verts batches over err_before err_after fog_max fog_gt4
  *     cut_us ntris kind late seams seam_max eps_px
  * err_before: the largest error of the frame's triangles drawn whole (today's picture); err_after: with the cut;
- * both in px per eye at the full strength S on the 400-pixel screen. fog_max: the largest change, in 1/255, of the
+ * both in px per eye at the full strength S, in screen pixels (the picture is WIDTH of them wide). fog_max: the largest change, in 1/255, of the
  * 3DS's per-vertex fog at a new vertex of a table-fogged polygon (the table at zl against the perspective mix of
  * the edge's ends, what the parent drew there); fog_gt4: new vertices where it is above 4/255. cut_us: the
  * cutter's own time on this PC (the counting pass, the mask and the cut, not the brute check), microseconds.
@@ -17,7 +17,12 @@
  * (pvr_s3d_cut_plan_end; -1: nothing cut). seams: edges on the frame that one drawn WORLD triangle cut and another
  * drew whole (a T-junction crack; the per-triangle error cannot see it), seam_max: the widest, px per eye.
  *
- * usage: s3d_cutproof FRAMES.bin OUT.tsv RUN
+ * usage: s3d_cutproof FRAMES.bin OUT.tsv RUN [STRENGTHS [WIDTH]]
+ * STRENGTHS: the full strengths in px per eye, comma-separated (default 6,12, the stored proof's; the game's 3D cuts
+ * every picture at 15, the slider's top: core/video/pvr_s3d.h PVR_S3D_S_MAX).
+ * WIDTH: the picture's width on the 400-pixel screen, the 3DS job's s3d_topw (g_top_w): 400 stretched (the default),
+ * 320 with Shape = 4:3. A strength is in pixels of the screen, so a 320-wide picture takes 1.25 times as many frame
+ * pixels for it: the cut's rectangle and the errors grow by that much in frame pixels.
  * The classes are the 3DS's extended rule (pvr_s3d_class_ex: one class per tri_poly run from its first triangle,
  * the cursor change, the Game Instruction pages as menus, glow 0, FRONT as SCREEN without pop-out). */
 #include "core/video/ta.h"
@@ -69,6 +74,11 @@ static const Look LOOKS[] = {
 
 static u8 *g_buf;
 static size_t g_cap;
+
+#define NS_MAX 16
+static f32 g_s[NS_MAX] = {6.0f, 12.0f}; /* the strengths measured (argv[4]) */
+static int g_ns = 2;
+static f32 g_topw = 400.0f; /* the picture's width in screen pixels (argv[5]) */
 
 /* The seam check: every edge of a drawn WORLD triangle that crosses the knee, keyed by the bits of its two ends
  * (either order). An edge that one drawn triangle cut and another drew whole is a T-junction: the cut side bends at
@@ -127,7 +137,23 @@ static void seam_count(f32 fw, f32 fh, u32 *n, double *emax) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 4) die("usage: s3d_cutproof FRAMES.bin OUT.tsv RUN");
+    if (argc < 4) die("usage: s3d_cutproof FRAMES.bin OUT.tsv RUN [STRENGTHS [WIDTH]]");
+    if (argc > 4) { /* "6,12,18,24" */
+        g_ns = 0;
+        for (const char *p = argv[4]; *p;) {
+            char *e;
+            double v = strtod(p, &e);
+            if (e == p || !(v > 0.0 && v <= 64.0) || g_ns == NS_MAX) die("STRENGTHS: up to 16 numbers above 0, at most 64");
+            g_s[g_ns++] = (f32)v;
+            p = *e == ',' ? e + 1 : e;
+            if (*e && *e != ',') die("STRENGTHS: numbers separated by commas");
+        }
+        if (!g_ns) die("STRENGTHS: none given");
+    }
+    if (argc > 5) {
+        g_topw = (f32)atof(argv[5]);
+        if (g_topw != 400.0f && g_topw != 320.0f) die("WIDTH: 400 (stretched) or 320 (4:3)");
+    }
     FILE *in = fopen(argv[1], "rb"), *out = fopen(argv[2], "a");
     if (!in || !out) die("cannot open the files");
     const char *run = argv[3];
@@ -173,7 +199,7 @@ int main(int argc, char **argv) {
         int hud_menus = (int)(pflags & 1u);
         int menus = pvr_s3d_menus(hud_menus, mode);
         f32 fw = (f32)frame_w, fh = (f32)(tile_h < 480 ? tile_h : 480);
-        f32 px_scale = fw / 400.0f;
+        f32 px_scale = fw / g_topw; /* as the 3DS job: fw / s3d_topw */
         PvrS3dPost post;
         memset(&post, 0, sizeof post);
         post.mode = mode, post.ls = ls, post.lv = lv, post.act = act, post.ev = ev;
@@ -183,12 +209,13 @@ int main(int argc, char **argv) {
         PvrS3dLookCfg lc;
         pvr_s3d_look_defaults(&lc);
         for (int li = 0; li < NLOOKS; li++)
-            for (int si = 0; si < 2; si++) {
+            for (int si = 0; si < g_ns; si++) {
                 const Look *L = &LOOKS[li];
-                f32 S = si ? 12.0f : 6.0f;
-                /* the classes at this look's configured P (the zn of the rule follows the configured P and Zc 50) */
+                f32 S = g_s[si];
+                /* the classes at this look's configured P (the zn of the rule follows the configured P, the full
+                 * strength and Zc 50, as the 3DS post: pvr_s3d_zn_eff) */
                 f32 pcfg = L->look == PVR_S3D_LOOK_E ? 0.0f : L->pop; /* E's P is the look's; its classes as Off */
-                PvrS3dClassIn ci = {menus, pvr_s3d_zn(pcfg, 50.0f), fw, 0, 0, 1};
+                PvrS3dClassIn ci = {menus, pvr_s3d_zn_eff(pcfg, S, 50.0f), fw, 0, 0, 1};
                 int front = (L->look == PVR_S3D_LOOK_E ? L->pop : pcfg) > 0.0f;
                 memset(cls, PVR_S3D_WORLD, np);
                 u32 prev = 0xFFFFFFFFu;

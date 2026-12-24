@@ -21,9 +21,7 @@
 #include "core/types.h"
 #include "core/hw/dc_hw.h" /* EW_* (g_emu_where) */
 #include "core/sh4.h"   /* g_cpu, where.h (the hardware-test profiling marker) */
-#ifdef SA_3D
-#include "core/video/pvr_s3d_look.h" /* PvrS3dLookCfg (the 3D build's looks, HwConfig.stereo_lk) */
-#endif /* SA_3D */
+#include "core/video/pvr_s3d_look.h" /* PvrS3dLookCfg (3D's looks, HwConfig.stereo_lk) */
 
 /* The one folder of both apps (the game files, config.txt, the memory card, settings.txt, the logs, the test
  * files): APP_DIR for raw FS calls, DATA_DIR for stdio. */
@@ -73,16 +71,11 @@
 #else
 #define SA_FLAVOUR_BASE "play-fast"
 #endif
-/* The 3D builds (./build.sh --3d, -DSA_3D) end the name in "-3d": play-fast-3d, hwtest-fast-bench-3d. */
-#ifdef SA_3D
-#define SA_FLAVOUR_3D "-3d"
-#else
-#define SA_FLAVOUR_3D
-#endif
+/* (The separate 3D game of 0.2.0-3d ended these names in "-3d"; there is no 3D build now: 3D is in every app.) */
 #if defined(SA_AUTOSTART) || defined(SA_STATELOG)
-#define SA_FLAVOUR SA_FLAVOUR_BASE "-bench" SA_FLAVOUR_3D
+#define SA_FLAVOUR SA_FLAVOUR_BASE "-bench"
 #else
-#define SA_FLAVOUR SA_FLAVOUR_BASE SA_FLAVOUR_3D
+#define SA_FLAVOUR SA_FLAVOUR_BASE
 #endif
 /* The test builds always log and record (config log and record, below, are ignored there): the hardware test,
  * which a tester installs to make exactly these files, and the benchmark builds (-DSA_AUTOSTART, -DSA_STATELOG),
@@ -93,11 +86,7 @@
 #define LOG_ALWAYS 0
 #endif
 /* The boot screen's first line (main.c). */
-#ifdef SA_3D
-#define SA_FLAVOUR_TITLE (HWTEST ? "Sonic Adventure 3DS in 3D (HARDWARE TEST)" : "Sonic Adventure 3D")
-#else
 #define SA_FLAVOUR_TITLE (HWTEST ? "Sonic Adventure 3DS (HARDWARE TEST)" : "Sonic Adventure")
-#endif
 
 /* ---- configuration (sdmc:/3ds/sarecomp/config.txt, all keys optional; the hardware test reads test_config.txt
  * instead when that file exists: hwsys.c hw_config_path) ---- */
@@ -144,10 +133,13 @@ typedef struct HwConfig {
                             2 also keeps the old status console during play (HUD stays on the top screen) */
     int hud;             /* game HUD: 0 bottom screen (default), 1 top screen (as on the Dreamcast), 2 off; a touch held 0.5 s cycles (not in a replay) */
     int hud_gauge;       /* boss gauge: 0 top-right corner (default), 1 centred below the time and rings */
+    int hud_top_scale;   /* the HUD on the top screen (hud=top), in percent of the game's own size: 100..200 (default
+                          * 140); each kind of element larger about its corner, inside the picture, none over another
+                          * (core/game/pvr_hud_top.h) */
     int hud_name;        /* 1: the boss's name instead of the game's "Target:" label above the gauge (default 0) */
     int bottom_bg;       /* 1 (default): the scene's picture behind the bottom-screen HUD (sdmc:/3ds/sarecomp/bottom/,
                           * tools/packaging/mkbottom.py); in the game's menus the game's own menu picture (no file
-                          * needed); 0 black */
+                          * needed); 0 black (Froggy still turns over it on Sand Hill and Big's stages as Big) */
     int bottom_dim;      /* the pictures' brightness in percent at run time, 10..100 (default 100: as converted; mkbottom.py --dim sets the base) */
     int bottom_progress; /* 1 (default): the stage progress bar in the middle of the bottom screen in action stages, 0 off */
     int bottom_redraw;   /* bottom screen redraw rule: 0 every picture while a HUD is shown; 1 only when something changes;
@@ -158,9 +150,21 @@ typedef struct HwConfig {
     int bottom_rings;    /* 1 (default): the game's ring counter (its own sprites) in adventure fields, 0 off */
     int bottom_fps;      /* 1 (default): the fps text at the bottom right of the bottom screen, 0 hidden */
     int froggy;          /* froggy= (a test key; not from settings.txt): 1 (default) Froggy, the game's own model read
-                            from the disc, turns on Sand Hill's bottom screen instead of its picture (bottom_c3d.c,
-                            core/game/froggy.h); 0 the level's picture as before */
+                            from the disc, turns on Sand Hill's bottom screen instead of its picture and on Big's
+                            stages as Big, with bottom_bg 1 and 0 (bottom_c3d.c, core/game/froggy.h); 0 he does not
+                            show: the level's picture as before */
     int ssaa;            /* 2x2 supersampling of the top screen: -1 auto (New 3DS on, Old 3DS off), 0, 1 */
+    int top800;          /* the 800-dot top screen (config.txt and the hardware test's run files; no Settings row): 1 a
+                            picture made with the 3D slider down is shown at 800 dots across instead of 400 (libctru
+                            gfxSetWide), one made with the slider up as 3D's two eyes of 400: the screen's mode goes with
+                            each picture (s3d_plan.h s3d_show); 0 400 dots throughout; -1 (default) no line: the game 1
+                            on a console and 0 in an emulator, the hardware test 0 (s3d_plan.h s3d_top800, which also
+                            names the consoles that never do it). The targets are made at the start; a start that cannot
+                            do it runs at 400 and logs why. */
+    int fbvram;          /* fbvram=: where the top screen's two pictures lie (libctru's buffers, 576,000 bytes each): 1 in
+                            video memory, where the screen's reads do not hold up the processors; 0 in main memory, as
+                            before; -1 ("auto", the default) 1 on a New 3DS, 0 on an Old 3DS. In main memory all the
+                            same while supersampling is on. Only the chip may write them in video memory (fbvram.c) */
     int text_filter;     /* 1 (default): the game's text windows (subtitles and hint windows: a flat 2D quad
                             of a scan-order ARGB1555 picture, drawn 1:1 at the Dreamcast's pixel size) are drawn with bilinear
                             filtering, their transparent texels carrying the ink's colour (pvr_c3d.c text_quad); 0: as before
@@ -171,13 +175,28 @@ typedef struct HwConfig {
     int mipflat;         /* 1 (default): a flat translucent polygon (one depth: a picture the game draws in 2D,
                             such as an item box's pickup picture) with a mip-mapped texture takes its level as
                             the Dreamcast does at 640x480: a level bias of -log2 of the frame's size over the
-                            target's (-1 level without SSAA, 0 with it; pvr_c3d.c pic_flat_lod); 0: the GPU's own
-                            choice at the target's size, as before. Display only. */
+                            target's (-1 level without SSAA, 0 with it; pvr_c3d.c pic_flat_lod); and an item
+                            box's picture, on every target, loses a level setting the last model drawn left in
+                            its words (core/video/pvr_picflat.h pvr_pic_tsp). 0: the GPU's own choice at the
+                            target's size and the game's words, as before. Display only. */
+    int texsharp;        /* 0 (default): every polygon but the flat pictures takes its level by the GPU's own choice, which
+                            on 240 rows is up to a level softer than the Dreamcast's on 480; 1 to 4: a quarter to the
+                            whole of the way back (a bias of -1/4 to -1 level; pvr_c3d.c pic_sharp_lod): sharper floors
+                            and walls near the player, more work for the GPU (it glides back while that has no room for
+                            it: pvr_sharp_room), and fine patterns crawl a little when the camera moves. Nothing with
+                            ssaa=1 (it has the rows) or mips=0. Display only. */
+    int texsharp_drill;  /* test key, 0 (default) or a picture's number, the hardware test only: from that picture on
+                            texsharp's rule is told that the GPU has no room for 150 pictures, then that it has for 300,
+                            over and over, whatever the real times: its way back and forth can be looked at anywhere (an
+                            emulator's GPU always has room, and a shot of a picture takes longer than the picture) */
     int tcut;            /* 1 (default): translucent leaf-type cards (SRC_ALPHA / INV_SRC_ALPHA, ARGB1555 texture,
                             opaque vertex alpha) are drawn as cut-outs: alpha test at 0x80 and depth written, still
                             blended, then once more below 0x80, blended without depth writes (pvr_c3d.c
                             poly_cut_hdr, cut_soft); 2: the cut-out pass alone (a test);
                             0: as the game's other translucent polygons. Display only. */
+    int tnear;           /* 1 (default): the translucent polygons are compared a hair nearer than they are (1/16384 of the
+                            depth and 4 steps of the buffer), so that a picture the game lays on a floor or a wall
+                            does not flicker (pvr_c3d.c cmd_tnear); 0: at their own depth, as before. Display only. */
     int video;           /* 60 (default): the game's 60 Hz mode (NTSC 480i); 50: the snapshot's 50 Hz mode (PAL 576i),
                             25 pictures a second at full speed (Settings "Video mode", settings.txt video=; read before
                             the boot, so a change applies at the next start). In 50 the lag step (keep_speed) and fps60
@@ -203,10 +222,38 @@ typedef struct HwConfig {
      * a story cutscene, START or A a story movie (own save: the proven scenes and open movies only). Play app. */
     int skip_cutscenes;
     int skip_movies;
+    int update_check;    /* "Check for updates" (settings key update_check; update.c): 1 (default) at each start the
+                            play app asks the project's GitHub repository whether a newer version is out; 0 it never
+                            connects. Parsed in every build, used only in the play apps (SETTINGS_ON). */
+    int update_late;     /* update_late= (config.txt only): 1 (default): an answer that comes after the start's slot still
+                            shows its page at this start, while nothing is being played yet (update.h update_late_due);
+                            0: as before, the bottom screen's line, and the page at the next start */
+    char update_test_version[12]; /* update_test_version=X.Y.Z (a test key, config.txt only): the update check
+                            compares the answer with this version instead of the app's own and leaves its lines in
+                            update.txt alone. Empty: the app's own version (version.h). With it, Update now stays
+                            on offer (a release CIA installed as a title can then install the published file the
+                            signed manifest names over itself: a test of the whole step on a console). */
+    int update_install_overwrite; /* update_install_overwrite=1 (a test key, config.txt only): Update now installs with
+                            AM_StartCiaInstallOverwrite instead of AM_StartCiaInstall (default 0; update.c). */
+    int update_rcvbuf;   /* update_rcvbuf=N (a test key, config.txt only): the receive buffer in bytes that Update
+                            now's first try asks each of its sockets for (update_dl.h, "the tries"). 0 (default): it
+                            never asks, the sockets stay as the system gives them, and there is one try: that is the
+                            connection of the two updates that have come through on a console. */
+    int update_rcvbuf_given; /* 1: config.txt has that line with a value it can have: a test, so what an earlier start
+                            learned of the buffer is neither used nor written (update.c, ix_remember) */
     int keep_speed_rule; /* the rule with keep_speed=1 (a test key: config.txt / test_config.txt / a run file, never
                             settings.txt; the console's A/B): 3 (default, the word "behind") wherever 2 steps run
                             under about 28 pictures a second; 2 ("selective") only where 2 steps run under 24 and 3
                             reach 90% of full speed; 1 ("always") every gameplay picture. The core's mode numbers. */
+    int gd_keep;         /* 1 (default): files that every level load reads again are kept in 2 MB of linear memory (core hle.h
+                            gd_keep_open); 0: read from the card each time. The same bytes at the same moment either way */
+    int gd_big;          /* 1 (default): long disc commands with requests of up to 128 sectors (core hle.h g_gd_big);
+                            0: 16 sectors, as before. The same bytes at the same moment either way */
+    int start_copy;      /* 1 (default): a packed copy of postpal-main-ram.bin beside it, made once by the app, is read at the
+                            start instead (core snapcopy.h); 0: the .bin itself every time, and no copy is made */
+    int start_wait;      /* 0 (default): the game's start does not wait for real time while its picture is black and no
+                            sound plays, until the film with the company's name (core game/start_rush.h); 1: every field
+                            lasts its time from the first one on, as on a Dreamcast */
     int disc_core;       /* disc read-ahead worker: -1 auto (New 3DS: core 1, else core 2; Old 3DS: off),
                             0 off (every disc read on the main thread), 1 core 1, 2 core 2 */
     int audio_ms;        /* audio queue target in ms, 0 = default (90; audio_ctl.c) */
@@ -219,17 +266,47 @@ typedef struct HwConfig {
     int ta_defer;        /* 1: the TA's DMA parse without the vertex decode on core 0 (core ta.h "ta_defer"); the render job
                             decodes the vertices. Needs render_job 1; 0: the old parse */
 #define HW_CFG_TA_DEFER 1
+    int stripjob;        /* 0 (default): the triangles of the strips the model draw sends are made on core 0; 1: by the render
+                            job (core ta.h "stripjob"; needs render_job 1). On a console the job's copying slowed core 0's
+                            next picture by as much as it had saved in this one (docs/PERFORMANCE.md, "What didn't work").
+                            Read at the renderer's start */
+    int stripidx;        /* 1: in pictures without 3D outside the menus nobody makes the opaque triangles: the GPU draws them
+                            by index from where the strips were written (core ta.h "stripidx"). Goes before stripjob; needs
+                            render_job 1. 0 (default): as stripjob says. 2: as 1, but the GPU is told of the vertices in the
+                            other possible way (pvr_c3d.c cmd_src), for a console to compare. Read at the renderer's start.
+                            Off until a console has drawn with it: a vertex layout that the chip does not take would stop
+                            it, and no emulator shows that (docs/CONSOLE_TESTING.md, "The first pictures drawn by index") */
+#define HW_CFG_STRIPIDX 0
     int cwindex;         /* 1 (default): the collision world routine 0x8C028EC2 answers its list searches
                             from an index, with the walks' exact results and instruction counts (core game_native.h
                             g_cwi_on); 0: the walks. Read at boot (hardware test: at the run
                             pick) */
-    int walkcf;          /* the collision list walks answered in closed form (core game_native.h g_walkcf_on), a bit per
-                            walk: 1 the key search 0x8C02D2EE, 2 the key search 0x8C029B58, 4 the proximity walk
-                            0x8C02D398 / 0x8C02D3E6, 8 the item search 0x8C028C5E (not built). Default: all that are
-                            built (WCF_BUILT, 7; a bit outside it does nothing and is cleared); 0: the walks node by
-                            node, as before; on, yes, true: all that are built. The same results, instruction counts
-                            and idle-detector state either way. Applied to g_walkcf_on by every config file read
+    int walkcf;          /* the game's searches answered in closed form (core game_native.h g_walkcf_on), a bit per
+                            search: 1 the key search 0x8C02D2EE, 2 the key search 0x8C029B58, 4 the proximity walk
+                            0x8C02D398 / 0x8C02D3E6, 8 the item search 0x8C028C5E, 16 the motion keys 0x8C057C1C, 32
+                            the key table 0x8C03FEE0. Default: all that are built (WCF_BUILT, 63; a bit outside it
+                            does nothing and is cleared); 0: pass by pass, as before; on, yes, true: all that are
+                            built. The same results, instruction counts and idle-detector state either way. Applied to
+                            g_walkcf_on by every config file read
                             (hwsys.c cfg_finish: at boot, and in the hardware test at the run pick) */
+    int onepass;         /* routines of the game answered in one go (core game_native2.h g_onepass), a bit per routine: 1
+                            the vertex normals of a morphed mesh, 0x8C0563AC; 2 Kamui's context copied before and after a
+                            model draw, 0x8C605CEC and 0x8C605D4A; 4 the loop over a model's mesh sets, 0x8C0376D0; 8 a
+                            model's cull and what surrounds its draw, 0x8C03700C, 0x8C037098 and 0x8C037108; 16 the maths
+                            library's asin and atan2, 0x8C10E4EC, 0x8C10E5E0 and 0x8C10D038. Default: all that are built
+                            (ONEPASS_BUILT, 31; a bit outside it does nothing and is cleared); 0: instruction by
+                            instruction, as before; on, yes, true: all that are built. The same results and instruction
+                            counts either way. Applied to g_onepass as walkcf is */
+    int routines;        /* small routines of the game answered with less work (core game_native.h g_routines), a bit
+                            each: 1 the search for a joint, 2 the walk along a path, 4 the level's objects coming near,
+                            8 whether an object stays, 16 the copy into and out of video memory, 32 the record scan,
+                            64 unpacking files, 128 the search for a record, 256 building a polygon header, 512
+                            handing it to the library, 1024 every object against every other, 2048 a very long search along a line (the fast engine only),
+                            4096 one item of a sprite's drawing state, header and all, 8192 drawing a small sprite,
+                            16384 the level's pieces that can move, made into collision triangles. Default: all that are built
+                            (RTN_BUILT, 32767; a bit outside it does nothing and is cleared); 0: as before; on, yes, true:
+                            all that are built. The same results either way, and but for 2048 the same instruction counts
+                            and idle-detector state. Applied to g_routines as walkcf is */
     /* aica_bulk 1 (default): the AICA DMA's main RAM -> sound RAM transfer in one piece (core aica.h
      * aica_aram_write_bulk); 0: word by word, as before.
      * ta_pld 1 (default): the TA DMA walk (ta_defer's SCAN) prefetches the list ahead (core ta.h); 0: no prefetch.
@@ -250,12 +327,43 @@ typedef struct HwConfig {
                             yield parks at once; 0: every wait runs out its yield budget, as before. A replay takes the
                             recording's state (its "fast: proven waits on|off" line; none: off), not this key. Read at
                             boot, before fast_init */
+    int trifar;          /* 1: the sphere query 0x8C029B00 steps over the triangles its sphere cannot reach (core
+                            natives/trifar_guest.h g_trifar_on); 0: it runs them all, as before; -1 (default): no file
+                            names it. The game does the same either way, but the instruction count changes, and with it
+                            now and then the field a level's load ends in. So a replay takes the recording's state (its
+                            "fast: trifar on|off" line; none: off), and every other run has the rule on. A file that
+                            names the key decides in a replay too (the hardware test's comparison of the two states):
+                            where the recording's state is the other one, the checkpoints compare main and sound RAM.
+                            Read at boot (main.c, core replog.h replog_trifar_state) */
+    int hidden_draw;     /* 1: the drawing work of a step that is not drawn is left out (core natives/hidden.h
+                            g_hidden_on); 0: it runs, as before; -1 (default): no file names it. The game does the same
+                            either way, but the instruction count and some words that nothing reads are not the same: the
+                            state a run or a replay has is decided as for trifar (its line: "fast: hidden on|off"), and
+                            where a recording's state is the other one, the checkpoints compare sound RAM alone */
     int njdraw;          /* the draw natives' second pass (core ninja_native.h g_nj_draw), a bit per change: 1 textured
                             strips bound for a RAM list written straight to it, 2 the near-clip walk's all-in runs
                             batched, 4 the lighting's palette index clamped in integer (off by default until a
                             console log shows its boot sample's line "nj clamp: N of N"; used only in a session whose
-                            sample held); a bit that is not built is cleared. 0: the first pass. The state is
+                            sample held), 8 a mesh set's strips in one piece; a bit that is not built is cleared. 0: the first pass. The state is
                             identical either way. Read at every run */
+    int njclip;          /* the near clip as plain code (core ninja_native.h g_nj_clip), a bit per part: 1 the triangles
+                            in front of the near plane skipped in one loop, 2 the cutting as one routine, 4 whole
+                            strips walked in locals; a bit that is not built is cleared. 0: segment by segment, as
+                            before. The state is identical either way. Read at every run */
+    int offscreen;       /* what lies outside the picture is not sent to the chip (core natives/offscreen.h), a bit
+                            per part: 1 models beyond one edge, 2 such models at the near plane, 4 the triangles it cuts.
+                            Default: all that are built (NJO_BUILT, 7). 0: all is sent, as before; on, yes, true: all.
+                            The state is identical either way. Read at every model */
+    int leaves;          /* the matrix library's short routines in their lean form (core natives/matrix_leaf.h g_mx_leaf), a
+                            bit per routine or group: 1 push, 2 pop, 4 point, 8 vector, 16 rotations, 32 normalise and
+                            length, 64 translate and scale, 128 the copies, 256 five of them also for data named
+                            0x0Cxxxxxx. Default: all that are built (ML_BUILT, 511); 0:
+                            matrix_native.c's blocks, as before; on, yes, true: all. The state is identical either way.
+                            Read when a block is looked up, so it holds from the guest's first step (hwsys.c cfg_finish: at
+                            boot, and in the hardware test at the run pick) */
+    int whole;           /* routines of the game translated in one piece (core whole.h g_whole_on). 1, the game's default: the
+                            routines; 0, the hardware test's: the blocks. Without them in the generated set the key does
+                            nothing. Read as leaves is */
     int flush;           /* cache flush method: 0 GSP IPC (today), 1 svcFlushProcessDataCache */
     int gpu_ab;          /* hardware-test GPU A/B knob windows: 0 off, 1 on */
     int log_core;        /* core of the log writer thread (1 = today) */
@@ -266,6 +374,9 @@ typedef struct HwConfig {
                             old act at a level load) is skipped, the previous picture stays; 0 draws it (pvr_c3d.c) */
     int present;         /* 1 flip (default): a render is shown when the game points FB_R_SOF1 at it (at its next
                             render), as the Dreamcast shows it; 0 now: at the end of its own field (pvr_c3d.c) */
+    int present_early;   /* with present 1, when the chip draws that render: 0 at that flip; 1 before it, from the end of a
+                            field on; 2 also at the game's step wait; 3 (default) also before every eighth polygon that the
+                            game draws. Shown at the flip in every case (pvr_c3d.c "drawn early, shown in turn") */
     /* shot_ranges=A-B,C-D: a screenshot after every field of these ranges as well (hardware test builds, at most
      * SHOT_RANGES_MAX; shot_every still applies outside them) */
 #define SHOT_RANGES_MAX 8
@@ -282,9 +393,10 @@ typedef struct HwConfig {
                             differs. Applied in main() before dc_boot (recomp_init reads it). */
     int buttons;        /* 1 (default): 3DS A and B = DC A (jump), X and Y = DC B (action, spin dash); in the game's menus
                             A = DC A (OK), B = DC B (back); 0: by name (A=A, B=B, X=X, Y=Y). Input only: replays record the DC buttons (main.c map_buttons). */
-    int aspect;         /* top-screen picture shape: 1 stretch (default): the 4:3 frame fills the whole 400x240 screen, no side bars;
-                            0 "4:3": the frame at 320x240 in the middle (x 40..359) with black bars. Display only (pvr_c3d.c
-                            g_top_x0/g_top_w); screenshots follow it (400x240 or 320x240). */
+    int aspect;         /* top-screen picture shape: 1 stretch (default): the 4:3 frame fills the whole top screen, no side bars;
+                            0 "4:3": the frame in the middle, 320 of the 400 dots (x 40..359; twice that at 800 dots) with
+                            black bars. Display only (pvr_c3d.c g_top_x0/g_top_w); screenshots follow it (400 or 320 columns,
+                            or 800 or 640). */
     /* gdi=: the disc's .gdi file in sdmc:/3ds/sarecomp (a plain file name, at most 255 characters, no '/', '\\'
      * or ".."); empty: sa.gdi if present, else the only .gdi there (main.c find_gdi). gdi_bad: a value that is
      * not such a name (the boot refuses it). */
@@ -302,23 +414,27 @@ typedef struct HwConfig {
                               replay always uses the emulated clock */
     int fast_audio_hold_ms; /* audio_hold_ms=: real clock: the sound holds (fades out) after the game has not gone on
                               for this long (a disc load); 0 (default): 250 */
-#ifdef SA_3D
-    /* Stereo 3D (the top screen's depth with the 3D slider; pvr_c3d.c, core/video/pvr_s3d.h). stereo, stereo_depth
-     * and stereo_pop are also settings.txt's keys (the Settings group "3D"); the others are test keys (cfg_key): */
+    int audio_quiet;       /* audio_quiet=: real clock: 1 (default): the sound stops with the game when it is left for HOME, a
+                              closed lid, the Menu or a page, and starts again out of silence (audio.c, "Quiet"); 0: it runs
+                              on for audio_hold_ms, and at the way back what was queued is played first, as before */
+    /* Stereo 3D (the top screen's depth with the 3D slider; pvr_c3d.c, core/video/pvr_s3d.h). The strength comes from
+     * the slider alone (pvr_s3d_slider_px: 4.5 px per eye just above its bottom to 15 at its top); nothing comes out
+     * of the screen and the look is "by scene". There is no 3D setting: these are config.txt's test keys (cfg_key; a
+     * stereo line in settings.txt, from the separate 3D game's row, is ignored and dropped at the next save): */
     int stereo;          /* 1 (default): the slider gives depth; 0: the top screen is always 2D */
-    int stereo_depth;    /* 1..4: the shift at infinity with the slider all the way up, 3, 6 (default 2), 9, 12 px */
-    int stereo_pop;      /* 0 (default), 25 or 50 (Off, Low, High): the pop-out clamp P in percent of the shift at
-                            infinity (P * S is held to 6 px); at 0 nothing comes out of the screen and the HUD and text
-                            sit at screen depth */
-    int stereo_force;    /* test key, 0..12 (default 0): this strength in px whatever stereo, stereo_depth and (in an
-                            emulator) the slider say; on a console only while the slider reads above 0.1. The hardware
+    int ssaa3d;          /* test key, 0 or 1 (default): with supersampling on, 3D is armed too and each picture is drawn
+                            on the target of its kind (s3d_plan.h); 0: no 3D while supersampling is on */
+    int stereo_force;    /* test key, 0..15 (default 0): this strength in px whatever stereo and (in an emulator) the
+                            slider say; on a console only while the slider reads above 0.1. The hardware
                             test and the benchmark build only: the play app refuses it */
+    int top_switch;      /* test key, 0 (default) or 2..3600: the strength goes to full (15 px, or stereo_force's) and back
+                            to 0 by itself every that many renders, whatever the slider says, so that flat pictures (800
+                            dots with top800=1) and pairs take turns without a hand on the slider. The hardware test and
+                            the benchmark build only: the play app refuses it */
     int stereo_edge;     /* test key, 0..16 px (default 0): the scissor of both eyes that much narrower on each side in
                             pair frames */
     int stereo_zc;       /* test key, 5..200 (default 50): the view distance (1/w's units) at screen depth, outside the
                             game's menus (there 40) */
-    int stereo_flat;     /* test key, 0..100 (default 100): near flat layers (HUD, subtitles) at this percent of the
-                            front plane (0: at screen depth) */
     int stereo_glow;     /* test key, 0, 1 (default) or 2: 1 additive near layers (the sun's glow, the lens flare's
                             rings, light glare) at infinity instead of screen depth; 2 only the sun's own light at
                             infinity, in the levels where it lies over the sky (core/video/pvr_s3d.h
@@ -328,40 +444,40 @@ typedef struct HwConfig {
                             switch, the eye uniform, the right eye's class vectors: NOT the first version's path; that
                             own build is the fallback for comparing a hang); 2 the own loop, compared word for word
                             with the left eye's (the s3d: cmp line; a check, not for play) */
-    int stereo_redraw;   /* test key, 0 or 1 (default): a pair taken back to 2D while nothing new is rendered (the
-                            slider pulled down, or 3D turned off, with the Menu open) is shown again with one eye: the
-                            render held for the game's flip, or else the pair's frame drawn again; 0 shows the left
-                            eye's picture, a few pixels aside */
+    int stereo_redraw;   /* test key, 0 or 1 (default): a picture in 3D taken back while nothing new is rendered (the
+                            slider pulled down with the Menu open) is shown again with one eye, at 800 dots with
+                            top800=1: the render held for the game's flip, or else the same frame drawn again; 0 shows
+                            the left eye's picture, a few pixels aside, at 400 dots */
     int stereo_drill;    /* test key, 0 (default) or 1, the hardware test only: the guard's "trying" is written before
                             the first 3D picture and left on the card, as a freeze would leave it; no 3D this run, the
                             next start comes up with 3D stopped */
     int stereo_retry;    /* test key, 0 (default) or 1, the hardware test only (the play app refuses it): the guard's
                             file is deleted at the start (a measuring run is
                             never blocked by an old drill) */
-    /* docs/design/stereo-3d.md: where the glass sits, the cut at the pop-out limit, the edges */
-    int stereo_look;     /* 0 the glass fixed (stereo_zc), 1 (default) fixed per kind of scene, 2 following the
-                            character (core/video/pvr_s3d_look.h: A, K, E); also settings.txt's (the 3D row "Screen") */
+    /* docs/design/stereo-3d.md: the cut, the focus, the cursor, the cull's margin */
     int stereo_split;    /* test key, 0 or 1 (default): world triangles cut at the pop-out limit (pvr_s3d_cut.h) */
     int stereo_split_eps; /* test key, 0..800 (default 12): the error the cut leaves, in hundredths of a px per eye at
-                            the Depth step's full strength (0: every crossing edge is cut) */
+                            the full strength (PVR_S3D_S_MAX; 0: every crossing edge is cut) */
     int stereo_focus;    /* test key, 0 (default) or 1: the cutscene focus (pvr_s3d_focus.h) */
     int stereo_cursor;   /* test key, 0 or 1 (default): the Sky Chase cursor always at its own depth; 0 the basic rule */
-    int stereo_window;   /* test key, -100..100 (default 100): the frame in front while Pop-out is on, in percent of
-                            2 P' S; 0 off; negative: the eyes' sides swapped (only to check the direction) */
     int stereo_cullpad;  /* test key, 0 or 1 (default): in a frame drawn as a pair the draw order's off-screen cull of
                             translucent triangles is widened by the largest shift (core/video/ta_cull.h) */
-    PvrS3dLookCfg stereo_lk; /* the looks' table values: the test keys stereo_k_<kind> and stereo_e_<name>
-                            (pvr_s3d_look_key); look, zc and pop are set from stereo_look, stereo_zc, stereo_pop */
-#endif /* SA_3D */
+    PvrS3dLookCfg stereo_lk; /* the look "by scene"'s table: the test keys stereo_k_<kind> (pvr_s3d_look_key);
+                            its look, zc and pop are set at every post (K, stereo_zc, 0) */
+    int ndsp_core;       /* ndsp_core=: the core libctru's sound (ndsp) thread is made on, which wakes about 200 times a
+                            second for some 35 us: 2 or 3 that core, 0 libctru's own choice, the process's default
+                            core 0 (the game's), as before; -1 ("auto", the default): 2 on a New 3DS, 0 on an Old
+                            3DS, which has no core 2 (audio.c, threadCreate wrapped at link time) */
 #if HWTEST
-    int ndsp_core;         /* ndsp_core= (a test key, the hardware test only; docs/CONFIG.md "Test keys"): the core
-                              libctru's sound (ndsp) thread is made on: 0 (default) libctru's own choice, the
-                              process's default core 0, as before; 2 or 3 that core (audio.c, threadCreate wrapped at
-                              link time) */
     int draw_skip;         /* draw_skip= (a measuring test key, the hardware test only; docs/CONFIG.md "Test keys"):
                               0 (default) off; bit 1 the palette lighting returns at once, bit 2 the fused strips
                               send no vertices (core ninja_native.h g_draw_skip). The picture is wrong while it is
                               on; the game is not changed */
+    int keymix;            /* keymix= (a measuring test key, the hardware test only): 0 (default) off; 1 the switch
+                              mixer (core keymix.h): from picture to picture every switch of its table that is on is
+                              turned on or off anew, frames.csv gets the column mix and more, and the log the scenes;
+                              2 the render job of three pictures in four gets about 2 ms of extra work of changing
+                              kind (core extrawork.h); 3 both */
 #endif
 } HwConfig;
 extern HwConfig g_cfg;
@@ -376,17 +492,19 @@ const char *hw_config_name(void);  /* its own name, "config.txt" or "test_config
 int hw_config_found(void);         /* 1 if that file was there at boot (the Settings pages' "config.txt" wording) */
 
 /* ---- boot memory (hwsys.c, filled before main) ---- */
-extern u32 g_mem_remaining, g_mem_memtype, g_mem_short;
+extern u32 g_mem_remaining, g_mem_memtype;
+extern u32 g_mem_short, g_mem_refused; /* 1 too little memory; 2 a block at a fixed address refused: which one. main() says so and stops */
 extern u32 __ctru_heap, __ctru_linear_heap, __ctru_heap_size, __ctru_linear_heap_size;
-/* The guard gap: HW_GUARD_BYTES between the emulated main RAM and the newlib heap, whose front holds the
- * 32 KiB main stack, filled with HW_GUARD_FILL (0 bytes in the short-memory case). A main stack that
- * overflows, or a guest access that runs past the end of RAM, changes it. The host's pad after its RAM
- * holds the same fill (core mem.h RAM_PAD_FILL), so a misaligned load at the end of RAM reads the same. */
+/* The guard gaps: HW_GUARD_BYTES after the emulated main RAM, and as much below the newlib heap, whose front
+ * holds the 32 KiB main stack, filled with HW_GUARD_FILL (0 bytes in the short-memory case). A guest access
+ * that runs past the end of RAM changes the first, a main stack that overflows the second. The host's pad after
+ * its RAM holds the same fill (core mem.h RAM_PAD_FILL), so a misaligned load at the end of RAM reads the same. */
 #define HW_GUARD_BYTES 0x1000u
 #define HW_GUARD_FILL 0xA5u
-extern u32 g_mem_guard_bytes;
-int hw_guard_check(void);  /* -1: intact (or no gap), else the offset of the first changed byte */
-/* 1 if this program image leaves enough of the Old 3DS 80 MB mode for the emulated RAM, the guard gap,
+extern u32 g_mem_ram_bytes, g_mem_guard_bytes;
+extern u32 g_mem_stack;    /* the main stack's lowest byte */
+int hw_guard_check(void);  /* -1: intact (or no gap), else the offset of the first changed byte: from HW_GUARD_BYTES on in the stack's gap */
+/* 1 if this program image leaves enough of the Old 3DS 80 MB mode for the emulated RAM, the guard gaps,
  * the Old 3DS heap and 8 MiB of linear memory (the test __system_allocateHeaps makes). */
 int hw_old3ds_80mb_fits(void);
 u32 hw_heap_free(void);
@@ -469,11 +587,9 @@ void hw_watchdog_stop(void);
 
 /* ---- system information, probes, performance counters (hwsys.c) ---- */
 extern int g_is_new3ds, g_is_emu, g_is_luma;
-#ifdef SA_3D
 /* CFGU_GetSystemModel, read by hw_sys_detect (0xFF: the read failed; 3 Old 2DS, 5 New 2DS XL: no 3D screen) */
 extern u8 g_sys_model;
 extern Result g_sys_model_rc;
-#endif /* SA_3D */
 void hw_sys_detect(void);
 void hw_sys_header(void);
 void hw_probes_cpu(void);    /* before dc_boot (uses an 8 MB temporary malloc) */
@@ -517,10 +633,6 @@ void hw_pmuph_log(u32 frame);
  * hw_swait_init once before the loop, hw_swait_log once a second (an swait: line per kind every 10 seconds) */
 void hw_swait_init(void);
 void hw_swait_log(u32 frame);
-/* audio.c: ndsp_core (a test key): libctru's sound (ndsp) thread made on that core instead of the process's
- * default core 0 (threadCreate wrapped at link time, the hardware test only); the core it asked for, whether that
- * worked, and the core the thread reported from its first DSP frame (-1 until then) */
-void audio_ndsp_core(int *req, int *made, int *seen);
 #else
 #define HW_WH(k) ((void)(k))
 #define HW_WH_GET() 0u
@@ -531,7 +643,13 @@ void audio_ndsp_core(int *req, int *made, int *seen);
 int pvr_c3d_init(void);
 void pvr_c3d_exit(void);
 void pvr_c3d_job_join(void); /* the render job in flight ends and its result is applied (APT suspend, exits; pvr_c3d.c) */
+void pvr_c3d_job_line(unsigned long fr, double t); /* the second's "rjob: frame" log line: the room the job's core has left */
 int pvr_c3d_present(int force);
+/* A held picture is drawn before its turn (config present_early): the state in force (0 to 3), the game's step wait
+ * (fast.h g_fast_step_hook: 2 and 3), and the drawing undone of one that waits (HOME, sleep, the console at the end). */
+int pvr_c3d_early_mode(void);
+void pvr_c3d_step_wait(void);
+void pvr_c3d_early_undo(void);
 u32 pvr_c3d_renders(void);
 typedef struct C3dStats {
     u32 verts, batches;       /* last render this frame (verts: drawn incl. the background quad; GPU path: indices) */
@@ -542,9 +660,14 @@ typedef struct C3dStats {
                                  game's flip, dropped (the next render drew into their buffer unshown), shown at
                                  the next render without a flip to them (their buffer survived) */
     u32 lat_sum, lat_n;       /* fields from a render's STARTRENDER to its present (0: the end of its own field) */
+    u32 early, early_ready;   /* config present_early: pictures drawn before their flip, those of them the chip had
+                                 finished by then; and those drawn at the flip as their build was not done in time, or as
+                                 the chip was still busy with the picture before */
+    u32 early_nojob, early_nochip;
+    u32 swap_n;               /* pictures shown at a flip, and their time from the flip to the swap of the screen's buffers */
+    float swap_ms_sum;
     u32 vert_kb, vert_kb_max, vert_leaks; /* GPU path: linear memory of the TA vertex arrays (in use + pooled + deferred) */
     float cmdbuf_max, draw_ms_max, draw_ms_sum;
-#ifdef SA_3D
     /* stereo 3D, since the last reset: GPU samples of pair frames (both eyes; taken by the next top present or by a
      * bottom-only redraw, so a sample may fall in the second after its pair's), their GPU time, and the strength of
      * the last pair (px per eye at infinity) */
@@ -554,24 +677,41 @@ typedef struct C3dStats {
      * batch words; the right eye's words a copy of the left's with stereo_list 1), in microseconds summed */
     u32 s3d_pairs;
     float s3d_us_left, s3d_us_right;
-#endif /* SA_3D */
 } C3dStats;
 void pvr_c3d_stats(C3dStats *s, int reset);
-#ifdef SA_3D
 /* Stereo 3D (pvr_c3d.c): whether this session can show it, decided once at init (the Settings rows say why not). */
 enum { S3D_OK, S3D_NO_SCREEN, S3D_SSAA, S3D_NO_TARGET,
        S3D_STOPPED,  /* the guard (s3d_guard.h): a 3D picture never finished at this start or an earlier one */
-       S3D_NOWRITE   /* the guard's file could not be written: 3D off for this session */ };
+       S3D_NOWRITE,  /* the guard's file could not be written: 3D off for this session */
+       S3D_OFF       /* the test key stereo=0 */ };
+/* The top screen's display mode (s3d_plan.h TOP_MODE_*: plain, 3D, 800 dots): the one setter of libctru's mode byte
+ * (gfxSet3D and gfxSetWide are called nowhere else). */
+void pvr_c3d_top_mode(int m);
+/* fbvram.c: the screens made (gfxInitDefault), the top one's two pictures in video memory when config fbvram asks for it
+ * and they fit; whether the config, changed since (the hardware test's run file), wants them in the other place: then
+ * gfxExit and fbvram_gfx_init again; the log line. */
+void fbvram_gfx_init(void);
+int fbvram_moved(void);
+void fbvram_log(void);
+/* An address in video memory. A top buffer there is read-only for the processor in the installed app: one write ends the
+ * program (fbvram.c, "THE RULE"). */
+static inline int fbvram_is(const void *p) { return (u32)p - OS_VRAM_VADDR < OS_VRAM_SIZE; }
 int pvr_c3d_stereo_state(void);
-/* The top screen back to 2D before the console takes it (console_restore) and at exit: the LCD mode, the pair flag
- * and the right-eye shot. */
+/* The top screen ready for the console before it takes the bottom one (console_restore; outside a frame): the screen's
+ * mode for the picture that consoleInit's swap shows, the pair flag and the right-eye shot. */
 void pvr_c3d_stereo_off(void);
 /* The guard (s3d_guard.h; its file is read in pvr_c3d_init): whether the player is to be told that 3D was switched
- * off (the notice page), that they were told, their "try 3D again" (Settings), and HOME, sleep or the exit (a
- * "trying" on the card is taken back, or made "ok"). */
+ * off (the notice page), that they were told, and HOME, sleep or the exit (a "trying" on the card is taken back, or
+ * made "ok"). A stopped guard tries 3D again only with a newer build (s3d_guard_boot), or when the file is gone. */
 int pvr_c3d_stereo_notice_due(void);
 void pvr_c3d_stereo_notice_seen(void);
-void pvr_c3d_stereo_retry(void);
+/* the stop the notice tells of holds at the next start too (s3d_guard_stop_lasts), else the next start tries again */
+int pvr_c3d_stereo_stop_lasts(void);
+/* 1 when a start of this console can show 3D whatever the Picture rows say (s3d_plan.h s3d_can3d: the model read and
+ * not the 2DS family, the build, the test keys, a lasting stop of the guard): whether anything a player sees may
+ * mention 3D or the 3D slider. */
+int pvr_c3d_console_3d(void);
+int pvr_c3d_ssaa3d(void); /* the test key ssaa3d (1: 3D beside supersampling; 0: no 3D while supersampling is on) */
 void pvr_c3d_stereo_withdraw(void);
 /* The run's "s3d: end" line (main.c, before "end:"). */
 void pvr_c3d_stereo_end_line(void);
@@ -581,7 +721,17 @@ void pvr_c3d_s3d_menu_closed(void);
 void pvr_c3d_s3d_line(unsigned long fr, double t);
 /* A right-eye shot of the last shot's frame (a pair frame), as pvr_c3d_take_shot; 0: none (a one-eye frame). */
 int pvr_c3d_take_shot_right(const u8 **bmp, u32 *size);
-#endif /* SA_3D */
+#if HWTEST
+/* The hardware test's yardsticks for "3D not shown draws the normal game", in every build (pvr_c3d.c): the field's
+ * hash of the top screen's command words with addresses masked (0 with no top frame; topcmd_hash.h) and their count,
+ * for frames.csv (the field's count resets), and the run's end lines "s3d: entries" (the count per 3D entry point,
+ * 0 in a build without 3D code) and "topcmd: end". */
+void pvr_c3d_topcmd_take(u32 *hash, u32 *words);
+/* Config keymix: the next render job that has ended since the last call: the field it was posted in (0: none), its time
+ * and the extra work's part of it (core extrawork.h). */
+void pvr_c3d_job_take(u32 *field, u32 *job_us, u32 *extra_us);
+void pvr_c3d_s3d_entries_line(void);
+#endif
 int pvr_c3d_last_fb_path(void);
 /* Screenshot of the top screen: the framebuffer shown after the last present
  * is captured (as a 320x240 BMP) right after the next C3D_FrameBegin, when
@@ -600,6 +750,7 @@ void pvr_c3d_release_bottom_screen(void);      /* back to the console (outside a
 void pvr_c3d_set_bottom_text(const char *s);   /* the fps line */
 const char *pvr_c3d_cycle_hud(void);           /* bottom -> top -> off; returns the new mode */
 const char *pvr_c3d_hud_mode(void);
+int pvr_c3d_hud_on_bottom(void);               /* 1: the HUD's place is the bottom screen (Froggy makes room for it) */
 int pvr_c3d_game_race_bar(int game_race);      /* 1: the game's race display is the bar (bottom_c3d_frame) */
 #if SETTINGS_ON
 /* The Menu's Settings (main thread, paused; pvr_c3d.c). hud: 0 bottom, 1 top, 2 off. */
@@ -611,6 +762,7 @@ const char *pvr_c3d_ab_state(void);            /* the GPU A/B knob state for the
 #endif
 extern u64 g_c3d_bottom_ticks, g_hud_ticks;    /* CPU time: bottom pass (in present), HUD classify (in render) */
 extern u32 g_c3d_bottom_frames, g_hud_polys;   /* bottom frames (running total), HUD polygons of the last render */
+void pvr_c3d_sharp_line(u64 frame);            /* config texsharp: the log's line of a second in which it gave way */
 extern float g_c3d_gpu_ms;                     /* GPU time of all frames, summed (C3D_GetDrawingTime) */
 extern u32 g_c3d_gpu_frames;
 /* The same, never reset: microseconds and samples (one per finished frame with GPU work); frames.csv's gpu_us is
@@ -660,8 +812,11 @@ void pvr_c3d_gpu_regs(char *buf, u32 cap);
 /* Once per run: the GX queue's entries to the log, the stuck command list to gpu_cmdlist.bin (any thread). */
 void pvr_c3d_gpu_dump(void);
 
-Result audio_init(void);                        /* after hw_config_load (audio_ms, audio_stretch) */
+Result audio_init(void);                        /* after hw_config_load and hw_sys_detect (audio_ms, audio_stretch, ndsp_core) */
 int audio_ok(void);
+/* config ndsp_core: the core asked for libctru's sound (ndsp) thread (0: libctru's own choice, core 0), whether that
+ * worked (1, or -1 refused: made on core 0), and the core the thread reported at its first DSP frame (-1 until then) */
+void audio_ndsp_core(int *req, int *made, int *seen);
 void audio_config(float *target_ms, float *max_ms, float *stretch, float *stretch_up);
 #if SETTINGS_ON
 void audio_set_gain_db(int db);                 /* the Menu's Volume boost, 0 to 12 dB (main thread, paused) */
@@ -673,7 +828,8 @@ typedef struct AudioStats {
     u32 pumps, hard, soft, restarts, raised, drops; /* hard: the DSP ran dry (a cut); soft: ended with a fade */
     u32 steps;                                       /* stalls: one-frame drops of the queue (audio_ctl.c) */
     u32 recur, kept;                                 /* stalls that recurred; losses of them rebuilt as slowness */
-    u32 frames_in, frames_out, discarded, dsp_frames;
+    u32 frames_in, frames_out, discarded;
+    u32 dsp_frames, dsp_dropped;                     /* DSP frames that ndsp's thread saw; that came without its answer */
     int state;                                       /* 0 stopped, 1 filling, 2 playing */
     float rate, rate_min, rate_max, dev_pct, play_s; /* playback rate (1 = 44.1 kHz); dev_pct: mean |rate - 1| */
     float depth_ms, depth_min_ms, depth_max_ms, target_ms; /* queued audio after the pumps */
@@ -696,3 +852,9 @@ void audio_rt_enable(void);
 u32 audio_rt_target_ms(void);
 void audio_rt_run(u32 hold_ms);
 void audio_rt_stats(AudioRtStats *s, int reset);
+/* The game is left (on 1) or goes on (on 0), main thread (audio.c, "Quiet"); done: nothing that could be heard is queued any
+ * more; stats: what the last time took (the frames queued when it was left, in ms, and the time until all was silent) */
+enum { AUDIO_QUIET_AWAY = 1, AUDIO_QUIET_PAGE = 2 }; /* HOME or a closed lid; the Menu or another page */
+void audio_quiet(u32 why, int on);
+int audio_quiet_done(void);
+void audio_quiet_stats(float *queued_ms, float *silent_ms);

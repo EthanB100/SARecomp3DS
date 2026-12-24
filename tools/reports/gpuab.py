@@ -34,7 +34,8 @@ import sys
 KNOBS = {
     "nomip": ("mips", "the game's mip levels (B binds every texture with maxLevel 0: the top level only)",
               "distant textures sparkle again"),
-    "ssaa_off": ("ssaa", "SSAA: 240x400 target instead of 480x800", "softer picture (no 2x2 averaging)"),
+    "ssaa_off": ("ssaa", "SSAA: 240x400 (at 800 dots 240x800) target instead of 480x800",
+                 "softer picture (no 2x2 averaging)"),
     "fog_off": ("fog", "TexEnv stage 2 (fog) and its ramp lookup", "no distance fog"),
     "ofs_off": ("offset", "TexEnv stage 1 (offset colour) and its ramp lookup", "no specular highlights"),
     "ramp_off": ("ramps", "both ramp stages and texture unit 1 itself", "no fog, no highlights"),

@@ -12,15 +12,26 @@
  *    vectors' signs (far points left in the left eye and right in the right eye; near ones crossed over), FRONT at
  *    -F P', FAR at the shift of infinity for every z, SCREEN zero, the menus' Zc 40, P' = min(P, 6 / S) (12 px:
  *    0.5 -> 0.5, 12 px with P 1: 0.5), no shift at S 0 and pvr_s3d_eval of a zero vector exactly 0 for every z.
- *    The Pop-out row's steps: P 0 (Off, the default: zn = 1 / Zc, nothing nearer than Zc moves, FRONT's vector
- *    zero), P 0.25 (Low) and P 0.5 (High, the worked example).
+ *    The pop-outs: P 0 (the game's: zn = 1 / Zc, nothing nearer than Zc moves, FRONT's vector zero), and the PC
+ *    tools' P 0.25 and P 0.5 (the worked example).
  * 3. The strength's filter: the dead band of 0.2 px (0.19 ignored, 0.21 taken), on at 0.5 px (not at 0.49), off
- *    below 0.4 px (not at 0.4), the clamps (NaN, < 0, > 12).
+ *    below 0.4 px (not at 0.4), the clamps (NaN, < 0, > PVR_S3D_S_MAX = 15), 15 px passed, 18 and 24 held to 15.
+ * 4. The slider's strength (pvr_s3d_slider_px; the game's 3D has no other strength setting): 0 at the bottom and up
+ *    to PVR_S3D_SL_ON, 4.5 px exactly at PVR_S3D_SL_ON, 15 px exactly at the top, a straight line between (checked at
+ *    every 1/4096 of the slider), never decreasing, every value 0 or in 4.5..15; the hysteresis (on from
+ *    PVR_S3D_SL_ON, off below PVR_S3D_SL_OFF, held at 4.5 between); NaN and values above 1 clamped; the filter after
+ *    it never shows a strength under 4.5 or above 15. PVR_S3D_POP_MAX the constant 0.5, pvr_s3d_pop_eff 0 for the
+ *    game's P 0 at every strength (and the PC tools' pop-outs: P held to 6 px, Low and High alike at 24 px); the class
+ *    rule's zn (pvr_s3d_zn_eff): the WORLD clamp's knee (1 + pop_eff) / Zc at every strength, pvr_s3d_zn(P, Zc) bit
+ *    for bit up to 12 px, and a frame-wide layer between the two old limits classed alike under Low and High at
+ *    24 px; the present's strength (pvr_s3d_present_px): never above the full strength the picture was cut for
+ *    (PVR_S3D_S_MAX), so that the shader's P' stays on the cut's knee at every slider position.
  * Exit code: 1 if any check failed. */
 #include "core/video/pvr_s3d.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) \
@@ -163,7 +174,7 @@ static void check_shift(void) {
     CHECK(pvr_s3d_pprime(0.5f, 6.0f) == 0.5f && pvr_s3d_pprime(0.5f, 12.0f) == 0.5f, "P' at 6 and 12 px");
     CHECK(pvr_s3d_pprime(1.0f, 12.0f) == 0.5f && near_eq(pvr_s3d_pprime(1.0f, 9.0f), 6.0f / 9.0f), "P' holds P S to 6 px");
     CHECK(pvr_s3d_pprime(NAN, 6.0f) == 0.0f && pvr_s3d_pprime(1.0f, 0.0f) == 1.0f, "P' of NaN and at S 0");
-    /* the design's worked example: S 6, Zc 50, P 0.5 (Pop-out High); screen x = 200 (1 - ndc_y), so the move to
+    /* the design's worked example: S 6, Zc 50, P 0.5 (a PC tool's pop-out); screen x = 200 (1 - ndc_y), so the move to
      * the right is -200 eval */
     pvr_s3d_vectors(6.0f, -1, 50.0f, 0.5f, 1.0f, 0, vec); /* left */
     pvr_s3d_vectors(6.0f, +1, 50.0f, 0.5f, 1.0f, 0, ve);  /* right */
@@ -183,7 +194,7 @@ static void check_shift(void) {
     for (int c = 0; c < 4; c++) CHECK(vec[PVR_S3D_SCREEN][c] == 0.0f, "SCREEN's vector is zero");
     CHECK(vec[PVR_S3D_WORLD][0] > 0.0f && ve[PVR_S3D_WORLD][0] < 0.0f, "a = -e S / 200: + left, - right");
     CHECK(vec[PVR_S3D_WORLD][3] == 0.0f && vec[PVR_S3D_FRONT][1] == 0.0f && vec[PVR_S3D_FRONT][2] == 0.0f, "the unused lanes are 0");
-    /* the Pop-out row's steps: Off (P 0, the default) moves nothing nearer than Zc and leaves FRONT at screen depth;
+    /* the pop-outs: P 0 (the game's) moves nothing nearer than Zc and leaves FRONT at screen depth;
      * Low (P 0.25) clamps at a quarter of S */
     pvr_s3d_vectors(6.0f, -1, 50.0f, 0.0f, 1.0f, 0, vec);
     pvr_s3d_vectors(6.0f, +1, 50.0f, 0.0f, 1.0f, 0, ve);
@@ -238,7 +249,7 @@ static void check_filter(void) {
     CHECK(pvr_s3d_filter(&fl, 0.35f) == 0.42f, "filter: 0.35 within the band of 0.42");
     CHECK(pvr_s3d_filter(&fl, 0.2f) == 0.0f && !fl.on, "filter: 0.2 px off");
     CHECK(pvr_s3d_filter(&fl, NAN) == 0.0f && fl.s == 0.0f, "filter: NaN is 0");
-    CHECK(pvr_s3d_filter(&fl, 100.0f) == 12.0f, "filter: clamped to 12 px");
+    CHECK(pvr_s3d_filter(&fl, 100.0f) == 15.0f, "filter: clamped to 15 px");
     CHECK(pvr_s3d_filter(&fl, -1.0f) == 0.0f && fl.s == 0.0f, "filter: negative is 0");
     /* the bounds themselves, each from a filter set up for it */
     PvrS3dFilter a = {0, 0};
@@ -252,15 +263,142 @@ static void check_filter(void) {
     CHECK(pvr_s3d_filter(&a, 0.4f) == 0.4f && a.on, "filter: from on, 0.4 px stays on");
     a = (PvrS3dFilter){1.0f, 1};
     CHECK(pvr_s3d_filter(&a, 0.39f) == 0.0f && !a.on, "filter: from on, 0.39 px turns off");
+    a = (PvrS3dFilter){0, 0};
+    CHECK(pvr_s3d_filter(&a, 15.0f) == 15.0f && pvr_s3d_filter(&a, 18.0f) == 15.0f && pvr_s3d_filter(&a, 24.0f) == 15.0f,
+          "filter: 15 px passed, 18 and 24 held to 15");
+}
+
+/* 4. the slider's strength and the pop-out the cut and the shader share */
+static void check_steps(void) {
+    CHECK(PVR_S3D_S_MAX == 15.0f && PVR_S3D_S_LOW == 4.5f, "the strength's range is %g..%g, not 4.5..15",
+          (double)PVR_S3D_S_LOW, (double)PVR_S3D_S_MAX);
+    CHECK(PVR_S3D_SL_OFF < PVR_S3D_SL_ON && PVR_S3D_SL_ON > 0.0f && PVR_S3D_SL_ON < 0.1f, "the slider's on and off points");
+    /* pinned: just above the slider's bottom (whether 0.03 is the console's first reading there is a console question) */
+    CHECK(PVR_S3D_SL_ON == 0.03f && PVR_S3D_SL_OFF == 0.015f, "the slider's on and off points moved");
+    CHECK(PVR_S3D_POP_MAX == 0.5f, "PVR_S3D_POP_MAX is %g, not 0.5", (double)PVR_S3D_POP_MAX);
+    {   /* the line: from off, a sweep up and down at every 1/4096 of the slider */
+        int on = 0, bad = 0;
+        f32 last = 0.0f;
+        for (int k = 0; k <= 4096; k++) {
+            const f32 sl = (f32)k / 4096.0f, v = pvr_s3d_slider_px(sl, &on);
+            const int want_on = sl >= PVR_S3D_SL_ON;
+            const f32 want = want_on ? PVR_S3D_S_LOW + (PVR_S3D_S_MAX - PVR_S3D_S_LOW) * (sl - PVR_S3D_SL_ON) /
+                                                           (1.0f - PVR_S3D_SL_ON)
+                                     : 0.0f;
+            if (on != want_on || fabsf(v - want) > 1e-4f || v < last || (v != 0.0f && (v < PVR_S3D_S_LOW || v > PVR_S3D_S_MAX))) {
+                if (!bad++) printf("FAIL: slider %g up: %g px (on %d), want %g\n", sl, v, on, want);
+            }
+            last = v;
+        }
+        CHECK(!bad, "the slider's line going up: %d values off", bad);
+        bad = 0;
+        for (int k = 4096; k >= 0; k--) { /* down: on until below PVR_S3D_SL_OFF, held at 4.5 between */
+            const f32 sl = (f32)k / 4096.0f, v = pvr_s3d_slider_px(sl, &on);
+            const int want_on = sl >= PVR_S3D_SL_OFF;
+            const f32 want = !want_on ? 0.0f : sl < PVR_S3D_SL_ON ? PVR_S3D_S_LOW
+                             : PVR_S3D_S_LOW + (PVR_S3D_S_MAX - PVR_S3D_S_LOW) * (sl - PVR_S3D_SL_ON) / (1.0f - PVR_S3D_SL_ON);
+            if (on != want_on || fabsf(v - want) > 1e-4f) {
+                if (!bad++) printf("FAIL: slider %g down: %g px (on %d), want %g\n", sl, v, on, want);
+            }
+        }
+        CHECK(!bad, "the slider's line going down: %d values off", bad);
+    }
+    {   /* the ends exactly, the middle, the clamps */
+        int on = 0;
+        CHECK(pvr_s3d_slider_px(0.0f, &on) == 0.0f && !on, "slider at the bottom: not 0");
+        CHECK(pvr_s3d_slider_px(PVR_S3D_SL_ON, &on) == PVR_S3D_S_LOW && on, "slider just above the bottom: not 4.5 px");
+        CHECK(pvr_s3d_slider_px(1.0f, &on) == PVR_S3D_S_MAX, "slider at the top: %g px, not 15",
+              (double)pvr_s3d_slider_px(1.0f, &on));
+        const f32 mid = pvr_s3d_slider_px(PVR_S3D_SL_ON + 0.5f * (1.0f - PVR_S3D_SL_ON), &on);
+        CHECK(fabsf(mid - 9.75f) < 1e-4f, "slider half way up the line: %g px, not 9.75", (double)mid);
+        CHECK(pvr_s3d_slider_px(2.55f, &on) == PVR_S3D_S_MAX, "a reading above 1 (Azahar) is not held to the top");
+        CHECK(pvr_s3d_slider_px(NAN, &on) == 0.0f && !on, "NaN is not the bottom");
+        on = 0;
+        CHECK(pvr_s3d_slider_px(-1.0f, &on) == 0.0f && !on, "a negative reading is not the bottom");
+    }
+    {   /* through the filter, as pvr_c3d.c's s3d_sample: never between 0 and 4.5, never above 15 */
+        PvrS3dFilter fl = {0, 0};
+        int on = 0, bad = 0;
+        for (int r = 0; r < 3; r++)
+            for (int k = 0; k <= 2 * 2048; k++) {
+                const int kk = k <= 2048 ? k : 4096 - k;
+                const f32 out = pvr_s3d_filter(&fl, pvr_s3d_slider_px((f32)kk / 2048.0f, &on));
+                if (out != 0.0f && (out < PVR_S3D_S_LOW || out > PVR_S3D_S_MAX)) bad++;
+            }
+        CHECK(!bad, "the filtered strength: %d values outside 0 and 4.5..15", bad);
+    }
+    static const f32 pops[] = {0.0f, 0.25f, 0.5f, 0.9f};
+    static const f32 strengths[] = {3.0f, 4.5f, 6.0f, 9.0f, 9.75f, 12.0f, 15.0f, 18.0f, 24.0f};
+    const int nstr = (int)(sizeof strengths / sizeof *strengths);
+    for (int d = 0; d < nstr; d++) {
+        const f32 e0 = pvr_s3d_pop_eff(0.0f, strengths[d]);
+        CHECK(e0 == 0.0f, "the game's P 0 at %g px: pop_eff %g", (double)strengths[d], (double)e0);
+        if (strengths[d] <= 12.0f)
+            for (int i = 0; i < 4; i++) {
+                f32 e = pvr_s3d_pop_eff(pops[i], strengths[d]), h = pvr_s3d_pop_max(pops[i]);
+                CHECK(memcmp(&e, &h, sizeof e) == 0, "%g px, P %g: pop_eff %.9g, held %.9g", (double)strengths[d],
+                      (double)pops[i], (double)e, (double)h);
+            }
+    }
+    CHECK(pvr_s3d_pop_eff(0.25f, 18.0f) == 0.25f && pvr_s3d_pop_eff(0.5f, 18.0f) == 6.0f / 18.0f,
+          "18 px: Low %g High %g", (double)pvr_s3d_pop_eff(0.25f, 18.0f), (double)pvr_s3d_pop_eff(0.5f, 18.0f));
+    CHECK(pvr_s3d_pop_eff(0.25f, 24.0f) == 0.25f && pvr_s3d_pop_eff(0.5f, 24.0f) == 0.25f,
+          "24 px: Low %g High %g", (double)pvr_s3d_pop_eff(0.25f, 24.0f), (double)pvr_s3d_pop_eff(0.5f, 24.0f));
+    CHECK(pvr_s3d_pop_eff(NAN, 24.0f) == 0.0f && pvr_s3d_pop_eff(0.0f, 24.0f) == 0.0f, "pop_eff of NaN and Off");
+    /* the class rule's zn follows the shared pop-out: bit for bit pvr_s3d_zn(P, Zc) up to 12 px, the WORLD clamp's
+     * knee (1 + pop_eff) / Zc at every strength, and Low and High at 24 px classify alike */
+    static const f32 zcs[] = {15.0f, 40.0f, 50.0f, 100.0f};
+    for (int d = 0; d < nstr; d++)
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 4; k++) {
+                const f32 S = strengths[d], e = pvr_s3d_zn_eff(pops[i], S, zcs[k]);
+                const f32 knee = (1.0f + pvr_s3d_pop_eff(pops[i], S)) / zcs[k], old = pvr_s3d_zn(pops[i], zcs[k]);
+                CHECK(memcmp(&e, &knee, sizeof e) == 0, "%g px, P %g, Zc %g: zn %.9g, knee %.9g", (double)S,
+                      (double)pops[i], (double)zcs[k], (double)e, (double)knee);
+                if (S <= 12.0f)
+                    CHECK(memcmp(&e, &old, sizeof e) == 0, "%g px, P %g, Zc %g: zn %.9g, held %.9g", (double)S,
+                          (double)pops[i], (double)zcs[k], (double)e, (double)old);
+            }
+    {   /* a frame-wide layer of one 1/w between 1.25 / 50 and 1.5 / 50 (fractional pixels): the same class under Low
+         * and High at 24 px (with zn of the configured P it is SCREEN under Low and WORLD under High) */
+        const f32 zl = pvr_s3d_zn_eff(0.25f, 24.0f, 50.0f), zh = pvr_s3d_zn_eff(0.5f, 24.0f, 50.0f);
+        const int cl = cls(0.5f, 0.5f, 639.5f, 400.5f, 0.028f, TSP_PLAIN, 0, zl, 640.0f);
+        const int ch = cls(0.5f, 0.5f, 639.5f, 400.5f, 0.028f, TSP_PLAIN, 0, zh, 640.0f);
+        CHECK(zl == zh && cl == ch, "24 px: zn Low %g High %g, a wide layer %s and %s", (double)zl, (double)zh,
+              cname(cl), cname(ch));
+    }
+    /* the present's strength (pvr_s3d_present_px): a picture cut for the full strength (the game's PVR_S3D_S_MAX, or a
+     * forced test strength) and shown at any slider strength bends on the cut's line (the shader's P' is the job's
+     * pop_eff); a strength at or below the job's full one is passed as it is */
+    int bad = 0, n = 0;
+    static const f32 fulls[] = {3.0f, 6.0f, 12.0f, 15.0f};
+    for (int f = 0; f < 4; f++)
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k <= 1024; k++) {
+                const f32 fo = fulls[f], pe = pvr_s3d_pop_eff(pops[i], fo);
+                const f32 s = (f32)k / 1024.0f * 24.0f, sp = pvr_s3d_present_px(s, fo);
+                const f32 pp = pvr_s3d_pprime(pe, sp);
+                n++;
+                if (memcmp(&pp, &pe, sizeof pp) != 0 || sp > fo || (s <= fo && sp != s)) {
+                    if (!bad++)
+                        printf("FAIL: cut for %g, shown %g, P %g: present %g, P' %.9g, cut's %.9g\n", (double)fo,
+                               (double)s, (double)pops[i], (double)sp, (double)pp, (double)pe);
+                }
+            }
+    CHECK(!bad, "the present's strength: %d of %d cases off the cut's line", bad, n);
+    CHECK(pvr_s3d_present_px(NAN, 15.0f) == 0.0f && pvr_s3d_present_px(-1.0f, 15.0f) == 0.0f &&
+              pvr_s3d_present_px(15.2f, 15.0f) == 15.0f,
+          "the present's strength: NaN, below 0, the filter's dead band");
 }
 
 int main(void) {
     check_classes();
     check_shift();
     check_filter();
+    check_steps();
     if (g_fail)
         printf("%d of %d checks FAILED\n", g_fail, g_checks);
     else
-        printf("%d checks: classes, shifts, vectors and the strength filter as specified\n", g_checks);
+        printf("%d checks: classes, shifts, vectors and the strength filter and the slider's strength as specified\n", g_checks);
     return g_fail ? 1 : 0;
 }

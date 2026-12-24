@@ -4,7 +4,7 @@
  * Between the two inclusions the names of what only the emulation thread may touch are macros that expand to an
  * undeclared identifier, so using one is a compile error that names it: the texture cache and its lookups, the
  * renderer's E-owned state (the pending frame, the use counters, the HUD mode and the bottom renderer's state, the
- * stereo state: the strength, the eye, the right target, the LCD mode),
+ * stereo state: the strength, the eye, the eyes' targets and the left output's link, the screen's mode),
  * citro3d and the GPU, the log, the statistics, and the buffers the job writes through RjTarget / RjResult only
  * (not by their globals). core/video/job_part.h's list (the guest's memory, the registers, the settings E snapshots)
  * is switched on and off with it.
@@ -32,6 +32,9 @@
 #pragma push_macro("g_pend_verts")
 #pragma push_macro("g_flight_verts")
 #pragma push_macro("g_frame_verts")
+#pragma push_macro("g_pend_strips")
+#pragma push_macro("g_flight_strips")
+#pragma push_macro("g_frame_strips")
 #pragma push_macro("g_hud_mode")
 #pragma push_macro("bottom_c3d_live")
 #pragma push_macro("g_st")
@@ -52,6 +55,13 @@
 #pragma push_macro("g_pic_memo")
 #pragma push_macro("g_hud_info")
 #pragma push_macro("g_hud_shown")
+#pragma push_macro("g_early")
+#pragma push_macro("g_early_mode")
+#pragma push_macro("g_early_no")
+#pragma push_macro("g_dark_front")
+#pragma push_macro("g_flip_t0")
+#pragma push_macro("g_eswap")
+#pragma push_macro("g_frame_t0")
 #pragma push_macro("g_hud_build")
 #pragma push_macro("g_hud_polys")
 #pragma push_macro("g_zmin")
@@ -88,7 +98,6 @@
 #pragma push_macro("g_cfg")
 #pragma push_macro("g_hud_under_nb")
 #pragma push_macro("bottom_c3d_game_bg")
-#ifdef SA_3D
 #pragma push_macro("g_target_r")
 #pragma push_macro("g_s3d_state")
 #pragma push_macro("g_s3d_cls")
@@ -118,6 +127,7 @@
 #pragma push_macro("g_s3d_nsplit")
 #pragma push_macro("g_s3d_zc_job")
 #pragma push_macro("g_s3d_pop_job")
+#pragma push_macro("g_s3d_sfull_job")
 #pragma push_macro("g_s3d_post_px")
 #pragma push_macro("g_s3d_post_have")
 #pragma push_macro("g_s3d_cull_last")
@@ -127,11 +137,20 @@
 #pragma push_macro("s3d_post")
 #pragma push_macro("s3d_full_px")
 #pragma push_macro("s3d_cull_xpad")
-#pragma push_macro("s3d_lcd_set")
+#pragma push_macro("top_pic_mode")
+#pragma push_macro("top_mode_change")
+#pragma push_macro("top_back_pic")
+#pragma push_macro("top_fb_lost")
+#pragma push_macro("top_fb_black")
+#pragma push_macro("g_fb_pic")
+#pragma push_macro("g_top_mode")
+#pragma push_macro("g_s3d_dwell")
+#pragma push_macro("g_target_eye")
+#pragma push_macro("g_left_out")
+#pragma push_macro("top_left_link")
 #pragma push_macro("s3d_sample")
 #pragma push_macro("gfxSet3D")
 #pragma push_macro("osGet3DSliderState")
-#endif /* SA_3D */
 #undef get_tex
 #define get_tex C3D_JOB_PART_MUST_NOT_USE_get_tex
 #undef get_tex_whole
@@ -164,6 +183,12 @@
 #define g_flight_verts C3D_JOB_PART_MUST_NOT_USE_g_flight_verts
 #undef g_frame_verts
 #define g_frame_verts C3D_JOB_PART_MUST_NOT_USE_g_frame_verts
+#undef g_pend_strips
+#define g_pend_strips C3D_JOB_PART_MUST_NOT_USE_g_pend_strips
+#undef g_flight_strips
+#define g_flight_strips C3D_JOB_PART_MUST_NOT_USE_g_flight_strips
+#undef g_frame_strips
+#define g_frame_strips C3D_JOB_PART_MUST_NOT_USE_g_frame_strips
 #undef g_hud_mode
 #define g_hud_mode C3D_JOB_PART_MUST_NOT_USE_g_hud_mode
 #undef bottom_c3d_live
@@ -204,6 +229,20 @@
 #define g_hud_info C3D_JOB_PART_MUST_NOT_USE_g_hud_info
 #undef g_hud_shown
 #define g_hud_shown C3D_JOB_PART_MUST_NOT_USE_g_hud_shown
+#undef g_early
+#define g_early C3D_JOB_PART_MUST_NOT_USE_g_early
+#undef g_early_mode
+#define g_early_mode C3D_JOB_PART_MUST_NOT_USE_g_early_mode
+#undef g_early_no
+#define g_early_no C3D_JOB_PART_MUST_NOT_USE_g_early_no
+#undef g_dark_front
+#define g_dark_front C3D_JOB_PART_MUST_NOT_USE_g_dark_front
+#undef g_flip_t0
+#define g_flip_t0 C3D_JOB_PART_MUST_NOT_USE_g_flip_t0
+#undef g_eswap
+#define g_eswap C3D_JOB_PART_MUST_NOT_USE_g_eswap
+#undef g_frame_t0
+#define g_frame_t0 C3D_JOB_PART_MUST_NOT_USE_g_frame_t0
 #undef g_hud_build
 #define g_hud_build C3D_JOB_PART_MUST_NOT_USE_g_hud_build
 #undef g_hud_polys
@@ -276,7 +315,6 @@
 #define g_hud_under_nb C3D_JOB_PART_MUST_NOT_USE_g_hud_under_nb
 #undef bottom_c3d_game_bg
 #define bottom_c3d_game_bg C3D_JOB_PART_MUST_NOT_USE_bottom_c3d_game_bg
-#ifdef SA_3D
 #undef g_target_r
 #define g_target_r C3D_JOB_PART_MUST_NOT_USE_g_target_r
 #undef g_s3d_state
@@ -335,6 +373,8 @@
 #define g_s3d_zc_job C3D_JOB_PART_MUST_NOT_USE_g_s3d_zc_job
 #undef g_s3d_pop_job
 #define g_s3d_pop_job C3D_JOB_PART_MUST_NOT_USE_g_s3d_pop_job
+#undef g_s3d_sfull_job
+#define g_s3d_sfull_job C3D_JOB_PART_MUST_NOT_USE_g_s3d_sfull_job
 #undef g_s3d_post_px
 #define g_s3d_post_px C3D_JOB_PART_MUST_NOT_USE_g_s3d_post_px
 #undef g_s3d_post_have
@@ -353,15 +393,34 @@
 #define s3d_full_px C3D_JOB_PART_MUST_NOT_USE_s3d_full_px
 #undef s3d_cull_xpad
 #define s3d_cull_xpad C3D_JOB_PART_MUST_NOT_USE_s3d_cull_xpad
-#undef s3d_lcd_set
-#define s3d_lcd_set C3D_JOB_PART_MUST_NOT_USE_s3d_lcd_set
+#undef top_pic_mode
+#define top_pic_mode C3D_JOB_PART_MUST_NOT_USE_top_pic_mode
+#undef top_mode_change
+#define top_mode_change C3D_JOB_PART_MUST_NOT_USE_top_mode_change
+#undef top_back_pic
+#define top_back_pic C3D_JOB_PART_MUST_NOT_USE_top_back_pic
+#undef top_fb_lost
+#define top_fb_lost C3D_JOB_PART_MUST_NOT_USE_top_fb_lost
+#undef top_fb_black
+#define top_fb_black C3D_JOB_PART_MUST_NOT_USE_top_fb_black
+#undef g_fb_pic
+#define g_fb_pic C3D_JOB_PART_MUST_NOT_USE_g_fb_pic
+#undef g_top_mode
+#define g_top_mode C3D_JOB_PART_MUST_NOT_USE_g_top_mode
+#undef g_s3d_dwell
+#define g_s3d_dwell C3D_JOB_PART_MUST_NOT_USE_g_s3d_dwell
+#undef g_target_eye
+#define g_target_eye C3D_JOB_PART_MUST_NOT_USE_g_target_eye
+#undef g_left_out
+#define g_left_out C3D_JOB_PART_MUST_NOT_USE_g_left_out
+#undef top_left_link
+#define top_left_link C3D_JOB_PART_MUST_NOT_USE_top_left_link
 #undef s3d_sample
 #define s3d_sample C3D_JOB_PART_MUST_NOT_USE_s3d_sample
 #undef gfxSet3D
 #define gfxSet3D C3D_JOB_PART_MUST_NOT_USE_gfxSet3D
 #undef osGet3DSliderState
 #define osGet3DSliderState C3D_JOB_PART_MUST_NOT_USE_osGet3DSliderState
-#endif /* SA_3D */
 #else
 #undef C3D_JOB_PART_OPEN
 #pragma pop_macro("get_tex")
@@ -380,6 +439,9 @@
 #pragma pop_macro("g_pend_verts")
 #pragma pop_macro("g_flight_verts")
 #pragma pop_macro("g_frame_verts")
+#pragma pop_macro("g_pend_strips")
+#pragma pop_macro("g_flight_strips")
+#pragma pop_macro("g_frame_strips")
 #pragma pop_macro("g_hud_mode")
 #pragma pop_macro("bottom_c3d_live")
 #pragma pop_macro("g_st")
@@ -400,6 +462,13 @@
 #pragma pop_macro("g_pic_memo")
 #pragma pop_macro("g_hud_info")
 #pragma pop_macro("g_hud_shown")
+#pragma pop_macro("g_early")
+#pragma pop_macro("g_early_mode")
+#pragma pop_macro("g_early_no")
+#pragma pop_macro("g_dark_front")
+#pragma pop_macro("g_flip_t0")
+#pragma pop_macro("g_eswap")
+#pragma pop_macro("g_frame_t0")
 #pragma pop_macro("g_hud_build")
 #pragma pop_macro("g_hud_polys")
 #pragma pop_macro("g_zmin")
@@ -436,7 +505,6 @@
 #pragma pop_macro("g_cfg")
 #pragma pop_macro("g_hud_under_nb")
 #pragma pop_macro("bottom_c3d_game_bg")
-#ifdef SA_3D
 #pragma pop_macro("g_target_r")
 #pragma pop_macro("g_s3d_state")
 #pragma pop_macro("g_s3d_cls")
@@ -466,6 +534,7 @@
 #pragma pop_macro("g_s3d_nsplit")
 #pragma pop_macro("g_s3d_zc_job")
 #pragma pop_macro("g_s3d_pop_job")
+#pragma pop_macro("g_s3d_sfull_job")
 #pragma pop_macro("g_s3d_post_px")
 #pragma pop_macro("g_s3d_post_have")
 #pragma pop_macro("g_s3d_cull_last")
@@ -475,10 +544,19 @@
 #pragma pop_macro("s3d_post")
 #pragma pop_macro("s3d_full_px")
 #pragma pop_macro("s3d_cull_xpad")
-#pragma pop_macro("s3d_lcd_set")
+#pragma pop_macro("top_pic_mode")
+#pragma pop_macro("top_mode_change")
+#pragma pop_macro("top_back_pic")
+#pragma pop_macro("top_fb_lost")
+#pragma pop_macro("top_fb_black")
+#pragma pop_macro("g_fb_pic")
+#pragma pop_macro("g_top_mode")
+#pragma pop_macro("g_s3d_dwell")
+#pragma pop_macro("g_target_eye")
+#pragma pop_macro("g_left_out")
+#pragma pop_macro("top_left_link")
 #pragma pop_macro("s3d_sample")
 #pragma pop_macro("gfxSet3D")
 #pragma pop_macro("osGet3DSliderState")
-#endif /* SA_3D */
 #include "core/video/job_part.h"
 #endif

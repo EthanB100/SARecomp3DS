@@ -3,7 +3,7 @@
  * float bits, so that tests/ta_cull_check.c can test them apart from ta.c.
  *
  * A triangle is culled when all its corners lie beyond one edge of [-m, Wc + m] x [0, Hc]: Wc = max(W, 640),
- * Hc = max(H, 480), m the extra margin on the left and right (0 in every frame but one the 3D build draws as a
+ * Hc = max(H, 480), m the extra margin on the left and right (0 in every frame but one drawn as a 3D
  * pair: there an eye shifts a vertex by up to m frame pixels sideways, so a triangle just beyond a side edge can come
  * into view; ta.h g_ta_cull_xpad). The tests are integer compares of the float bits (from +0 up, floats order like
  * their bits; a negative float's bits grow with its size): no VFP compare, as the test runs for every translucent

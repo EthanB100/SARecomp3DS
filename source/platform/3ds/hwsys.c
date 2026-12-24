@@ -3,6 +3,7 @@
 #include "hw.h"
 #include "fastapp.h"
 #include "settings.h"
+#include "version.h" /* SA_VERSION (the sys: build line) */
 
 #include <malloc.h>
 #include <stdio.h>
@@ -13,7 +14,10 @@
 
 #include "core/hw/hle.h"
 #include "core/hw/mem.h"
-#include "core/natives/game_native.h" /* WCF_BUILT (walkcf) */
+#include "core/natives/game_native.h" /* WCF_BUILT (walkcf), RTN_BUILT (routines) */
+#include "core/natives/game_native2.h" /* ONEPASS_BUILT (onepass) */
+#include "core/natives/matrix_leaf.h" /* ML_BUILT (leaves) */
+#include "core/whole.h" /* g_whole_on (whole) */
 #include "core/natives/ninja_native.h" /* g_draw_skip (the draw_skip line); NJD_DEFAULT, NJD_BUILT (njdraw) */
 #include "core/recomp.h"
 #include "core/sound/aica.h" /* g_aica_wait_note (the hardware test's swait: lines) */
@@ -25,10 +29,10 @@
  * the whole game's recompiled tables about 48 MiB of text and rodata), the
  * emulated main RAM takes another 16 MiB, and the old
  * fixed 48 MiB linear heap left about 2 MiB of malloc in the Old 3DS 96 MB
- * mode (and crashed before main in 64 MB mode). The heap allocation starts
- * with the 16 MiB main RAM at a fixed address (mem.h MEM_RAM_ADDR_3DS; it
- * was .bss until the image outgrew the code region, which ends at
- * 0x04000000), then the newlib heap gets a fixed
+ * mode (and crashed before main in 64 MB mode). The 16 MiB main RAM lies at a
+ * fixed address of the heap area (mem.h MEM_RAM_ADDR_3DS; it was .bss until
+ * the image outgrew the code region, which ends at 0x04000000), the newlib
+ * heap at the area's start gets a fixed
  * SA_HEAP_MB (8 MB VRAM + 2 MB sound RAM + 2 MB renderer decode scratch + the
  * TA capture contexts + recompiler index + thread stacks) and the linear
  * (GPU) heap everything else: about 28 MiB on the Old 3DS, about 56 MiB on
@@ -63,15 +67,14 @@ u32 __ctru_linear_heap_size = 0;
 bool __ctru_speedup = true; /* libctru re-applies 804 MHz + L2 on every APT wake-up */
 extern char *fake_heap_start, *fake_heap_end;
 u32 g_mem_remaining, g_mem_memtype, g_mem_short;
-u32 g_mem_ram_bytes; /* emulated main RAM at the front of the heap allocation (0 in the short case) */
-u32 g_mem_guard_bytes; /* the guard gap after it (hw.h; 0 in the short case) */
-_Static_assert(MEM_RAM_ADDR_3DS == OS_HEAP_AREA_BEGIN, "mem.h puts main RAM at the start of the heap area");
+u32 g_mem_refused; /* g_mem_short 2: the address the console did not give (main() says so and stops) */
+u32 g_mem_ram_bytes; /* emulated main RAM (0 in the short case) */
+u32 g_mem_guard_bytes; /* the guard gap after it, and the one below the main stack (hw.h; 0 in the short case) */
+u32 g_mem_stack; /* the main stack's lowest byte: the front of the newlib heap */
 _Static_assert((HW_GUARD_BYTES & 0xFFFu) == 0, "the guard gap keeps the heap page-aligned");
 
 /* The fixed-address tables (mem.h "Fixed-address tables", docs/design/fixed-tables.md "Fixed tables and the CPU struct"):
- * the code watch's byte per 32 bytes of RAM, the front cache and the RAM-test table, each its own MEMOP_ALLOC at
- * the address generated code has compiled in. They are far above the RAM + guard + newlib heap allocation
- * (which ends at 0x0A601000 at the most) and apart from each other, so no uncommitted hole costs anything.
+ * the code watch's byte per 32 bytes of RAM, the front cache and the RAM-test table.
  * Each address must be an ARM modified immediate (an 8-bit value rotated right by an even amount): the
  * generated code builds a base with one `mov rN, #imm`. */
 #if SA_FIXED_TABLES
@@ -82,32 +85,73 @@ _Static_assert((HW_GUARD_BYTES & 0xFFFu) == 0, "the guard gap keeps the heap pag
 _Static_assert(HW_ARM_IMM_OK(MEM_CODE_LINE_ADDR_3DS), "MEM_CODE_LINE_ADDR_3DS is not an ARM immediate");
 _Static_assert(HW_ARM_IMM_OK(MEM_FRONT_ADDR_3DS), "MEM_FRONT_ADDR_3DS is not an ARM immediate");
 _Static_assert(HW_ARM_IMM_OK(MEM_TOP_ADDR_3DS), "MEM_TOP_ADDR_3DS is not an ARM immediate");
+#if MEM_RAM_AT_GUEST
+_Static_assert(HW_ARM_IMM_OK(MEM_LINE_B_ADDR_3DS), "MEM_LINE_B_ADDR_3DS is not an ARM immediate");
+#endif
+/* the code watch's table and a page of zeros after it: a group's store test reads four of its bytes at once (mem.h mem_host_store) */
+#define HW_LINE_PAGES (MEM_CODE_LINE_BYTES + 0x1000u)
 /* g_ram_top: 256 bytes in a page of its own; the fast engine adds the call links' table after it (mem.h
  * MEM_CLINK_OFF_3DS, recomp.h g_recomp_clink_fe) */
 #define HW_TOP_PAGE (MEM_CLINK_OFF_3DS + MEM_CLINK_ENTRIES * 16u)
-#define HW_TABLES_BYTES (MEM_CODE_LINE_BYTES + MEM_FRONT_BYTES + HW_TOP_PAGE)
-typedef struct { u32 addr, bytes; const char *name; } HwFixedTable;
-static const HwFixedTable g_fixed_tables[3] = {
-    {MEM_CODE_LINE_ADDR_3DS, MEM_CODE_LINE_BYTES, "code_line"},
-    {MEM_FRONT_ADDR_3DS, MEM_FRONT_BYTES, "front"},
-    {MEM_TOP_ADDR_3DS, HW_TOP_PAGE, "ram_top"},
-};
-/* the tables lie inside the heap area, beyond the RAM + guard + newlib heap allocation, and do not overlap */
-_Static_assert(MEM_CODE_LINE_ADDR_3DS >= OS_HEAP_AREA_BEGIN && MEM_TOP_ADDR_3DS + HW_TOP_PAGE <= OS_HEAP_AREA_END,
-               "the fixed tables must lie in the heap area");
-_Static_assert(MEM_CODE_LINE_ADDR_3DS + MEM_CODE_LINE_BYTES <= MEM_FRONT_ADDR_3DS &&
-               MEM_FRONT_ADDR_3DS + MEM_FRONT_BYTES <= MEM_TOP_ADDR_3DS, "the fixed tables overlap");
-_Static_assert(OS_HEAP_AREA_BEGIN + RAM_SIZE + 0x1000u + ((u32)SA_HEAP_MB << 20) <= MEM_CODE_LINE_ADDR_3DS &&
-               OS_HEAP_AREA_BEGIN + RAM_SIZE + 0x1000u + ((u32)SA_HEAP_MB_O3DS << 20) <= MEM_CODE_LINE_ADDR_3DS,
-               "the newlib heap runs into the fixed tables");
+#define HW_TABLES_BYTES (HW_LINE_PAGES + MEM_FRONT_BYTES + HW_TOP_PAGE)
 #else
 /* -DSA_NO_FIXED_TABLES (mem.h): the tables are arrays in the image, nothing extra is mapped here */
 #define HW_TABLES_BYTES 0u
 #endif
 
-/* What __system_allocateHeaps needs besides the program image: the emulated RAM, the guard gap, the
- * newlib heap, the fixed tables and at least 8 MiB of linear memory. */
-static u32 alloc_need(u32 heap) { return RAM_SIZE + HW_GUARD_BYTES + heap + HW_TABLES_BYTES + (8u << 20); }
+/* The blocks at addresses the code has compiled in, each its own MEMOP_ALLOC: main RAM, first and alone in its block (16 MiB on a 16 MiB
+ * address, so that the kernel can map it in large pages), its guard gap, the tables. All lie in the heap area and apart from the newlib
+ * heap's block, which is at the area's start (with main RAM there, mem.h -DSA_NO_GUEST_RAM: behind it). */
+typedef struct { u32 addr, bytes; const char *name; } HwFixed;
+static const HwFixed g_fixed[] = {
+    {MEM_RAM_ADDR_3DS, RAM_SIZE, "main RAM"},
+    {MEM_RAM_ADDR_3DS + RAM_SIZE, HW_GUARD_BYTES, "guard"},
+#if SA_FIXED_TABLES
+    {MEM_CODE_LINE_ADDR_3DS, HW_LINE_PAGES, "code_line"},
+    {MEM_FRONT_ADDR_3DS, MEM_FRONT_BYTES, "front"},
+    {MEM_TOP_ADDR_3DS, HW_TOP_PAGE, "ram_top"},
+#endif
+};
+#define HW_FIXED_N ((u32)(sizeof g_fixed / sizeof *g_fixed))
+#define HW_FIXED_BYTES (RAM_SIZE + HW_GUARD_BYTES + HW_TABLES_BYTES)
+#define HW_HEAP_ADDR (MEM_RAM_AT_GUEST ? (u32)OS_HEAP_AREA_BEGIN : 0x0A000000u)
+#define HW_HEAP_BLOCK(mb) (HW_GUARD_BYTES + ((u32)(mb) << 20))
+#define HW_APART(a, n, b, m) ((a) + (n) <= (b) || (b) + (m) <= (a))
+#define HW_IN_AREA(a, n) ((a) >= OS_HEAP_AREA_BEGIN && (a) + (n) <= OS_HEAP_AREA_END && \
+                          HW_APART(a, n, HW_HEAP_ADDR, HW_HEAP_BLOCK(SA_HEAP_MB)) && HW_APART(a, n, HW_HEAP_ADDR, HW_HEAP_BLOCK(SA_HEAP_MB_O3DS)))
+_Static_assert(HW_IN_AREA(MEM_RAM_ADDR_3DS, RAM_SIZE + HW_GUARD_BYTES), "main RAM must lie in the heap area, apart from the newlib heap");
+#if SA_FIXED_TABLES
+_Static_assert(HW_IN_AREA(MEM_CODE_LINE_ADDR_3DS, HW_LINE_PAGES) && HW_IN_AREA(MEM_FRONT_ADDR_3DS, MEM_FRONT_BYTES) &&
+               HW_IN_AREA(MEM_TOP_ADDR_3DS, HW_TOP_PAGE), "the fixed tables must lie in the heap area, apart from the newlib heap");
+_Static_assert(MEM_RAM_ADDR_3DS + RAM_SIZE + HW_GUARD_BYTES <= MEM_CODE_LINE_ADDR_3DS && MEM_CODE_LINE_ADDR_3DS + HW_LINE_PAGES <= MEM_FRONT_ADDR_3DS &&
+               MEM_FRONT_ADDR_3DS + MEM_FRONT_BYTES <= MEM_TOP_ADDR_3DS, "main RAM and the fixed tables overlap");
+#endif
+
+/* The fixed blocks given back: for a loader that goes on in this process (__libctru_exit below), or when one was refused. */
+static void fixed_unmap(u32 n) {
+    u32 tmp;
+    while (n--) svcControlMemory(&tmp, g_fixed[n].addr, 0, g_fixed[n].bytes, MEMOP_FREE, 0);
+}
+/* All of them, or none and 0. The kernel returns the address it mapped: anywhere else the code would read and write another place, so no
+ * other place is ever tried. */
+static int fixed_map(void) {
+    for (u32 i = 0; i < HW_FIXED_N; i++) {
+        u32 got = 0;
+        if (R_FAILED(svcControlMemory(&got, g_fixed[i].addr, 0, g_fixed[i].bytes, MEMOP_ALLOC, MEMPERM_READ | MEMPERM_WRITE)) || got != g_fixed[i].addr) {
+            g_mem_refused = g_fixed[i].addr;
+            fixed_unmap(i);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* What __system_allocateHeaps needs besides the program image: the fixed blocks, the newlib heap with its
+ * guard gap, and at least 8 MiB of linear memory. */
+static u32 alloc_need(u32 heap) { return HW_FIXED_BYTES + HW_GUARD_BYTES + heap + (8u << 20); }
+
+/* guard gap j: 0 after main RAM, 1 below the main stack */
+static u32 hw_gap(u32 j) { return j ? g_mem_stack - g_mem_guard_bytes : MEM_RAM_ADDR_3DS + g_mem_ram_bytes; }
 
 void __system_allocateHeaps(void) {
     /* No services, malloc or stdio here: only svc calls and the kernel config page. */
@@ -121,65 +165,82 @@ void __system_allocateHeaps(void) {
     g_mem_memtype = osGetApplicationMemType();
     u32 rem = (u32)(lim - cur) & ~0xFFFu;
     u32 heap = (u32)(g_mem_memtype >= 1 && g_mem_memtype <= 5 ? SA_HEAP_MB_O3DS : SA_HEAP_MB) << 20;
-    /* The emulated main RAM is the first 16 MiB of the heap allocation, at
-     * the fixed address mem.h compiles in (MEM_RAM_ADDR_3DS): it left .bss
-     * so the program image fits the code region (below 0x04000000). The
-     * commit total is what it was with the RAM in .bss (the image is 16 MiB
-     * smaller, the heap allocation 16 MiB larger). After the RAM, a 4 KiB
-     * guard gap (hw.h), then the newlib heap, whose front initSystem carves
-     * into the 32 KiB main stack: a stack that overflows, or a guest access
-     * that runs past the end of RAM, lands in the gap's pattern instead of
-     * silently in the other (main.c checks it once per second). */
-    u32 ram = RAM_SIZE, gap = HW_GUARD_BYTES;
+    /* The emulated main RAM left .bss so the program image fits the code
+     * region (below 0x04000000). After it lies a 4 KiB guard gap (hw.h), and
+     * one below the newlib heap, whose front initSystem carves into the
+     * 32 KiB main stack: a guest access that runs past the end of RAM, or a
+     * stack that overflows, lands in a gap's pattern (main.c checks both
+     * once per second). */
+    u32 fixed = HW_FIXED_BYTES, gap = HW_GUARD_BYTES;
     g_mem_remaining = rem;
-    if (rem < alloc_need(heap)) { g_mem_short = 1; ram = 0; gap = 0; heap = (rem / 2) & ~0xFFFu; } /* main() explains, before any RAM use */
-    u32 tabs = g_mem_short ? 0 : HW_TABLES_BYTES; /* the fixed tables (below): none in the short case, where main() explains and stops */
-    u32 lin = rem - ram - gap - heap - tabs;
-    __ctru_heap_size = ram + gap + heap;   /* libctru's exit frees __ctru_heap .. + __ctru_heap_size */
-    __ctru_linear_heap_size = lin;
-    if (R_FAILED(svcControlMemory(&__ctru_heap, OS_HEAP_AREA_BEGIN, 0, ram + gap + heap, MEMOP_ALLOC,
+    g_mem_short = rem < alloc_need(heap) ? 1 : fixed_map() ? 0 : 2;
+    if (g_mem_short) { fixed = 0; gap = 0; heap = (rem / 2) & ~0xFFFu; } /* main() explains and stops, before any RAM use */
+    u32 lin = rem - fixed - gap - heap;
+    __ctru_heap_size = gap + heap;   /* the exit frees __ctru_heap .. + size (__libctru_exit below) */
+    if (R_FAILED(svcControlMemory(&__ctru_heap, HW_HEAP_ADDR, 0, gap + heap, MEMOP_ALLOC,
                                   MEMPERM_READ | MEMPERM_WRITE)))
         svcBreak(USERBREAK_PANIC);
-    if (__ctru_heap != MEM_RAM_ADDR_3DS) svcBreak(USERBREAK_PANIC); /* g_ram_arr would point elsewhere */
 #if SA_FIXED_TABLES
     if (!g_mem_short) {
-        /* the fixed tables, each at the address the generated code has compiled in (the kernel returns the
-         * address it mapped: anything else would leave the code reading and writing another place) */
-        for (u32 i = 0; i < 3; i++) {
-            u32 got = 0;
-            if (R_FAILED(svcControlMemory(&got, g_fixed_tables[i].addr, 0, g_fixed_tables[i].bytes, MEMOP_ALLOC,
-                                          MEMPERM_READ | MEMPERM_WRITE)) || got != g_fixed_tables[i].addr)
-                svcBreak(USERBREAK_PANIC);
-        }
         volatile u8 *top = (volatile u8 *)MEM_TOP_ADDR_3DS; /* g_ram_top (mem.h MEM_TOP_RAM): 1 for the top bytes of main RAM */
         for (u32 i = 0; i < MEM_TOP_BYTES; i++) top[i] = (u8)MEM_TOP_RAM(i);
     }
 #endif
+    __ctru_linear_heap_size = lin;
     if (R_FAILED(svcControlMemory(&__ctru_linear_heap, 0, 0, lin, MEMOP_ALLOC_LINEAR, MEMPERM_READ | MEMPERM_WRITE)))
         svcBreak(USERBREAK_PANIC);
     mappableInit(OS_MAP_AREA_BEGIN, OS_MAP_AREA_END);
-    g_mem_ram_bytes = ram;
+    g_mem_ram_bytes = g_mem_short ? 0 : RAM_SIZE;
     g_mem_guard_bytes = gap;
-    {   /* the pattern, word by word (no library call this early) */
-        volatile u32 *g = (volatile u32 *)(__ctru_heap + ram);
+    g_mem_stack = __ctru_heap + gap;
+    for (u32 j = 0; j < 2; j++) { /* the pattern, word by word (no library call this early) */
+        volatile u32 *g = (volatile u32 *)hw_gap(j);
         for (u32 i = 0; i < gap / 4; i++) g[i] = HW_GUARD_FILL * 0x01010101u;
     }
-    fake_heap_start = (char *)__ctru_heap + ram + gap; /* initSystem carves the 32 KiB main stack off the front */
+    fake_heap_start = (char *)g_mem_stack; /* initSystem carves the 32 KiB main stack off the front */
     fake_heap_end = fake_heap_start + heap;
 }
 
+/* ---- the process exit, of both apps ----
+ * libctru 2.7's __libctru_exit (weak), read from its object: free the linear heap, free the application heap,
+ * envDestroyHandles, __sync_fini, __system_retAddr if set (aptExitProcess for an installed title), svcExitProcess.
+ * Here the same without the frees, which only a 3dsx loader that goes on in this process needs (envIsHomebrew
+ * with a return address; then the fixed blocks too); the kernel frees an ending process's memory after its threads
+ * are gone, so the update's worker (update.c) never runs on unmapped memory. Main thread only, at the very end;
+ * nothing here waits for a worker. */
+extern void (*__system_retAddr)(void);
+void envDestroyHandles(void);
+void __sync_fini(void);
+void __libctru_exit(int rc);
+
+void __libctru_exit(int rc) {
+    (void)rc;
+    if (envIsHomebrew() && __system_retAddr) { /* a loader that goes on in this process needs its memory back */
+        u32 tmp = 0;
+        svcControlMemory(&tmp, __ctru_linear_heap, 0, __ctru_linear_heap_size, MEMOP_FREE, 0);
+        svcControlMemory(&tmp, __ctru_heap, 0, __ctru_heap_size, MEMOP_FREE, 0);
+        if (!g_mem_short) fixed_unmap(HW_FIXED_N);
+    }
+    envDestroyHandles();
+    __sync_fini();
+    if (__system_retAddr) __system_retAddr();
+    svcExitProcess();
+}
+
 #if SA_FIXED_TABLES
-/* Boot self-check of the fixed tables (mem_init, mem.c): each one is a mapped, read/write block that starts at
- * the address asked for and is big enough, and g_ram_top holds the table. Returns the number of failures. */
+/* Boot self-check of the fixed blocks (mem_init, mem.c): each one is mapped, readable and writable from the
+ * address asked for to its end (the kernel shows neighbours as one), and g_ram_top holds the table. Returns the
+ * number of failures. */
 int mem_fixed_tables_check(void) {
     int bad = 0;
-    for (u32 i = 0; i < 3; i++) {
+    for (u32 i = 0; i < HW_FIXED_N; i++) {
+        const HwFixed *f = &g_fixed[i];
         MemInfo mi;
         PageInfo pi;
-        if (R_FAILED(svcQueryMemory(&mi, &pi, g_fixed_tables[i].addr)) || mi.base_addr != g_fixed_tables[i].addr ||
-            mi.size < g_fixed_tables[i].bytes || (mi.perm & (MEMPERM_READ | MEMPERM_WRITE)) != (MEMPERM_READ | MEMPERM_WRITE)) {
-            dc_log("mem: fixed table %s at %08X: NOT as asked (base %08X size %X perm %X)\n", g_fixed_tables[i].name,
-                   (unsigned)g_fixed_tables[i].addr, (unsigned)mi.base_addr, (unsigned)mi.size, (unsigned)mi.perm);
+        if (R_FAILED(svcQueryMemory(&mi, &pi, f->addr)) || mi.base_addr > f->addr || mi.base_addr + mi.size < f->addr + f->bytes ||
+            (mi.perm & (MEMPERM_READ | MEMPERM_WRITE)) != (MEMPERM_READ | MEMPERM_WRITE)) {
+            dc_log("mem: fixed block %s at %08X: NOT as asked (base %08X size %X perm %X)\n", f->name,
+                   (unsigned)f->addr, (unsigned)mi.base_addr, (unsigned)mi.size, (unsigned)mi.perm);
             bad++;
         }
     }
@@ -195,13 +256,15 @@ int mem_fixed_tables_check(void) {
 #endif /* SA_FIXED_TABLES */
 
 int hw_guard_check(void) {
-    const volatile u8 *g = (const volatile u8 *)(__ctru_heap + g_mem_ram_bytes);
-    for (u32 i = 0; i < g_mem_guard_bytes; i += 4)
-        if (*(const volatile u32 *)(g + i) != HW_GUARD_FILL * 0x01010101u) {
-            u32 k = i;
-            while (g[k] == HW_GUARD_FILL) k++; /* the first changed byte of the word */
-            return (int)k;
-        }
+    for (u32 j = 0; j < 2; j++) {
+        const volatile u8 *g = (const volatile u8 *)hw_gap(j);
+        for (u32 i = 0; i < g_mem_guard_bytes; i += 4)
+            if (*(const volatile u32 *)(g + i) != HW_GUARD_FILL * 0x01010101u) {
+                u32 k = i;
+                while (g[k] == HW_GUARD_FILL) k++; /* the first changed byte of the word */
+                return (int)(j * HW_GUARD_BYTES + k);
+            }
+    }
     return -1;
 }
 
@@ -307,6 +370,7 @@ void hw_config_defaults(void) {
     g_cfg.hud = 0;
     g_cfg.hud_name = 0;
     g_cfg.hud_gauge = 0;
+    g_cfg.hud_top_scale = 140;
     g_cfg.bottom_bg = 1;
     g_cfg.bottom_dim = 100;
     g_cfg.bottom_progress = 1;
@@ -320,18 +384,29 @@ void hw_config_defaults(void) {
     g_cfg.text_filter = 1;
     g_cfg.mips = 1;
     g_cfg.mipflat = 1;
+    g_cfg.texsharp = 0; /* hw.h: the GPU's own level on 3D polygons */
+    g_cfg.texsharp_drill = 0;
     g_cfg.tcut = 1;
+    g_cfg.tnear = 1;
     g_cfg.video = 60;
     g_cfg.fps60 = 0;
     g_cfg.keep_speed = 0;      /* hw.h: off by default */
     g_cfg.keep_speed_rule = 3; /* behind (core/fast/lagstep.h LAG_BEHIND) */
     g_cfg.tails_follows = SETTINGS_ON ? 0 : 1; /* hw.h: the play app Off, test builds the game's */
     g_cfg.skip_cutscenes = g_cfg.skip_movies = 1; /* hw.h: always 1, no key changes them */
+    g_cfg.update_check = 1; /* hw.h: the play apps check at each start unless the row says Off */
+    g_cfg.update_rcvbuf = 0; /* plain sockets (hw.h) */
+    g_cfg.update_late = 1; /* the page may come a moment after the start's slot (hw.h) */
     g_cfg.disc_core = -1;
+    g_cfg.start_copy = 1; /* the start-up image from its packed copy (hw.h) */
+    g_cfg.start_wait = 0; /* no waiting in front of the black picture at the start (hw.h) */
+    g_cfg.gd_big = 1;  /* long disc commands with long requests (hw.h) */
+    g_cfg.gd_keep = 1; /* the common files kept in memory (hw.h) */
     g_cfg.audio_ms = 0;
     g_cfg.audio_stretch = -1;
     g_cfg.audio_gain_db = 6;
     g_cfg.audio_gate = 0;
+    g_cfg.audio_quiet = 1; /* silent out of HOME, the lid and the Menu (hw.h) */
     /* The defaults (a config line overrides each). The
      * render build runs as a job on core 2 (render_job), the cache flush is the direct SVC (flush; the renderer's
      * init probe falls back to the GSP IPC by itself). One purpose per core (on the console the
@@ -339,16 +414,21 @@ void hw_config_defaults(void) {
      * and the sampler shared core 2): the sound worker goes to core 3 (sound_core auto: core 3,
      * then 2, then 1; start_sound), the render job stays alone on core 2, and the helper threads (log writer, where
      * sampler, bottom-screen picture loader, disc read-ahead through disc_core auto) are on core 1, under
-     * the base CPU-time share (CORE1_BASE_PCT, 25%). SSAA is off (ssaa 0: the top target is
-     * 240x400, 26 instead of 45 ms of GPU time in the busiest scenes; "ssaa=auto" or 1 turns it back on). */
+     * the base CPU-time share (CORE1_BASE_PCT, 25%). SSAA is off (ssaa 0: without it the
+     * busiest scenes took 26 instead of 45 ms of GPU time, measured at 400 dots; "ssaa=auto" or 1 turns it back on). */
     g_cfg.render_job = 1;
     g_cfg.ta_defer = 1;
+    g_cfg.stripjob = 0; /* the strips' triangles made on core 0: by the render job they gained nothing (hw.h) */
+    g_cfg.stripidx = HW_CFG_STRIPIDX; /* the opaque triangles drawn by index (hw.h) */
     g_cfg.flush = 1;
     g_cfg.gpu_ab = 0;
     g_cfg.log_core = 1;
     g_cfg.whp_core = 1;
     g_cfg.bg_core = 1;
+    g_cfg.ndsp_core = -1; /* libctru's sound thread off the game's core: core 2 on a New 3DS (hw.h) */
     g_cfg.ssaa = 0;
+    g_cfg.fbvram = -1; /* the top screen's pictures in video memory on a New 3DS (hw.h) */
+    g_cfg.top800 = -1; /* no line: s3d_plan.h s3d_top800 decides (the game at 800 dots on a console, 400 in an emulator) */
     g_cfg.probe = 0;
     g_cfg.aica_bulk = 1; /* see hw.h */
     g_cfg.ta_pld = 1;
@@ -356,11 +436,20 @@ void hw_config_defaults(void) {
     g_cfg.retlink = 1; /* the return links (hw.h) */
     g_cfg.drawglue = 1; /* the draw glue (hw.h) */
     g_cfg.proven_waits = 1; /* the proven waits (hw.h) */
+    g_cfg.trifar = -1; /* the sphere query's far triangles (hw.h): not named, so on, or as the replayed recording */
+    g_cfg.hidden_draw = -1; /* the drawing work of a step that is not drawn (hw.h): the same */
     g_cfg.njdraw = NJD_DEFAULT; /* the draw natives' second pass (hw.h) */
+    g_cfg.njclip = NJC_DEFAULT; /* the near clip as plain code (hw.h) */
+    g_cfg.offscreen = NJO_BUILT; /* what lies outside the picture is not sent (hw.h) */
+    g_cfg.leaves = ML_BUILT; /* the matrix library's leaves (hw.h) */
+    g_cfg.whole = !HWTEST;   /* the whole functions (hw.h): the game runs them, the hardware test when its run file asks */
     g_cfg.cwindex = 1;
-    g_cfg.walkcf = WCF_BUILT; /* the list walks in closed form (hw.h) */
+    g_cfg.walkcf = WCF_BUILT; /* the searches in closed form (hw.h) */
+    g_cfg.onepass = ONEPASS_BUILT; /* the routines answered in one go (hw.h) */
+    g_cfg.routines = RTN_BUILT; /* the small routines answered with less work (hw.h) */
     g_cfg.tex_hold = 1;
     g_cfg.present = 1;
+    g_cfg.present_early = 3; /* a held picture drawn before its turn (hw.h) */
     g_cfg.shot_nranges = 0;
     g_cfg.tsort = 2;
     g_cfg.tlocal = 2;
@@ -368,28 +457,23 @@ void hw_config_defaults(void) {
     g_cfg.buttons = 1;
     g_cfg.aspect = 1;
     g_cfg.disc_check = 1;
-#ifdef SA_3D
     g_cfg.stereo = 1; /* stereo 3D (hw.h): the slider decides */
-    g_cfg.stereo_depth = 2;
     g_cfg.stereo_force = 0;
+    g_cfg.top_switch = 0;
     g_cfg.stereo_edge = 0;
     g_cfg.stereo_zc = 50;
-    g_cfg.stereo_pop = 0; /* Off: nothing comes out of the screen */
-    g_cfg.stereo_flat = 100;
     g_cfg.stereo_glow = 1; /* additive near layers (the sun, its glow, the lens flare's rings) at the sky's depth */
     g_cfg.stereo_list = 1; /* the right eye's batch words: a copy of the left eye's */
     g_cfg.stereo_redraw = 1;
+    g_cfg.ssaa3d = 1; /* 3D beside supersampling */
     g_cfg.stereo_drill = 0;
     g_cfg.stereo_retry = 0;
-    g_cfg.stereo_look = PVR_S3D_LOOK_DEFAULT_3DS; /* by the kind of scene */
     g_cfg.stereo_split = 1;
     g_cfg.stereo_split_eps = 12; /* PVR_S3D_CUT_EPS, 0.12 px */
     g_cfg.stereo_focus = 0;
     g_cfg.stereo_cursor = 1;
-    g_cfg.stereo_window = 100;
     g_cfg.stereo_cullpad = 1;
     pvr_s3d_look_defaults(&g_cfg.stereo_lk);
-#endif /* SA_3D */
 }
 
 static void cfg_ignored(const char *k) {
@@ -549,8 +633,12 @@ static void cfg_key(const char *k, const char *v) {
         if (h >= 0) g_cfg.hud = h;
         else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "hud_name")) g_cfg.hud_name = x > 0;
-    else if (!strcasecmp(k, "hud_gauge")) g_cfg.hud_gauge = !strcasecmp(v, "center") || !strcasecmp(v, "centre") || x > 0;
-    else if (!strcasecmp(k, "bottom_bg")) g_cfg.bottom_bg = x > 0;
+    else if (!strcasecmp(k, "hud_top_scale")) {
+        if (x >= 100 && x <= 200) g_cfg.hud_top_scale = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "hud_gauge")) g_cfg.hud_gauge = !strcasecmp(v, "center") || !strcasecmp(v, "centre") || x > 0;
+    else if (!strcasecmp(k, "bottom_bg")) /* 2, "froggy" and "normal" are values of earlier test builds: On */
+        g_cfg.bottom_bg = x > 0 || !strcasecmp(v, "froggy") || !strcasecmp(v, "normal");
     else if (!strcasecmp(k, "bottom_progress")) g_cfg.bottom_progress = x > 0;
     else if (!strcasecmp(k, "bottom_names")) g_cfg.bottom_names = x > 0;
     else if (!strcasecmp(k, "bottom_redraw")) {
@@ -564,6 +652,9 @@ static void cfg_key(const char *k, const char *v) {
         if (!strcasecmp(v, "flip")) g_cfg.present = 1;
         else if (!strcasecmp(v, "now")) g_cfg.present = 0;
         else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "present_early")) { /* a held picture drawn before its turn (hw.h): 0 to 3 exactly */
+        if (!strcmp(v, "0") || !strcmp(v, "1") || !strcmp(v, "2") || !strcmp(v, "3")) g_cfg.present_early = x;
+        else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "shot_ranges")) {
         if (!cfg_shot_ranges(v)) cfg_unknown(k, v);
     } else if (!strcasecmp(k, "bottom_dim")) {
@@ -575,14 +666,41 @@ static void cfg_key(const char *k, const char *v) {
         if (x >= 0 && x <= 1) g_cfg.mips = x;
         else cfg_unknown(k, v);
     }
+    else if (!strcasecmp(k, "top800")) { /* the 800-dot top screen (hw.h): 0 or 1 exactly */
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.top800 = x;
+        else cfg_unknown(k, v);
+    }
+    else if (!strcasecmp(k, "fbvram")) { /* the top screen's pictures in video memory (hw.h): 0, 1 or auto exactly */
+        if (!strcmp(v, "0") || !strcmp(v, "1") || !strcasecmp(v, "auto")) g_cfg.fbvram = x;
+        else cfg_unknown(k, v);
+    }
     else if (!strcasecmp(k, "mipflat")) {
         if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.mipflat = x;
+        else cfg_unknown(k, v);
+    }
+    else if (!strcasecmp(k, "texsharp")) { /* quarters of a level (hw.h): 0 to 4 exactly */
+        if (v[0] >= '0' && v[0] <= '4' && !v[1]) g_cfg.texsharp = v[0] - '0';
+        else cfg_unknown(k, v);
+    }
+    else if (!strcasecmp(k, "texsharp_drill")) {
+        if (v[0] >= '0' && v[0] <= '9' && strlen(v) <= 6 && x >= 0) g_cfg.texsharp_drill = x;
         else cfg_unknown(k, v);
     }
     else if (!strcasecmp(k, "tcut")) {
         if (!strcmp(v, "0") || !strcmp(v, "1") || !strcmp(v, "2")) g_cfg.tcut = x;
         else cfg_unknown(k, v);
     }
+    else if (!strcasecmp(k, "tnear")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.tnear = x;
+        else cfg_unknown(k, v);
+    }
+    else if (!strcasecmp(k, "start_copy")) g_cfg.start_copy = x != 0;
+    else if (!strcasecmp(k, "start_wait")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.start_wait = x;
+        else cfg_unknown(k, v);
+    }
+    else if (!strcasecmp(k, "gd_big")) g_cfg.gd_big = x != 0;
+    else if (!strcasecmp(k, "gd_keep")) g_cfg.gd_keep = x != 0;
     else if (!strcasecmp(k, "disc_core")) {
         if (x >= -1 && x <= 2) g_cfg.disc_core = x;
         else cfg_unknown(k, v);
@@ -605,6 +723,32 @@ static void cfg_key(const char *k, const char *v) {
         else if (!strcmp(v, "1") || !strcasecmp(v, "on") || !strcasecmp(v, "yes") || !strcasecmp(v, "true"))
             g_cfg.tails_follows = 1;
         else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "update_check")) { /* 0|1 (also the words), exactly: a typo keeps the default */
+        if (!strcmp(v, "0") || !strcasecmp(v, "off") || !strcasecmp(v, "no") || !strcasecmp(v, "false"))
+            g_cfg.update_check = 0;
+        else if (!strcmp(v, "1") || !strcasecmp(v, "on") || !strcasecmp(v, "yes") || !strcasecmp(v, "true"))
+            g_cfg.update_check = 1;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "update_late")) { /* 0|1 exactly */
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.update_late = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "update_test_version")) { /* a test key (hw.h): N.N.N, digits and two dots */
+        size_t n = strlen(v);
+        int ok = n > 0 && n < sizeof g_cfg.update_test_version, dots = 0;
+        for (size_t i = 0; ok && i < n; i++) {
+            if (v[i] == '.') ok = ++dots <= 2 && i > 0 && v[i - 1] != '.' && i + 1 < n;
+            else ok = v[i] >= '0' && v[i] <= '9';
+        }
+        if (ok && dots == 2) memcpy(g_cfg.update_test_version, v, n + 1);
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "update_install_overwrite")) { /* a test key (hw.h): 0|1 exactly */
+        if (!strcmp(v, "0")) g_cfg.update_install_overwrite = 0;
+        else if (!strcmp(v, "1")) g_cfg.update_install_overwrite = 1;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "update_rcvbuf")) { /* a test key (hw.h): 0, or 1 KB to 1 MB */
+        if ((x == 0 && !strcmp(v, "0")) || (x >= 1024 && x <= 0x100000))
+            g_cfg.update_rcvbuf = x, g_cfg.update_rcvbuf_given = 1;
+        else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "keep_speed_rule")) { /* a test key (hw.h): behind | selective | always */
         if (!strcasecmp(v, "behind")) g_cfg.keep_speed_rule = 3;
         else if (!strcasecmp(v, "selective")) g_cfg.keep_speed_rule = 2;
@@ -624,13 +768,19 @@ static void cfg_key(const char *k, const char *v) {
         else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "render_job")) g_cfg.render_job = x;
     else if (!strcasecmp(k, "ta_defer")) g_cfg.ta_defer = x;
+    else if (!strcasecmp(k, "stripjob")) g_cfg.stripjob = x;
+    else if (!strcasecmp(k, "stripidx")) g_cfg.stripidx = x;
     /* native3: a switch of older builds (a third native set), not in this version. A line of an old config.txt
      * does nothing: 0 is quiet, any other value is listed as unknown (the sys: config line) */
     else if (!strcasecmp(k, "native3")) { if (x) cfg_unknown(k, v); }
     else if (!strcasecmp(k, "cwindex")) g_cfg.cwindex = x;
-    /* a mask; a word (on, yes, true, auto) means every walk that is built, off, no, false none */
+    /* a mask; a word (on, yes, true, auto) means every search that is built, off, no, false none */
     else if (!strcasecmp(k, "walkcf"))
         g_cfg.walkcf = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? WCF_BUILT : 0;
+    else if (!strcasecmp(k, "onepass")) /* the same: a mask, or a word for all or none */
+        g_cfg.onepass = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? ONEPASS_BUILT : 0;
+    else if (!strcasecmp(k, "routines")) /* the same: a mask, or a word for all or none */
+        g_cfg.routines = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? RTN_BUILT : 0;
     else if (!strcasecmp(k, "flush")) g_cfg.flush = x;
     else if (!strcasecmp(k, "gpu_ab")) g_cfg.gpu_ab = x;
     else if (!strcasecmp(k, "log_core")) g_cfg.log_core = x;
@@ -643,8 +793,17 @@ static void cfg_key(const char *k, const char *v) {
     else if (!strcasecmp(k, "retlink")) g_cfg.retlink = x;
     else if (!strcasecmp(k, "drawglue")) g_cfg.drawglue = x;
     else if (!strcasecmp(k, "proven_waits")) g_cfg.proven_waits = x;
+    else if (!strcasecmp(k, "trifar")) g_cfg.trifar = x;
+    else if (!strcasecmp(k, "hidden_draw")) g_cfg.hidden_draw = x;
     else if (!strcasecmp(k, "njdraw")) /* a number is the mask; a word is all or nothing: on = the default bits */
         g_cfg.njdraw = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? NJD_DEFAULT : 0;
+    else if (!strcasecmp(k, "njclip")) /* the same */
+        g_cfg.njclip = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? NJC_DEFAULT : 0;
+    else if (!strcasecmp(k, "offscreen")) /* the same */
+        g_cfg.offscreen = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? NJO_BUILT : 0;
+    else if (!strcasecmp(k, "leaves")) /* the same: on = every form that is built */
+        g_cfg.leaves = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? ML_BUILT : 0;
+    else if (!strcasecmp(k, "whole")) g_cfg.whole = x;
     /* lagstep: the key of older builds (its numbers were other rules); keep_speed replaces it. A line of an old
      * config.txt does nothing: 0 is quiet, any other value is logged as refused (the sys: fast config line) */
     else if (!strcasecmp(k, "lagstep")) { if (x) cfg_ignored("lagstep"); }
@@ -662,7 +821,7 @@ static void cfg_key(const char *k, const char *v) {
     } else if (!strcasecmp(k, "buttons")) { /* 1: A,B jump and X,Y spin dash (menus: A OK, B back); 0: by name */
         if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.buttons = x;
         else cfg_unknown(k, v);
-    } else if (!strcasecmp(k, "aspect")) { /* stretch: the picture fills the 400x240 top screen; 4:3 (or 43): bars */
+    } else if (!strcasecmp(k, "aspect")) { /* stretch: the picture fills the top screen; 4:3 (or 43): bars */
         if (!strcasecmp(v, "stretch")) g_cfg.aspect = 1;
         else if (!strcmp(v, "4:3") || !strcmp(v, "43")) g_cfg.aspect = 0;
         else cfg_unknown(k, v);
@@ -694,30 +853,27 @@ static void cfg_key(const char *k, const char *v) {
     } else if (!strcasecmp(k, "audio_hold_ms")) {
         if (x >= 50 && x <= 5000) g_cfg.fast_audio_hold_ms = x;
         else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "audio_quiet")) { /* 0|1 exactly */
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.audio_quiet = x;
+        else cfg_unknown(k, v);
     }
-#ifdef SA_3D
-    /* stereo 3D (hw.h): stereo, stereo_depth and stereo_pop (also settings.txt's), and five test keys; a value out of
-     * range keeps the default */
+    /* stereo 3D (hw.h): stereo (also settings.txt's) and the test keys; a value out of range keeps the default. The
+     * keys of the earlier 3D settings (stereo_depth, stereo_pop, stereo_look) and their test keys (stereo_flat,
+     * stereo_window, stereo_e_*) are gone: a line of them is an unknown key, named in the log and otherwise ignored */
     else if (!strcasecmp(k, "stereo")) {
         if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo = x;
         else cfg_unknown(k, v);
-    } else if (!strcasecmp(k, "stereo_depth")) {
-        if (v[0] >= '1' && v[0] <= '4' && !v[1]) g_cfg.stereo_depth = x; /* exactly 1 to 4, no words */
-        else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "stereo_force")) {
-        if (x >= 0 && x <= 12) g_cfg.stereo_force = x;
+        if (x >= 0 && x <= (int)PVR_S3D_S_MAX) g_cfg.stereo_force = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "top_switch")) {
+        if (!strcmp(v, "0") || (x >= 2 && x <= 3600)) g_cfg.top_switch = x;
         else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "stereo_edge")) {
         if (x >= 0 && x <= 16) g_cfg.stereo_edge = x;
         else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "stereo_zc")) {
         if (x >= 5 && x <= 200) g_cfg.stereo_zc = x;
-        else cfg_unknown(k, v);
-    } else if (!strcasecmp(k, "stereo_pop")) { /* the Settings row's three steps exactly: Off, Low, High */
-        if (!strcmp(v, "0") || !strcmp(v, "25") || !strcmp(v, "50")) g_cfg.stereo_pop = x;
-        else cfg_unknown(k, v);
-    } else if (!strcasecmp(k, "stereo_flat")) {
-        if (x >= 0 && x <= 100) g_cfg.stereo_flat = x;
         else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "stereo_glow")) {
         if (!strcmp(v, "0") || !strcmp(v, "1") || !strcmp(v, "2")) g_cfg.stereo_glow = x;
@@ -728,6 +884,9 @@ static void cfg_key(const char *k, const char *v) {
     } else if (!strcasecmp(k, "stereo_redraw")) {
         if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_redraw = x;
         else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "ssaa3d")) {
+        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.ssaa3d = x;
+        else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "stereo_drill")) {
         if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_drill = x;
         else cfg_unknown(k, v);
@@ -735,12 +894,9 @@ static void cfg_key(const char *k, const char *v) {
         if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_retry = x;
         else cfg_unknown(k, v);
     }
-    /* the look (also settings.txt's), the cut, the focus, the cursor, the frame in front, the cull's margin;
-     * and the looks' table values (stereo_k_<kind>, stereo_e_<name>: pvr_s3d_look_key's words) */
-    else if (!strcasecmp(k, "stereo_look")) {
-        if (!strcmp(v, "0") || !strcmp(v, "1") || !strcmp(v, "2")) g_cfg.stereo_look = x;
-        else cfg_unknown(k, v);
-    } else if (!strcasecmp(k, "stereo_split")) {
+    /* the cut, the focus, the cursor, the cull's margin; and the look's table values (stereo_k_<kind>:
+     * pvr_s3d_look_key's words) */
+    else if (!strcasecmp(k, "stereo_split")) {
         if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_split = x;
         else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "stereo_split_eps")) {
@@ -752,13 +908,10 @@ static void cfg_key(const char *k, const char *v) {
     } else if (!strcasecmp(k, "stereo_cursor")) {
         if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_cursor = x;
         else cfg_unknown(k, v);
-    } else if (!strcasecmp(k, "stereo_window")) {
-        if (((v[0] >= '0' && v[0] <= '9') || v[0] == '-') && x >= -100 && x <= 100) g_cfg.stereo_window = x;
-        else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "stereo_cullpad")) {
         if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_cullpad = x;
         else cfg_unknown(k, v);
-    } else if (!strncasecmp(k, "stereo_k_", 9) || !strncasecmp(k, "stereo_e_", 9)) {
+    } else if (!strncasecmp(k, "stereo_k_", 9)) {
         char lk[40];
         size_t n = strlen(k);
         if (n >= sizeof lk) n = sizeof lk - 1;
@@ -766,13 +919,16 @@ static void cfg_key(const char *k, const char *v) {
         lk[n] = 0;
         if (!pvr_s3d_look_key(&g_cfg.stereo_lk, lk, v)) cfg_unknown(k, v);
     }
-#endif /* SA_3D */
-#if HWTEST
-    else if (!strcasecmp(k, "ndsp_core")) { /* 0, 2 or 3 exactly (audio.c); the app does not know the key */
-        if (!strcmp(v, "0") || !strcmp(v, "2") || !strcmp(v, "3")) g_cfg.ndsp_core = x;
+    else if (!strcasecmp(k, "ndsp_core")) { /* 0, 2, 3 or auto exactly (audio.c) */
+        if (!strcmp(v, "0") || !strcmp(v, "2") || !strcmp(v, "3") || !strcasecmp(v, "auto")) g_cfg.ndsp_core = x;
         else cfg_unknown(k, v);
-    } else if (!strcasecmp(k, "draw_skip")) { /* 0, 1, 2 or 3 exactly (core ninja_native.h): a measuring key */
+    }
+#if HWTEST
+    else if (!strcasecmp(k, "draw_skip")) { /* 0, 1, 2 or 3 exactly (core ninja_native.h): a measuring key */
         if (!strcmp(v, "0") || !strcmp(v, "1") || !strcmp(v, "2") || !strcmp(v, "3")) g_cfg.draw_skip = x;
+        else cfg_unknown(k, v);
+    } else if (!strcasecmp(k, "keymix")) { /* 0, 1, 2 or 3 exactly (core keymix.h): the switch mixer, a measuring key */
+        if (!strcmp(v, "0") || !strcmp(v, "1") || !strcmp(v, "2") || !strcmp(v, "3")) g_cfg.keymix = x;
         else cfg_unknown(k, v);
     }
 #endif
@@ -786,35 +942,57 @@ static void cfg_finish(void) {
      * game's own cadence and is taken (docs/design/video-timing.md); the two exclude each other anyway (fps60.c). */
     if (g_cfg.fps60) { cfg_ignored("fps60"); g_cfg.fps60 = 0; }
     if (g_cfg.video != 50) g_cfg.video = 60;
-#ifdef SA_3D
     /* A forced 3D strength is a test key: the apps share config.txt, and one left there after a test would follow the
      * player. The play app refuses it. */
     if (!LOG_ALWAYS && g_cfg.stereo_force) { cfg_ignored("stereo_force"); g_cfg.stereo_force = 0; }
+    if (!LOG_ALWAYS && g_cfg.top_switch) { cfg_ignored("top_switch"); g_cfg.top_switch = 0; } /* the same */
     /* the guard's drill turns 3D off at the next start of either app: the hardware test's only */
     if (!LOG_ALWAYS && g_cfg.stereo_drill) { cfg_ignored("stereo_drill"); g_cfg.stereo_drill = 0; }
+    if (!LOG_ALWAYS && g_cfg.texsharp_drill) { cfg_ignored("texsharp_drill"); g_cfg.texsharp_drill = 0; }
     /* the guard's retry key deletes its file at every start: left in the shared config.txt it would bring 3D back
-     * after every hang. The play app has the Settings row ("Stopped", A tries again) instead */
+     * after every hang. In the play app a stop lasts until another build tries 3D again, or the file is deleted */
     if (!LOG_ALWAYS && g_cfg.stereo_retry) { cfg_ignored("stereo_retry"); g_cfg.stereo_retry = 0; }
-#endif /* SA_3D */
     if (g_cfg.core1_limit < 5) g_cfg.core1_limit = 5;
     if (g_cfg.core1_limit > 89) g_cfg.core1_limit = 89;
     if (g_cfg.render_job < 0) g_cfg.render_job = 0;
     if (g_cfg.render_job > 1) g_cfg.render_job = 1;
     if (g_cfg.ta_defer < 0) g_cfg.ta_defer = 0;
     if (g_cfg.ta_defer > 1) g_cfg.ta_defer = 1;
+    g_cfg.stripjob = g_cfg.stripjob > 0;
+    if (g_cfg.stripidx < 0) g_cfg.stripidx = 0;
+    if (g_cfg.stripidx > 2) g_cfg.stripidx = 2;
     g_cfg.aica_bulk = g_cfg.aica_bulk != 0;
     g_cfg.ta_pld = g_cfg.ta_pld != 0;
     g_cfg.calllink = g_cfg.calllink != 0;
     g_cfg.retlink = g_cfg.retlink != 0;
     g_cfg.drawglue = g_cfg.drawglue != 0;
     g_cfg.proven_waits = g_cfg.proven_waits != 0;
+    g_cfg.trifar = g_cfg.trifar < 0 ? -1 : g_cfg.trifar != 0;
+    g_cfg.hidden_draw = g_cfg.hidden_draw < 0 ? -1 : g_cfg.hidden_draw != 0;
     if (g_cfg.njdraw < 0) g_cfg.njdraw = 0;
     g_cfg.njdraw &= NJD_BUILT; /* only the changes that are built: the log shows no bit that does nothing */
+    if (g_cfg.njclip < 0) g_cfg.njclip = 0;
+    g_cfg.njclip &= NJC_BUILT;
+    g_nj_clip = g_cfg.njclip; /* the same */
+    if (g_cfg.offscreen < 0) g_cfg.offscreen = 0;
+    g_cfg.offscreen &= NJO_BUILT;
+    g_offscreen = g_cfg.offscreen; /* the same (read at every model) */
     g_nj_draw = g_cfg.njdraw; /* in force from here (read at every run of the natives; exact whichever value) */
+    if (g_cfg.leaves < 0) g_cfg.leaves = 0;
+    g_cfg.leaves &= ML_BUILT;
+    g_mx_leaf = g_cfg.leaves; /* in force from here (read when a block is looked up; exact whichever value) */
+    g_cfg.whole = g_cfg.whole != 0;
+    g_whole_on = g_cfg.whole; /* the same */
     g_cfg.cwindex = g_cfg.cwindex != 0;
     if (g_cfg.walkcf < 0) g_cfg.walkcf = 0;
-    g_cfg.walkcf &= WCF_BUILT; /* only the walks that are built: the log shows no bit that does nothing */
-    g_walkcf_on = g_cfg.walkcf; /* in force from here (read at every run of the walks; exact whichever value) */
+    g_cfg.walkcf &= WCF_BUILT; /* only the searches that are built: the log shows no bit that does nothing */
+    g_walkcf_on = g_cfg.walkcf; /* in force from here (read at every run of the searches; exact whichever value) */
+    if (g_cfg.onepass < 0) g_cfg.onepass = 0;
+    g_cfg.onepass &= ONEPASS_BUILT;
+    g_onepass = g_cfg.onepass; /* the same */
+    if (g_cfg.routines < 0) g_cfg.routines = 0;
+    g_cfg.routines &= RTN_BUILT;
+    g_routines = g_cfg.routines; /* the same; bits 2, 8, 256, 512, 1024, 4096, 8192 and 16384 are read when the game first enters those routines */
     if (g_cfg.flush < 0) g_cfg.flush = 0;
     if (g_cfg.flush > 1) g_cfg.flush = 1;
     if (g_cfg.gpu_ab < 0) g_cfg.gpu_ab = 0;
@@ -970,32 +1148,29 @@ void hw_config_log(void) {
     /* The sys: config line is within a few characters of HWLOG_LINE_MAX: nothing more goes on it, and its unknown
      * list (which may be cut there) is written whole on a line of its own. */
     if (g_cfg_unknown[0]) hwlog_printf("config: unknown keys:%s\n", g_cfg_unknown);
-    hwlog_printf("sys: bottom fps %d\n", g_cfg.bottom_fps);
-#ifdef SA_3D
-    hwlog_printf("sys: stereo %d depth %d force %d edge %d zc %d pop %d flat %d glow %d list %d redraw %d drill %d "
-                 "retry %d\n", g_cfg.stereo, g_cfg.stereo_depth, g_cfg.stereo_force, g_cfg.stereo_edge, g_cfg.stereo_zc,
-                 g_cfg.stereo_pop, g_cfg.stereo_flat, g_cfg.stereo_glow, g_cfg.stereo_list, g_cfg.stereo_redraw,
-                 g_cfg.stereo_drill, g_cfg.stereo_retry);
-    {   /* the look and its table (Zc per kind: stage field boss garden subgame sandhill pause results menus),
-         * E's values, the cut, the focus, the cursor, the frame in front, the cull's margin */
+    hwlog_printf("sys: bottom fps %d hud top scale %d%%\n", g_cfg.bottom_fps, g_cfg.hud_top_scale);
+    hwlog_printf("sys: stereo %d slider %.1f..%.0f px force %d edge %d zc %d glow %d list %d redraw %d drill %d "
+                 "retry %d ssaa3d %d switch %d\n", g_cfg.stereo, (double)PVR_S3D_S_LOW, (double)PVR_S3D_S_MAX, g_cfg.stereo_force,
+                 g_cfg.stereo_edge, g_cfg.stereo_zc, g_cfg.stereo_glow, g_cfg.stereo_list, g_cfg.stereo_redraw,
+                 g_cfg.stereo_drill, g_cfg.stereo_retry, g_cfg.ssaa3d, g_cfg.top_switch);
+    {   /* the look ("by scene", always) and its table (Zc per kind: stage field boss garden subgame sandhill pause
+         * results menus), the cut, the focus, the cursor, the cull's margin */
         const PvrS3dLookCfg *l = &g_cfg.stereo_lk;
-        hwlog_printf("sys: stereo2 look %d split %d eps %d focus %d cursor %d window %d cullpad %d k %g %g %g %g %g %g "
-                     "%g %g %g e frac %g pop %g min %g max %g ms %g slew %g band %g cut %g dtcap %g move %g %g dmax %g\n",
-                     g_cfg.stereo_look, g_cfg.stereo_split, g_cfg.stereo_split_eps, g_cfg.stereo_focus,
-                     g_cfg.stereo_cursor, g_cfg.stereo_window, g_cfg.stereo_cullpad,
+        hwlog_printf("sys: stereo2 look %d split %d eps %d focus %d cursor %d cullpad %d k %g %g %g %g %g %g %g %g %g\n",
+                     PVR_S3D_LOOK_K, g_cfg.stereo_split, g_cfg.stereo_split_eps, g_cfg.stereo_focus,
+                     g_cfg.stereo_cursor, g_cfg.stereo_cullpad,
                      (double)l->k_zc[PVR_S3D_KIND_STAGE], (double)l->k_zc[PVR_S3D_KIND_FIELD],
                      (double)l->k_zc[PVR_S3D_KIND_BOSS], (double)l->k_zc[PVR_S3D_KIND_GARDEN],
                      (double)l->k_zc[PVR_S3D_KIND_SUBGAME], (double)l->k_zc[PVR_S3D_KIND_SANDHILL],
                      (double)l->k_zc[PVR_S3D_KIND_PAUSE], (double)l->k_zc[PVR_S3D_KIND_RESULTS],
-                     (double)l->k_zc[PVR_S3D_KIND_MENUS], (double)l->e_frac, (double)l->e_pop, (double)l->e_min,
-                     (double)l->e_max, (double)(l->e_tc * 1000.0f), (double)l->e_slew, (double)l->e_band,
-                     (double)l->e_cut_ratio, (double)(l->e_dt_cap * 1000.0f), (double)l->e_cut_move,
-                     (double)l->e_cut_movek, (double)l->e_dmax);
+                     (double)l->k_zc[PVR_S3D_KIND_MENUS]);
     }
-#endif /* SA_3D */
     hwlog_printf("sys: keep game speed %d rule %s\n", g_cfg.keep_speed,
                  g_cfg.keep_speed_rule == 1 ? "always" : g_cfg.keep_speed_rule == 2 ? "selective" : "behind");
     hwlog_printf("sys: tails follows %d\n", g_cfg.tails_follows);
+    hwlog_printf("sys: update check %d rcvbuf %d late page %d%s%s%s\n", g_cfg.update_check, g_cfg.update_rcvbuf,
+                 g_cfg.update_late, g_cfg.update_test_version[0] ? " test version " : "", g_cfg.update_test_version,
+                 g_cfg.update_install_overwrite ? " install overwrite" : "");
     hwlog_printf("sys: fast levers aica_bulk %d ta_pld %d calllink %d (call links %s in this build)\n", g_cfg.aica_bulk,
                  g_cfg.ta_pld, g_cfg.calllink,
 #ifdef RECOMP_CLINKS_ON
@@ -1020,14 +1195,31 @@ void hw_config_log(void) {
 #endif
                  );
     hwlog_printf("sys: cwindex %d (the collision world's search index)\n", g_cfg.cwindex);
+    hwlog_printf("sys: stripjob %d (the strips' triangles made by the render job) stripidx %d (the opaque ones drawn by index);"
+                 " the c3d: render job line says what is in force\n", g_cfg.stripjob, g_cfg.stripidx);
 #if HWTEST
     /* the switch in force (core ninja_native.h), not only the config field */
     hwlog_printf("sys: draw_skip %d config %d (a measuring key: bit 1 no lighting, bit 2 no fused strip vertices;"
                  " the picture is wrong while it is on)\n", g_draw_skip, g_cfg.draw_skip);
+    hwlog_printf("sys: keymix %d (a measuring key: 1 turns the switches of its table on or off from picture to picture,"
+                 " 2 gives the render job extra work, 3 both)\n", g_cfg.keymix);
 #endif
     /* the switch in force, not the config field: the line cannot say what does not run */
-    hwlog_printf("sys: walkcf %d (the collision list walks in closed form; bits 1 2 4)\n", g_walkcf_on);
-    hwlog_printf("sys: njdraw %d (the draw natives' second pass; bits 1 2 4, built %d)\n", g_nj_draw, NJD_BUILT);
+    hwlog_printf("sys: walkcf %d (searches answered in one go: 1 2 key lists, 4 objects near, 8 items, 16 motion keys,"
+                 " 32 key table; built %d)\n", g_walkcf_on, WCF_BUILT);
+    hwlog_printf("sys: onepass %d (routines answered in one go: 1 vertex normals, 2 draw context, 4 mesh sets, 8 models,"
+                 " 16 asin and atan2; built %d)\n", g_onepass, ONEPASS_BUILT);
+    hwlog_printf("sys: routines %d (small routines with less work: 1 joint search, 2 path walk, 4 objects coming near,"
+                 " 8 objects staying, 16 video memory copy, 32 record scan, 64 unpacker, 128 record search, 256 polygon header,"
+                 " 512 the header handed over, 1024 pairs of objects, 2048 long lines, 4096 one item of a sprite's state, 8192 a sprite"
+                 " drawn, 16384 level pieces that move; built %d)\n", g_routines, RTN_BUILT);
+    hwlog_printf("sys: njdraw %d (the draw natives' second pass; bits 1 2 4 8, built %d)\n", g_nj_draw, NJD_BUILT);
+    hwlog_printf("sys: njclip %d (the near clip as plain code: 1 triangles in front skipped, 2 the cutting, 4 whole strips;"
+                 " built %d)\n", g_nj_clip, NJC_BUILT);
+    hwlog_printf("sys: offscreen %d (what lies outside the picture is not sent: 1 models, 2 models at the near plane,"
+                 " 4 triangles cut by it; built %d)\n", g_offscreen, NJO_BUILT);
+    hwlog_printf("sys: leaves %d (the matrix library's short routines, lean; built %d)\n", g_mx_leaf, ML_BUILT);
+    hwlog_printf("sys: whole %d (routines translated in one piece; in this build %u)\n", g_whole_on, g_whole_row_count);
     /* a line of its own: the sys: config line is close to HWLOG_LINE_MAX */
     hwlog_printf("sys: session log %d record %d%s (record 1: the start time, the inputs, the card copy and the"
                  " checkpoints make this log a replay)\n", g_cfg.log, g_cfg.record, LOG_ALWAYS ? " (test build: always)" : "");
@@ -1039,20 +1231,18 @@ void hw_config_log(void) {
         hwlog_printf("config: line %d longer than %d characters ignored\n", g_cfg_long[i], CFG_LINE - 1);
     if (g_cfg_nlong > CFG_LONG_MAX)
         hwlog_printf("config: %d more lines longer than %d characters ignored\n", g_cfg_nlong - CFG_LONG_MAX, CFG_LINE - 1);
-    hwlog_printf("sys: fast config card %d replay_any %d audio_clock %s audio_hold_ms %d refused%s\n", g_cfg.card,
+    hwlog_printf("sys: fast config card %d replay_any %d audio_clock %s audio_hold_ms %d audio_quiet %d refused%s\n", g_cfg.card,
                  g_cfg.replay_any,
                  g_cfg.fast_audio_clock < 0 ? (HWTEST ? "emulated(default)" : "real(default)")
                                             : g_cfg.fast_audio_clock ? "real" : "emulated",
-                 g_cfg.fast_audio_hold_ms, g_cfg_ignored[0] ? g_cfg_ignored : " -");
+                 g_cfg.fast_audio_hold_ms, g_cfg.audio_quiet, g_cfg_ignored[0] ? g_cfg_ignored : " -");
 }
 
 /* ---- system information -------------------------------------------------------- */
 
 int g_is_new3ds, g_is_emu, g_is_luma;
-#ifdef SA_3D
 u8 g_sys_model = 0xFF;
 Result g_sys_model_rc;
-#endif /* SA_3D */
 static Result g_env_rc;
 static s64 g_env_out;
 
@@ -1067,7 +1257,6 @@ void hw_sys_detect(void) {
     g_env_rc = svcGetSystemInfo(&g_env_out, 0x20000, 0);
     g_is_luma = g_env_rc == 1;
     g_is_emu = g_env_rc == 0 && g_env_out != 0;
-#ifdef SA_3D
     /* the console model (stereo 3D: the 2DS family has no 3D screen); its own cfgu session, as the boot header's was */
     g_sys_model = 0xFF;
     g_sys_model_rc = cfguInit();
@@ -1075,7 +1264,6 @@ void hw_sys_detect(void) {
         if (R_FAILED(CFGU_GetSystemModel(&g_sys_model))) g_sys_model = 0xFF;
         cfguExit();
     }
-#endif /* SA_3D */
 }
 
 void hw_luma_clock(s64 *mhz, s64 *l2) {
@@ -1100,26 +1288,17 @@ void hw_sys_header(void) {
     u64 tid = 0;
     Result rt = APT_GetProgramID(&tid);
     hwlog_printf("sys: build %s flags \"%s\" hwtest %d recomp_blocks %u recomp %d launch %s title %016llX rc %08lX run %04d"
-                 " flavour %s\n",
+                 " flavour %s version %s\n",
                  g_build_id, g_build_flags, HWTEST, g_recomp_block_count, g_recomp_enabled,
                  envIsHomebrew() ? "3dsx" : "cia", (unsigned long long)tid, (unsigned long)rt, hwlog_run_number(),
-                 SA_FLAVOUR);
+                 SA_FLAVOUR, SA_VERSION);
     {   /* the engine of this session: the app replays only recordings that name it (fastapp.h) */
         char el[96];
         fast_engine_line(el, sizeof el);
         hwlog_write(el, (u32)strlen(el));
     }
-#ifndef SA_3D
-    u8 model = 0xFF;
-    Result rc = cfguInit();
-    if (R_SUCCEEDED(rc)) { CFGU_GetSystemModel(&model); cfguExit(); }
-#endif /* ! SA_3D */
     hwlog_printf("sys: model %s cfg_model %u (rc %08lX) running_hw %u unit_info %u env_info %u\n",
-#ifndef SA_3D
-                 g_is_new3ds ? "New3DS" : "Old3DS", model, (unsigned long)rc, OS_SharedConfig->running_hw,
-#else /* SA_3D */
                  g_is_new3ds ? "New3DS" : "Old3DS", g_sys_model, (unsigned long)g_sys_model_rc, OS_SharedConfig->running_hw,
-#endif /* SA_3D */
                  OS_KernelConfig->unit_info, OS_KernelConfig->env_info);
     {
         s64 lv = 0, cm = 0, mhz = 0, mmax = 0, l2 = 0;
@@ -1158,7 +1337,7 @@ void hw_sys_header(void) {
                  (unsigned long)(osGetMemRegionSize(MEMREGION_SYSTEM) >> 10),
                  (unsigned long)(osGetMemRegionSize(MEMREGION_BASE) >> 10), (unsigned long)(g_mem_remaining >> 10),
                  (unsigned long)g_mem_short, (unsigned long)(hw_image_size() >> 10), (unsigned long)(u32)__end__);
-    /* size: the whole heap allocation, the emulated RAM (ram) and the guard gap after it included */
+    /* size: the newlib heap's block with its guard gap; ram, guard at: the emulated RAM's own block and the gap after it */
     hwlog_printf("sys: heap %08lX size %luK free %luK used %luK linear %08lX size %luK free %luK ballast %luK vramfree %luK"
                  " ram %luK guard %luK at %08lX\n",
                  (unsigned long)__ctru_heap, (unsigned long)(__ctru_heap_size >> 10), (unsigned long)(hw_heap_free() >> 10),
@@ -1166,7 +1345,7 @@ void hw_sys_header(void) {
                  (unsigned long)(__ctru_linear_heap_size >> 10), (unsigned long)(linearSpaceFree() >> 10),
                  (unsigned long)(g_linear_ballast >> 10), (unsigned long)(vramSpaceFree() >> 10),
                  (unsigned long)(g_mem_ram_bytes >> 10), (unsigned long)(g_mem_guard_bytes >> 10),
-                 (unsigned long)(__ctru_heap + g_mem_ram_bytes));
+                 (unsigned long)(MEM_RAM_ADDR_3DS + g_mem_ram_bytes));
     {
         s32 prio = 0;
         svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
@@ -1272,6 +1451,38 @@ void hw_probes_cpu(void) {
 
 void hwlog_probe_sd_write(u8 *blk, u32 n);
 
+/* What one request to the card costs by its size, from 12 places all over the disc image; then 512 sectors in a row in
+ * requests of that size (the MB/s count the 2,048 bytes the game takes of a sector). */
+static void probe_sd_requests(u32 seed) {
+    static const u32 k_n[] = {16, 64, 128};
+    u8 *raw = (u8 *)malloc(128 * 2352);
+    if (!raw) { hwlog_printf("probe: no 294 KB for the SD requests\n"); return; }
+    for (unsigned s = 0; s < sizeof k_n / sizeof k_n[0]; s++) {
+        const u32 n = k_n[s];
+        u32 places = 0, rows = 0;
+        u64 sum = 0, most = 0;
+        for (int i = 0; i < 12; i++) {
+            seed = seed * 1103515245u + 12345u;
+            const u64 a = svcGetSystemTick();
+            const int ok = gd_probe_read(45150 + (seed >> 8) % 500000u, n, raw);
+            const u64 t = svcGetSystemTick() - a;
+            if (!ok) continue;
+            places++;
+            sum += t;
+            if (t > most) most = t;
+        }
+        seed = seed * 1103515245u + 12345u;
+        const u32 at = 45150 + (seed >> 8) % 500000u;
+        const u64 a = svcGetSystemTick();
+        for (u32 k = 0; k < 512; k += n) rows += gd_probe_read(at + k, n, raw) ? n : 0;
+        const double row = (svcGetSystemTick() - a) / TICKS_PER_MS, one = places ? sum / TICKS_PER_MS / places : 0.0;
+        hwlog_printf("probe: sd request %lu sectors: %lu places, mean %.2f ms, longest %.2f ms (%.2f MB/s); %lu in a row %.1f ms"
+                     " (%.2f MB/s)\n", (unsigned long)n, (unsigned long)places, one, most / TICKS_PER_MS,
+                     one > 0 ? n / 512.0 / one * 1000.0 : 0.0, (unsigned long)rows, row, row > 0 ? rows / 512.0 / row * 1000.0 : 0.0);
+    }
+    free(raw);
+}
+
 void hw_probes_sd(void) {
     u8 *blk = (u8 *)malloc(64u << 10);
     if (!blk) { hwlog_printf("probe: no 64 KB for the SD probe\n"); return; }
@@ -1286,6 +1497,7 @@ void hw_probes_sd(void) {
     u64 c = svcGetSystemTick();
     hwlog_printf("probe: sd rand_sector %.2f ms seq_4M %.1f ms (%.2f MB/s)\n", (b - a) / TICKS_PER_MS / 64,
                  (c - b) / TICKS_PER_MS, 4.0 / ((c - b) / (double)SYSCLOCK_ARM11));
+    probe_sd_requests(seed);
     hwlog_probe_sd_write(blk, 64u << 10);
     free(blk);
 }

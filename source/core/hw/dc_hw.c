@@ -12,6 +12,7 @@
 #include "core/hw/vmu.h"
 #include "core/idle_skip.h"
 #include "core/hw/gameid.h"
+#include "core/hw/snapcopy.h"
 #include "core/game/fps60.h"
 #include "core/fast/fast.h"
 #include "core/natives/movie_native.h"
@@ -208,6 +209,20 @@ int intc_pending(u32 *intevt) {
     return best;
 }
 
+#ifndef __3DS__
+const DcVar *dc_state_vars(u32 *n) {
+#define V(x) {#x, &x, (u32)sizeof x}
+    static const DcVar v[] = {V(g_holly), V(g_istnrm), V(g_istext), V(g_isterr), V(g_tmu), V(g_tstr),
+#if FAST_RT
+        V(g_hq), V(g_hq_r), V(g_hq_w), V(g_hq_bits), V(g_hq_reads),
+#endif
+    };
+#undef V
+    *n = (u32)(sizeof v / sizeof *v);
+    return v;
+}
+#endif
+
 /* TMU start register (idle_skip.c: the count of a stopped channel only
  * changes when the guest writes it). */
 u32 dc_tmu_tstr(void) { return g_tstr; }
@@ -317,19 +332,34 @@ static void spg_update_status(void) {
  * traffic is up to 1 MB per frame. */
 int g_state_extra;
 static u32 g_ta_hash[3] = {2166136261u, 2166136261u, 2166136261u};
+#ifdef DC_LINE_HASH
+#include "core/hw/statehash.h"
+static u64 g_ta_line[3] = {SH_START(0), SH_START(1), SH_START(2)}; /* the same streams for dc_line_hash */
+#define TA_LINE(w) (l = sh_step(l, (w)))
+#else
+#define TA_LINE(w) ((void)0)
+#endif
+#ifndef __3DS__
+void (*g_ta_watch)(void);
+#endif
 
 static void __attribute__((noinline)) ta_hash_add(u32 p, const u8 *data, u32 len) {
     u32 sub = p & 0x01FFFFFFu;
     int k = sub < 0x00800000u ? 0 : sub < 0x01000000u ? 1 : 2;
     u32 h = g_ta_hash[k], i = 0;
+#ifdef DC_LINE_HASH
+    u64 l = g_ta_line[k];
+#endif
 #ifndef __3DS__
+    if (UNLIKELY(g_ta_watch != NULL) && k == 0) g_ta_watch();
     u32 e = g_ta_ep[k]; /* the same stream hash, restarted at every dc_ta_ep_take (host stepx.c) */
 #endif
     for (; i + 4 <= len; i += 4) {
         u32 w;
         memcpy(&w, data + i, 4);
-        if (k == 2) h = (h ^ (p + i)) * 16777619u;
+        if (k == 2) { h = (h ^ (p + i)) * 16777619u; TA_LINE(p + i); }
         h = (h ^ w) * 16777619u;
+        TA_LINE(w);
 #ifndef __3DS__
         if (k == 2) e = (e ^ (p + i)) * 16777619u;
         e = (e ^ w) * 16777619u;
@@ -340,12 +370,17 @@ static void __attribute__((noinline)) ta_hash_add(u32 p, const u8 *data, u32 len
         memcpy(&w, data + i, len - i);
         h = (h ^ (p + i) ^ ((len - i) << 29)) * 16777619u;
         h = (h ^ w) * 16777619u;
+        TA_LINE((p + i) ^ ((len - i) << 29));
+        TA_LINE(w);
 #ifndef __3DS__
         e = (e ^ (p + i) ^ ((len - i) << 29)) * 16777619u;
         e = (e ^ w) * 16777619u;
 #endif
     }
     g_ta_hash[k] = h;
+#ifdef DC_LINE_HASH
+    g_ta_line[k] = l;
+#endif
 #ifndef __3DS__
     g_ta_ep[k] = e;
 #endif
@@ -888,17 +923,30 @@ int dc_set_video_mode(int hz) {
     return 1;
 }
 
+void (*g_boot_step)(const char *done);
+static void boot_step(const char *done) { if (g_boot_step) g_boot_step(done); }
+
 /* dc_boot, and dc_boot_ram with ram_ready: main RAM already holds the image (the preparation from the disc,
  * coldboot.c, left it there), so it is neither cleared nor read from a file; everything else is the same. */
 static int boot_common(const char *content_dir, const char *gdi_path, int ram_ready) {
     char path[512];
     sh4_init_tables();
-    if (!mem_init_keep(ram_ready)) { dc_log("out of memory\n"); return 0; }
+    boot_step("opcode table");
+    if (!mem_init_keep(1)) /* (main RAM is not cleared: the image fills every byte of it, or the boot fails) */
+        { dc_log("out of memory\n"); return 0; }
+    boot_step("memory");
     hw_reset_defaults();
     recomp_init();
+    boot_step("block tables");
 
-    if (!ram_ready) {
-        snprintf(path, sizeof(path), "%s/postpal-main-ram.bin", content_dir);
+    u32 fnv = 0;    /* the image's hash, when the packed copy told it */
+    int have = 0;
+    if (!ram_ready) snprintf(path, sizeof(path), "%s/postpal-main-ram.bin", content_dir);
+    if (!ram_ready && g_snapcopy_path) {
+        have = snapcopy_load(g_snapcopy_path, path, g_ram, RAM_SIZE, &fnv); /* snapcopy.h */
+        boot_step(have > 0 ? "packed copy read" : "no packed copy");
+    }
+    if (!ram_ready && have <= 0) {
         FILE *f = fopen(path, "rb");
         if (!f) { dc_log("missing %s\n", path); return 0; }
         /* Unbuffered, 1 MB per read: through stdio's 1 KB buffer the 16 MB were
@@ -911,15 +959,28 @@ static int boot_common(const char *content_dir, const char *gdi_path, int ram_re
             got += n;
         }
         fclose(f);
-        if (got != RAM_SIZE) { dc_log("short RAM snapshot (%u bytes)\n", (unsigned)got); return 0; }
+        if (got != RAM_SIZE) { /* the 3DS shows this line under "Boot failed", so the cure is in it */
+            dc_log("postpal-main-ram.bin is cut short (%u of %u bytes): delete it, and the next start makes it again from "
+                   "your disc\n", (unsigned)got, (unsigned)RAM_SIZE);
+            return 0;
+        }
+        boot_step("image read");
     }
-    if (!gameid_snapshot()) return 0; /* the PAL v1.003 snapshot (gameid.h) */
+    if (!gameid_snapshot(have > 0 ? &fnv : NULL)) return 0; /* the PAL v1.003 snapshot (gameid.h) */
+    boot_step("image hashed");
+    /* the .bin was read: a copy for the next starts, before anything changes the image */
+    if (!ram_ready && g_snapcopy_path && !have) {
+        const int made = snapcopy_make(g_snapcopy_path, path, g_ram, RAM_SIZE, gameid_file_fnv());
+        boot_step(made ? "packed copy made" : "packed copy not made");
+    }
 
     /* the reason on the same line: the 3DS shows this one under "Boot failed" */
     if (!gd_open(gdi_path)) { dc_log("could not open disc %s: %s\n", gdi_path, gd_open_error()); return 0; }
+    boot_step("disc opened");
     /* IP.BIN, the SONICAD resync, the 1ST_READ.BIN check and the game: line,
      * before the boot state and the first frame */
     if (!gameid_disc()) return 0;
+    boot_step("disc checked");
 
     hle_init();
     boot_apply_postpal_state(&g_cpu);
@@ -941,6 +1002,7 @@ static int boot_common(const char *content_dir, const char *gdi_path, int ram_re
     memset(&g_ft, 0, sizeof(g_ft));
     memset(&g_stats, 0, sizeof(g_stats));
     dc_log("boot: pc=%08X sp=%08X\n", g_cpu.pc, g_cpu.r[15]);
+    boot_step("sound driver, the rest");
     return 1;
 }
 
@@ -1313,8 +1375,7 @@ static u32 fnv_words(const u32 *p, u32 n) {
 
 /* The CPU part of dc_state_hash: SH-4 registers and the Holly interrupt
  * state, all owned by the SH-4 thread (no wait for the sound worker). */
-u32 dc_cpu_hash(void) {
-    u32 regs[64];
+static void cpu_words(u32 regs[64]) {
     memcpy(regs, g_cpu.r, 16 * 4);
     regs[16] = g_cpu.sr; regs[17] = g_cpu.pc; regs[18] = g_cpu.pr; regs[19] = g_cpu.gbr;
     regs[20] = g_cpu.mach; regs[21] = g_cpu.macl; regs[22] = g_cpu.fpscr; regs[23] = g_cpu.fpul;
@@ -1325,6 +1386,10 @@ u32 dc_cpu_hash(void) {
 #if FAST_RT
     if (g_fast) regs[59] = g_hq_bits; /* fast mode: the raises waiting to become visible (exact runs: 0 as before) */
 #endif
+}
+u32 dc_cpu_hash(void) {
+    u32 regs[64];
+    cpu_words(regs);
     return fnv_words(regs, 64);
 }
 
@@ -1337,11 +1402,8 @@ void dc_state_hash(u32 *cpu, u32 *ram, u32 *aram) {
     *aram = fnv_words((const u32 *)g_aram, ARAM_SIZE / 4);
 }
 
-void dc_extra_hash(u32 *ta, u32 *ex) {
-    u32 t[3] = {g_ta_hash[0], g_ta_hash[1], g_ta_hash[2]};
-    *ta = fnv_words(t, 3);
-    aica_sync();
-    u32 w[40];
+/* dc_extra_hash's words but the last, the Holly and P4 registers' hash */
+static void extra_words(u32 w[40]) {
     memcpy(w, g_sq, 16 * 4);
     memcpy(w + 16, g_cpu.r_bank, 8 * 4);
     w[24] = g_cpu.ssr; w[25] = g_cpu.spc; w[26] = g_cpu.sgr; w[27] = g_cpu.vbr; w[28] = g_cpu.dbr;
@@ -1349,9 +1411,33 @@ void dc_extra_hash(u32 *ta, u32 *ex) {
     w[33] = g_tmu[0].tcnt; w[34] = g_tmu[1].tcnt; w[35] = g_tmu[2].tcnt;
     w[36] = g_tmu[0].tcr | g_tmu[1].tcr << 10 | g_tmu[2].tcr << 20; w[37] = g_tstr;
     w[38] = aica_state_hash();
+}
+void dc_extra_hash(u32 *ta, u32 *ex) {
+    u32 t[3] = {g_ta_hash[0], g_ta_hash[1], g_ta_hash[2]};
+    *ta = fnv_words(t, 3);
+    aica_sync();
+    u32 w[40];
+    extra_words(w);
     w[39] = fnv_words(g_holly, sizeof(g_holly) / 4) ^ fnv_words(&g_p4[0][0], sizeof(g_p4) / 4);
     *ex = fnv_words(w, 40);
 }
+#ifdef DC_LINE_HASH
+void dc_line_hash(DcLineHash *l) {
+    aica_sync();
+    u32 w[64];
+    cpu_words(w);
+    l->cpu = state_hash(w, 64);
+    l->ram = state_hash(g_ram, RAM_SIZE / 4);
+    if (vmu_plugged()) { const u32 v[2] = {l->ram, vmu_hash()}; l->ram = state_hash(v, 2); }
+    l->aram = state_hash(g_aram, ARAM_SIZE / 4);
+    l->ta = state_hash(g_ta_line, sizeof(g_ta_line) / 4);
+    extra_words(w);
+    w[38] = aica_line_hash(); /* (extra_words has just called aica_state_hash) */
+    w[39] = state_hash(g_holly, sizeof(g_holly) / 4);
+    w[40] = state_hash(&g_p4[0][0], sizeof(g_p4) / 4);
+    l->ex = state_hash(w, 41);
+}
+#endif
 const DcStats *dc_stats(void) { g_stats.gd_reads = gd_sectors_read(); return &g_stats; }
 
 DcFramebuffer dc_framebuffer(void) {

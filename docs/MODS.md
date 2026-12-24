@@ -22,6 +22,8 @@ been tried on a console.
 - The first start (the snapshot prepared from the disc) needs the unmodified disc: a modded one gives another image,
   which the app refuses whatever `disc_check` says. Start once with the unmodified disc, then swap in the mod (the
   snapshot stays on the card), or copy a `postpal-main-ram.bin` made from the unmodified disc to `sdmc:/3ds/sarecomp/`.
+- When you replace `postpal-main-ram.bin` by a changed one, delete `postpal-main-ram.packed` beside it too: the app notices
+  another size or another time stamp, but not a changed file that kept both. A changed `.bin` gets no packed copy.
 
 ## Accepted disc images
 
@@ -35,8 +37,8 @@ been tried on a console.
 
 The app refuses a snapshot or disc of another release:
 
-    boot: postpal-main-ram.bin is not the Sonic Adventure PAL v1.003 snapshot (program id X, want Y)
-    disc is "<product>" "<version>" area "<area>": this app runs only the European Sonic Adventure, PAL v1.003 (MK-5100050); other releases are different programs
+    boot: postpal-main-ram.bin is not the European release's snapshot (program id X, want Y)
+    disc is "<product>" "<version>" area "<area>": this app runs only the European Sonic Adventure (PAL, MK-5100050); other releases are different programs
 
 The log's `game:` line sums up what it found: the snapshot's hash, the disc's product, version and area, the
 directory (`stock`, or `resynced:N` entries) and `1ST_READ.BIN` (`stock`, `moved`, `record-differs` or

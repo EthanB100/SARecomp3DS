@@ -7,7 +7,8 @@ per dispatch. Most hot blocks lose their prologue.
 ## What the build does
 
 The Makefile compiles `recomp_blocks_NN.c` and `recomp_fblocks_NN.c` with `GEN_CALL_USED`: `-DSA_GEN_CALL_USED`,
-`-fcall-used-r4` to `-r10`, `-ffixed-lr`.
+`-fcall-used-r4` to `-r10`, `-ffixed-lr`. `matrix_leaf.c` gets the same flags: a file of native blocks only
+([natives.md](natives.md), "The matrix library's leaves").
 
 - `sh4_run` calls a block through `recomp_enter` (`source/core/sh4.c`): `push {r4-r10, lr}; blx r3; pop {r4-r10, pc}`,
   invoked by an asm `bl` so GCC does not spill the dispatch loop around a C call.

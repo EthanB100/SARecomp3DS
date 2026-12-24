@@ -20,8 +20,8 @@ static inline void s3d_run_poly(S3dRun *k, const PvrPoly *pp, u32 cls) {
     k->inplace = pvr_s3d_cut_inplace(pp->list, pp->isp, 0);
 }
 
-/* The cut's set-up and counting pass (pvr_s3d_cut.h), before the batch loop: the parameters (the Depth step's full
- * strength, the picture's Zc and P: the same the present's vectors get), each WORLD polygon's 1/w range in one
+/* The cut's set-up and counting pass (pvr_s3d_cut.h), before the batch loop: the parameters (the full strength,
+ * the picture's Zc and P: the same the present's vectors get), each WORLD polygon's 1/w range in one
  * sequential pass (S3dWork.cross: only flagged polygons' triangles are tested in the two draw-order passes), then the
  * counting pass over the same triangles, in the same order, with the same places as the cut in s3d_loop_cut (the
  * HUD polygons skipped, the first lim). Returns 1 when the picture is cut: a threshold fits and the counting pass found

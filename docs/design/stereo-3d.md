@@ -1,27 +1,100 @@
 # The top screen in 3D
 
-The 3D game ("Sonic Adventure 3D", `dist/sarecomp3ds-3d.cia`) and its hardware test ("SA 3DS hardware test (3D)",
-`dist/sarecomp3ds-3d-hwtest.cia`) are the same program as the normal apps with one compile-time switch more,
-`SA_3D`. `./build.sh --3d` and `./build.sh --3d --hwtest` set it; `tools/packaging/build_cia.sh --3d [--hwtest]`
-packages them. They have their own title IDs (`000400000FF35D00`, `000400000FF36000`) and install beside the normal
-apps; they use the same SD folder, save card and `settings.txt`.
+Both apps, the game and the hardware test, carry the 3D code; there is no separate 3D build. (Up to 0.2.0-3d the 3D
+game was a separate release, "Sonic Adventure 3D", under its own title IDs `000400000FF35D00` and `000400000FF36000`,
+which are now retired.) The headers `source/core/video/pvr_s3d*.h` are shared by the 3DS code, the PC model
+(`source/platform/host/stereo_soft.c`) and the tests.
 
-Every 3D line in a file the normal apps also compile sits under `#ifdef SA_3D`, and the 3D-only files
-(`source/platform/3ds/s3d_guard.c`, `pvr_gpu3d.v.pica`) are left out of the normal apps by the Makefile, so the
-normal apps' program does not contain the 3D code. The headers `source/core/video/pvr_s3d*.h` are shared by the 3D
-apps, the PC model (`source/platform/host/stereo_soft.c`) and the tests.
+**The start's decision** (`source/platform/3ds/s3d_plan.h`, host test `s3d_plan`): 3D is armed at the start only when
+the console can show it, and the slider is then the only switch. It is not armed on a 2DS (the model read as the
+original 2DS or the New 2DS XL), when the model cannot be read (it may be a 2DS, and what the slider reads there is
+measured by nobody), with the test key `stereo=0`, with the test key `ssaa3d=0` and Supersampling on, or when the
+guard (below) has stopped it. The guard's file is read, and written, only after everything arming needs has been made
+(`s3d_make`: the class buffer, the eye targets, the 3D program); on any no, everything made is taken back
+(`s3d_unmake`). When 3D is not armed, nothing of 3D is made and every frame is drawn by the normal program and code,
+at 800 dots where `top800` is in use. On a 2DS, or with the model unread, no text mentions 3D or the slider
+(`s3d_model_3d`, `s3d_can3d`, shared by the decision and the texts); nor after a start whose `s3d_make` failed
+(`g_s3d_make_failed`, `pvr_c3d_console_3d`), so no help sentence speaks of a slider this start could not serve. The
+project has not tried any of this on a 2DS.
 
-It is display only: nothing here writes the game's memory. With 3D off, the slider down, Supersampling on or on a 2DS
-the 3D game draws one eye with the normal apps' draw calls.
+It is display only: nothing here writes the game's memory. With the slider down a frame is drawn by the normal
+program and code; the hardware test's per-field hash of the top screen's command words (`topcmd`) and its `s3d:
+entries` counts check it.
+
+## Each picture on the target of its kind
+
+One start shows flat pictures at 800 dots (the game's default on a console; [rendering.md](rendering.md), "Capture", has
+the rule) and 3D in two eyes of 400. Every target is made at the start and none while the game runs: the flat one
+(240x800; 480x800 with Supersampling; 240x400 with `top800=0`), and, armed, two plain 240x400 eyes (`g_target_r`,
+`g_target_eye`; with a plain flat target that one is the left eye). The worst case, 800 dots with Supersampling:
+3,072,000 bytes (480x800, colour and depth) + 2 x 768,000 (the eyes) + 460,800 (the bottom target with Froggy) + 128
+(the GPU's kick buffer) = 5,068,928 of 6,291,456 bytes, 1194K left; without Supersampling 3,532,928. If the eyes cannot
+be made, the flat picture stays and 3D is off for the start. The hardware test's `gpu_ab` knob `ssaa_off` needs a flat
+target without Supersampling: the plain eye at 400 dots, a 240x800 one of its own at 800, which fits only without the
+eyes (`stereo=0`).
+
+A render's kind is fixed at its STARTRENDER: classified for 3D (the slider up) or flat. `s3d_plan.h` answers for each
+picture (`s3d_show`, asked once, at its present): which target, how many pixels a dot has on it (`s3d_scale`: the
+scissor, the flat pictures' level bias, which the build takes at the post, and the screenshots) and which mode of the
+screen. In a start at 400 dots (`top800=0`, an emulator) read 2D, 400 dots, for 800 dots:
+
+| Picture | Target | The screen |
+|---|---|---|
+| rendered with the slider down; the framebuffer view | flat | 800 dots |
+| rendered with the slider up, shown with it up | the eyes | 3D; a picture in which nothing moves (a menu, a fade) is drawn once for both eyes, and the screen stays in 3D |
+| rendered with the slider up, shown after it went down | flat; with Supersampling the plain eye | 800 dots at once; with Supersampling 2D at 400 until the next render, because its level bias is the plain eye's |
+
+So a pair sends the commands of a start with a plain flat target, and a flat picture those of a start without 3D. One
+thing is added: the first flat picture after a pair uploads the 2D vertex program again when no bottom pass did it in
+the pair's own frame.
+
+**The screen's mode goes with each picture.** libctru holds one byte for 2D, 3D or 800 dots and reads it when it
+presents a buffer: address and mode leave as one entry, which the screen takes whole at its next vertical blank.
+citro3d presents the top buffer when a frame's work is done. So the byte is set between the `C3D_FrameBegin` and the
+`C3D_FrameEnd` of the frame that draws the picture (`top_pic_mode`), beside the link of the left output
+(`top_left_link`), and nowhere else while the game runs: an 800-dot buffer is never shown in 3D mode, nor a pair at
+800 dots, and a frame that redraws only the bottom screen changes neither. Each of the two buffers remembers its
+picture's mode; when the next picture has another width and the screen still reads the buffer it goes into (two
+pictures finished within one vertical blank), the frame waits for the blank first (`lcdwait`). After the GPU wait's
+recovery the given-up frame's buffer goes black, since nobody knows which picture is in it. The text console at the
+end of a hardware test presents the back buffer once, so the mode is set to that buffer's own; at the exit the mode
+goes back to 2D after the last picture was presented.
+
+**At the slider's bottom end** the slider's own hysteresis stays, and at 800 dots the strength comes back half a second
+after it last went at the earliest (`s3d_dwell`), so a finger resting there changes the mode at most four times a
+second. How far the slider is up never changes it.
+
+**Sky Chase is never in 3D** (`pvr_s3d.h` `pvr_s3d_flat_place`: levels 36 and 37 while the game is in a level). The game
+draws the target cross over the ships at one invented depth, so in 3D it hung before or behind what it marks. The
+strength is 0 there (`s3d_sample`, before the test keys), so each picture is the flat one, as with the slider down, from
+the load of the level to the load of the next place. The level's number changes while the picture is black (seen on the
+PC: into act 1 from Tails' runway, out of it to Station Square). The log's line then says `a level without 3D`.
+
+**While the game stands still** (the Menu open): the slider pulled down draws the picture again at 800 dots at once; with
+Supersampling, or with `stereo_redraw=0`, it is shown at 400 dots until the game goes on. The slider pushed up changes
+nothing until the game renders again: a flat picture has no depth to show.
+
+The log has a line for each change (`s3d: frame N screen 3D to 800 dots: why`, at most 400 a run), and the `s3d:
+entries` line counts them (`mode`, `to2d`, `to3d`, `to800`) with the waits and the samples held. `top_switch=N` (test
+builds) changes the kind every N renders without a hand on the slider. The rule is checked by the host test `s3d_plan`,
+which plays slider sequences on a model of the two buffers. In Azahar it ran with `top800=1`: about 1,800 changes, in
+play, in a pause, with the Menu open and over two recordings, with every picture around eight of them compared pixel by
+pixel with a flat and a 3D run. On a New 3DS XL the change was seen in play, without a flicker. No console has shown the
+800 dots with Supersampling yet.
 
 ## Two eyes from one frame
 
 The captured PowerVR2 frame is drawn twice in one GPU frame, into a left and a right 240x400 target. A second vertex
 program (`pvr_gpu3d.v.pica`: `pvr_gpu.v.pica` plus the shift) moves each vertex sideways by S t, where S is the
-strength (the slider times the Depth step: 3, 6, 9 or 12 pixels at infinity) and t comes from the TA's own 1/w:
+strength in pixels at infinity and t comes from the TA's own 1/w. The 3D slider alone sets S: 4.5 pixels just above
+its bottom, 15 at its top, in a straight line between (`pvr_s3d_slider_px`; at the bottom the picture is flat, and a
+small hysteresis keeps a slider resting near the bottom from switching):
 
-- far points move apart (behind the screen), points at the screen distance Zc stay, nearer points cross over (in
-  front), down to the pop-out limit P (Pop-out Off 0, Low 25, High 50 percent of S, never more than 6 pixels);
+- far points move apart (behind the screen), points at the screen distance Zc stay, and nearer points stay on the
+  screen plane: the game has no pop-out (P = 0). The shader and the cut still take P (`pvr_s3d_pop_eff`, never more
+  than 6 pixels) for the PC tools and the tests, which compare pictures with a pop-out;
+- every picture is classed and cut for the slider's top, 15 pixels (`PVR_S3D_S_MAX`), and is never shown above the
+  strength it was cut for (`pvr_s3d_present_px`);
 - the eye is a uniform, so the right eye's command words are a copy of the left eye's (`stereo_list=1`);
 - a frame with nothing that moves, and every frame that is not a pair, is drawn by the normal program and code.
 
@@ -39,27 +112,27 @@ Each polygon gets a class from its first triangle and one game fact (the game is
   `stereo_glow=1`, the default. `stereo_glow=2` sends only the sun's own light to infinity, in Emerald Coast, Windy
   Valley and Sky Chase act 1 outside events; `0` leaves them all on the screen plane.
 
-The Sky Chase lock-on cursor stays at its own depth; the Game Instruction pages count as menus.
+The Sky Chase lock-on cursor stays at its own depth (a rule without use while Sky Chase is shown flat, above); the Game
+Instruction pages count as menus.
 
 ## Where the screen sits (`pvr_s3d_look.h`)
 
-The Settings row Screen picks Zc for each picture from what the game shows:
+The game picks Zc for each picture by the kind of scene the game shows (the look K, "by scene"): stages, fields
+and Sand Hill 30; bosses, Chao gardens, pause and results 20; sub-games 45; the menus 40; cutscenes and the rest 50
+(`stereo_zc`). The test keys `stereo_k_<kind>` change the table.
 
-- **By scene** (default): stages, fields and Sand Hill 30; bosses, Chao gardens, pause and results 20; sub-games 45;
-  the menus 40; cutscenes and the rest 50.
-- **Fixed**: always 50 (`stereo_zc`).
-- **Character**: 0.70 of the player's distance from the camera (read from RAM: the camera's position and direction,
-  the player's position), held to 10..100 and filtered (time constant 0.5 s; a change of scene, level or camera
-  jumps). In play it uses its own pop-out, 0.25 (`stereo_e_pop`); in cutscenes and menus it uses Fixed's Zc and the
-  Pop-out row. The Pop-out row then says "not in play".
+The header also has a fixed look (A) and one that follows the character (E, 0.70 of the player's distance from the
+camera, read from RAM, with its own pop-out). Earlier versions offered them as the Settings row Screen; the game no
+longer uses them, and they stay for the PC model (`SA_S3D_LOOK`) and the tests.
 
 The class rule keeps the configured Zc and P, so no polygon changes class when the screen moves.
 
-## Cutting triangles at the pop-out limit (`pvr_s3d_cut.h`)
+## Cutting triangles at the screen plane (`pvr_s3d_cut.h`)
 
-The GPU draws a moved triangle with straight edges, but the shift bends at the pop-out limit z = (1 + P) / Zc. A
-large floor that crosses it would make the character float above it. Because 1/w is linear on the screen, the bend is
-a straight line across a triangle, and cutting the triangle along it gives pieces the GPU draws exactly.
+The GPU draws a moved triangle with straight edges, but the shift bends at the limit z = (1 + P) / Zc: with no pop-out
+(the game's) at the screen plane itself. A large floor that crosses it would make the character float above it.
+Because 1/w is linear on the screen, the bend is a straight line across a triangle, and cutting the triangle along it
+gives pieces the GPU draws exactly.
 
 - A triangle is cut when it is near the screen and one of its edges crosses the bend with an error above the
   picture's threshold. One threshold per picture: a counting pass finds the smallest of 0.12, 0.25, 0.5, 1, 2, 4 and
@@ -71,45 +144,61 @@ a straight line across a triangle, and cutting the triangle along it gives piece
 - The cut's working memory (about 64 KB) is static, never on the render job's stack.
 
 `tests/s3d_brute.h` checks the cutter against an independent double-precision computation (`tests/run.sh s3d_cut
-s3d_cutloop`).
+s3d_cutloop`). On the census's 14,470 kept frames (`tools/research/s3d_cutproof.py run ... --s 15`, 14 looks, once
+with the stretched picture and once with `--w 320` for Shape = 4:3) no picture has a seam or passes a budget at 15
+pixels, the strength the game cuts every picture for. The largest error left with the game's look (by scene, no
+pop-out) is 0.5 pixels per eye in both shapes, nearly all of it in the title's and menus' backdrop (502 pictures),
+whose threshold steps up; over all looks it is at most 0.95 pixels per eye. Earlier runs at 6, 12, 18 and 24 pixels
+for the PC tools passed the same way.
 
 ## Edges
 
-With Pop-out Off the eyes show the full picture. With Pop-out on (or Screen on Character) each eye loses 2 P S
-pixels on its own side, a frame in front (`stereo_window`). In pair frames the draw order's off-screen cull of
+The eyes show the full picture: with nothing in front of the screen there is no frame in front to draw (the PC tools'
+pop-out has one, `pvr_s3d_win_px`). In pair frames the draw order's off-screen cull of
 translucent triangles is widened by the largest shift (`core/video/ta_cull.h`, asked at STARTRENDER through
 `g_ta_cull_xpad`), so a triangle just beyond a side edge is not lost.
 
 ## The guard
 
 A GPU that never finishes a 3D picture would hang the console. Before the first 3D picture of a build (and when a key
-that changes the GPU's commands changes) the 3D apps write `sdmc:/3ds/sarecomp/3d_check.txt` with `state=trying`, and
-`state=ok` after four 3D pictures finished. A start that finds `trying`, or a 3D picture that stays on the GPU for 2
-seconds, turns 3D off; the game says so once, and the Settings row 3D reads "Stopped" (A tries again).
+that changes the GPU's commands changes, or Supersampling's or the 800 dots' being on or off moves the left eye to or
+from a target of its own) the apps write `sdmc:/3ds/sarecomp/3d_check.txt` with `state=trying`, and `state=ok` after
+four 3D pictures finished. A start that finds `trying`, or a 3D picture that stays on the GPU for 2 seconds, turns 3D
+off; the game says so once, and the slider does nothing until a different build (a newer version, for example) tries
+again, or the file is deleted. A file left by the separate 3D game of 0.2.0-3d is another build's, so it is tried
+again, except `trying` or a stop not yet shown: that turns 3D off for one start, with the page. A start that does not
+arm 3D (`ssaa3d=0` with Supersampling on, a target that could not be made) never writes the file; it reads it once,
+read only, when the Settings help asks whether the slider will show 3D at the next start (`s3d_guard_boot_stops`), and
+only on a console whose model was read as one with a 3D screen.
 
 ## Settings
 
-The Menu's Settings group **3D** (3D game only) has four rows: 3D (`stereo`), Depth (`stereo_depth`), Pop-out
-(`stereo_pop`) and Screen (`stereo_look`). A row that has no effect now is greyed, with the reason in its help line:
-all four when 3D cannot be shown, the other three while 3D is Off. Under Screen = Character, Pop-out acts only in
-cutscenes and menus: the row is marked "not in play" and its help says why. The other keys are
-`config.txt` keys ([CONFIG.md](../CONFIG.md), "3D").
-
-`settings.txt` is shared: the 3D game writes the normal app's 20 keys and its four 3D keys after them. The normal app
-ignores the four and drops them at its next save, so the 3D game then starts with its 3D defaults. When the normal
-app gains a key, the 3D table gains it too (the 3D keys stay last).
+There is no setting for 3D or for the 800 dots: the slider alone chooses. The help of Settings > Picture's
+Supersampling says that with the slider up the game draws without it (with `ssaa3d=0`: that the slider does nothing
+while it is on), chosen by the decision's own rule (`s3d_help_ssaa`), and only where a start can show 3D. The 3D keys
+are `config.txt` test keys ([CONFIG.md](../CONFIG.md), "3D"). The rows of the separate 3D game (3D, and earlier Depth,
+Pop-out and Screen) are gone: a `stereo` line in `settings.txt` is ignored and dropped at its next save, and the other
+keys are ignored and named in the log.
 
 ## Cost
 
-On a New 3DS, with 3D off or the slider down the 3D game costs nothing measurable. With 3D on, the main thread needs
-about 2.4 ms more a picture and the GPU's time roughly doubles (about 21 ms a picture, 30 ms in Final Egg, the
-dearest); the title screen's backdrop uses the most batches (190 of 192). The `gpu3d:` and `s3d2:` log lines of the
-hardware test give the numbers;
-`over`, `drop` and `mis` must stay 0.
+Measured on a New 3DS XL in five heavy acts without Supersampling, before the speed work of 0.5.0, the flat pictures at
+400 dots: the one program with the slider down needs about 0.2 ms more a picture on the main thread than the last build
+without 3D code (0.5%). With 3D at its strongest it needs on average about 2.4 ms more (5.5%; in Final Egg 2, the
+dearest, 3.9 ms or 11%) and the GPU's time roughly doubles (about 21 ms a picture, 31 ms in Final Egg 2); the title
+screen's backdrop uses the most batches (all 192; 185 in the acts). The `gpu3d:` and `s3d2:` log lines of the hardware
+test give the numbers; `over`, `drop` and `mis` must stay 0.
+
+With the first part of that speed work ([PERFORMANCE.md](../PERFORMANCE.md)), against 400 dots: 3D at its strongest
+about 2.6 ms more on average (4.3 in Final Egg 2), 800 dots about 0.55 ms (0.9 in Final Egg 2). So the game ran on
+average about 5% slower with the slider at the top than with it all the way down, and about 9% slower in Final Egg 2.
+With all of 0.5.0's speed work this is not measured. If 3D takes the same time as before, it is a larger share now that
+a picture takes less.
 
 ## Known limits
 
-- Near models and cutscene close-ups sit flat on the front plane when the pop-out is on.
+- Nothing comes out of the screen: models and cutscene close-ups nearer than the screen distance sit flat on the
+  screen plane.
 - A layer may be misclassified in scenes not yet looked at in 3D.
 - With `stereo_glow=1` (the default) every additive near layer goes to infinity, so: in the Chaos 0 and Chaos 2
   arenas the lamp and searchlight flares sit behind the walls they light; the sun's frame-wide glow stays on the

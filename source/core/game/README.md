@@ -13,5 +13,5 @@ Everything here is specific to Sonic Adventure (Dreamcast, the European release)
 | `replog.c/h` | what a replay checks and applies from a session log: hash checkpoints, the warp machine's pokes, arrivals |
 | `pvr_hud.c/h` | the HUD polygon classifier (the HUD drawn on the bottom screen) |
 | `bottom_info.c/h` | the bottom screen's scene picture and stage progress (reads main RAM, never writes it) |
-| `froggy.c/h`, `froggy_soft.h` | Froggy turning on Sand Hill's bottom screen: the game's own model read from the disc, its turn, and the PC's software drawing of it |
+| `froggy.c/h`, `froggy_soft.h` | Froggy turning on the bottom screen on Sand Hill and in Big's stages: the game's own model read from the disc, its turn, and the PC's software drawing of it |
 | `fps60.c/h` | the 60 fps option |

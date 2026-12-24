@@ -1,8 +1,59 @@
 # Performance
 
-The game is CPU-bound almost everywhere on a New 3DS. Ordinary gameplay runs at about 22 fps, where 30 is full speed.
-The hardware test's replay of the six slowest acts runs at 40.6 work fps on average (about 20 fps), and is at full
-speed 12% of the time. Movies play at full speed. Open ideas are in [ROADMAP.md](ROADMAP.md).
+The game is CPU-bound almost everywhere on a New 3DS. Before 0.5.0 ordinary gameplay ran at about 22 fps, where 30 is
+full speed, and the hardware test's replay of six of the slowest acts at 40.6 work fps on average (about 20 fps), at
+full speed 12% of the time. Movies play at full speed. Open ideas are in [ROADMAP.md](ROADMAP.md).
+
+The first part of 0.5.0's speed work (`trifar`, the bits of `routines` up to 32 and the bits 1 and 2 of `onepass`;
+[CONFIG.md](CONFIG.md)) was measured on a New 3DS XL with replays of that recording, each switch on and off in turn
+([CONSOLE_TESTING.md](CONSOLE_TESTING.md), "The measuring key keymix"). The main processor's time for a picture in five
+of its acts, in ms, worked out for the game itself (flat pictures at 800 dots; about 1 ms more than the test shows,
+because the test waits for its sound, and the other cores then slow the main one less):
+
+| Act | Without it | With it |
+|---|---|---|
+| Sky Deck 3 | 57.7 | 50.2 |
+| Final Egg 2 | 38.9 | 37.0 |
+| Speed Highway 3 | 27.8 | 25.0 |
+| Windy Valley 1 | 47.2 | 43.0 |
+| Windy Valley 2 | 52.0 | 46.5 |
+
+The second part is `hidden_draw`, `whole`, `njclip`, `leaves`, the bits 8, 16 and 32 of `walkcf`, the bits 4, 8 and 16
+of `onepass`, the bits of `routines` from 64 up, `ndsp_core`, `fbvram`, and the order of the code inside the program's
+functions, which has no switch ([design/code-order.md](design/code-order.md)).
+What this page says of 0.5.0 was measured with its last test version, of 2026-12-24, which lacked the last parts:
+`offscreen`, the bit 8 of `njdraw`, the bit 16384 of `routines`, and main RAM at the address the game knows it by, which
+has no switch either ([design/fixed-tables.md](design/fixed-tables.md)).
+Here is the main processor's time for a
+picture in ms from replays of the same recording on the same console, as the test shows it and at 400 dots, so not to be
+compared with the table above to the tenth. The first column is an older build without any of this work (2026-12-22).
+The middle three are a test version of 2026-12-24, which lacked the small sprites (the bits 4096 and 8192 of `routines`)
+and had 48 whole functions. The last is 0.5.0's last test version, the same day, with 78 of them. These four ran with
+`hidden_draw=0`, because only then can a replay compare the game's memory; it was right at all 26 checkpoints of each:
+
+| Act | Before | Old order of the code, `whole=0` | New order, `whole=0` | New order, `whole=1`, `stripidx=1` | 0.5.0 |
+|---|---|---|---|---|---|
+| Sky Deck 3 | 56.3 | 42.9 | 39.7 | 36.4 | 34.0 |
+| Final Egg 2 | 36.1 | 30.3 | 28.4 | 26.1 | 25.5 |
+| Speed Highway 3 | 26.8 | 21.3 | 19.9 | 18.5 | 17.6 |
+| Windy Valley 1 | 44.9 | 36.5 | 33.6 | 31.2 | 29.9 |
+| Windy Valley 2 | 51.6 | 40.3 | 37.1 | 33.2 | 29.4 |
+
+In the mean of the five acts 0.5.0 needs 27.3 ms instead of 43.1; with `hidden_draw` on, as the game has it, it should
+be a little less still. 79% of its pictures took no longer than the 33.4 ms of full speed, before it was 29%.
+
+A mixed replay of the test version gave what the parts with a switch save, in the mean of the five acts: the new bits of
+`onepass` 1.8 ms a picture, `leaves` 1.2, `njclip` 0.9, the bits 256, 512 and 1024 of `routines` 0.9, `hidden_draw` 0.5
+(0.9 and 1.6 in Windy Valley 1 and 2, next to nothing in the others) and the new bits of `walkcf` 0.1. These figures and
+the step to `whole=1` do not add up: a routine that runs as a whole function leaves less for the others to save. Such a
+replay also reads about a tenth too high. The replay with `whole=1` had `stripidx=1` too, which is off in 0.5.0: about
+0.5 ms of its step are that key's. `ndsp_core` and `fbvram` were off in the test version's three; together they saved
+another 0.6 ms in a replay of their own, at `whole=0`. They are on in 0.5.0. The recording is a bot's route
+(`tools/yardstick.sh`); in play the same acts take more time for a picture. Logs of one person's play on the same
+console, before (2026-12-22 and 23) and with 0.5.0, in pictures a second (30 is full speed): 21 and 29 in Speed Highway
+3, 26 and 30 in Emerald Coast 2, 22 and 27 in the last fight, whose slowest second had 13 and 20. The newer log, of
+2026-12-24, also has 28 in Sky Deck 3 and Windy Valley 1, 29 in Final Egg 2 and 30 in Windy Valley 2; the slowest second
+in these five acts had 20.
 
 ## What a speed change must keep
 
@@ -105,3 +156,12 @@ matched.
 - Function regions chosen by size were slower; regions chosen by profile density became the function tier.
 - Drawing every logic step for 60 fps would need each step much cheaper than it is; the mode stays in the PC checks.
 - Moving the render build to another core gained little until the other threads stopped sharing that core.
+- A shorter draw call: with 20 command words instead of citro3d's 30 a New 3DS XL drew 3 of 40 test lists wrong (50
+  calls each, in a small picture nobody saw) and took longer for a list. An emulator draws them right.
+- Making the triangles of the model draw's strips on the render job's core (`stripjob`,
+  [design/fast-apps.md](design/fast-apps.md)) saved core 0 0.9 ms a picture and cost it 1.0 ms in the next, because core
+  2 then copies 0.6 MB a picture through the memory both cores share, and core 0 waited longer for its own code and
+  data. It is off: work that carries this much memory with it gains nothing on a second core. What came of it is
+  `stripidx`, which makes no triangles at all. In the one replay that a New 3DS XL has drawn with it, it saved core 0
+  about 0.5 ms a picture and the chip about 0.9 ms. It takes up to 3.3 MB more memory and has had no longer run, so it
+  is off as well.

@@ -4,15 +4,17 @@
 |---|---|
 | `gates.sh`, `yardstick.sh` | the PC checks, and the slow-acts replay on both engines |
 | `run_host.sh` | builds (and runs) the PC test runner |
+| `objbuild.py` | compiles and links that runner from kept objects, and keeps the 3DS builds' generated ones |
 | `setup.sh` | the one command from your disc to the SD card's files: checks, the generated set, the app, its CIA |
-| `make_set.sh` | makes the generated set from your disc: traces, static discovery, the recompiler, the links check |
+| `make_set.sh` | makes the generated set from your disc: traces, static discovery, the recompiler, the sound driver, the table of drawing work left out, the links check, the routines translated in one piece |
 | `regen_tables.sh` | makes the generated code from the project's own trace folder |
 | `check_public.py`, `check_public_allow.txt`, `hooks/` | the guard that keeps game data and personal data out of commits, and its pre-commit hook |
 | `localenv.sh`, `localenv.py`, `localenv.ps1`, `local.env.example` | your machine's settings (`tools/local.env`, never committed) |
 | `requirements.txt` | the Python packages a few tools need |
 | `recomp/` | the recompiler and its generators (SH-4 and ARM7), trace tools, static discovery, the warp-bot matrix, the function tier's profile |
-| `layout/` | code layout: the hot/cold split, the link order, the hand-written hot list |
+| `layout/` | code layout: the hot/cold split, the order of the code by counts from the game (with a simulator of the console's processor), the link order, the hand-written hot list |
 | `disc/` | the disc image: file listing, PRS, the game identity table, the disc and snapshot check |
+| `test/` | a local server for tests of Update now; planted faults for the routines translated in one piece, and which of their branches a run took |
 | `packaging/` | CIAs, banner and icons, bottom-screen pictures, the movie decoder's generator |
 | `reports/` | readers of logs, benchmarks and profiles |
 | `research/` | studies that need game data or recordings |

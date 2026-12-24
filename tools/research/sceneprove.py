@@ -30,7 +30,7 @@ usage:
         which emits it marked; --keep carries a table row that did not prove but is kept open by a decision, with
         its context and the reason in its comment
 
-The verdict (judgement 3.2, with the review's corrections of 2026-12-03): every skip run against the watched run:
+The verdict: every skip run against the watched run:
 the events after the scene in order; the saved regions at full value at the successor, where control comes back,
 at the first free control and at the end point (the first save after the scene, else control, else the run's end);
 the saves after the skip in the same number and order among the events, the regions equal at every pair of them,
@@ -58,7 +58,7 @@ import localenv  # noqa: E402
 # step total, the VMS file header's CRC, the directory entry's time stamp (minute and second)
 CARD_OK8 = {0x18A80, 0x18A81, 0x18A84, 0x18A85, 0x18E46, 0x18E47, 0x1FA15, 0x1FA16}
 MAIN_THR = 0x8C7A094C  # the game's main thread (the current-thread word while the story code runs)
-FRAMEWAIT_LAT = 3  # fields from a script press to the skip at a parked field (measured in kit 6)
+FRAMEWAIT_LAT = 3  # fields from a script press to the skip at a parked field (measured)
 
 
 def ev32(e):
@@ -347,7 +347,7 @@ def start_values(*runs):
 # ---------------------------------------------------------------------------------------------------- moments
 
 def moments(W, e0, sweep=8):
-    """the press fields for scene e0 from the watched run W (judgement 3.2): the first skippable field, one parked
+    """the press fields for scene e0 from the watched run W: the first skippable field, one parked
     field inside each window between two stores into the saved regions (any writer) while the scene runs, the last
     parked field before the end function, a press at the start of the longest stretch out of the frame wait (a voice
     load: it must wait), and an even sweep of `sweep` parked fields. Returns [(name, press field, lo, hi)]: the skip
@@ -434,7 +434,7 @@ def lvact_at(R, F):
 
 
 def compare(W, S, e0, scene_thr=None, settle=None):
-    """the verdict of the skipped run S against the watched run W for scene e0 (judgement 3.2). Returns (ok, lines,
+    """the verdict of the skipped run S against the watched run W for scene e0. Returns (ok, lines,
     facts)"""
     L, bad = [], []
     fs = skip_fields(S, e0)
@@ -592,7 +592,7 @@ def compare(W, S, e0, scene_thr=None, settle=None):
             if other:
                 bad.append('card')
     L.append(card_note)
-    # the live task lists where control comes back (judgement 3.2): in the same place with no level change in between
+    # the live task lists where control comes back: in the same place with no level change in between
     # (from the skip on, in both runs) they must be equal; the list is the one logged at that field (a "ptk:" line
     # comes at every change of the control byte and of the event, so there is one at the control field)
     task, facts_settle = 'not applicable', []
@@ -643,7 +643,7 @@ def compare(W, S, e0, scene_thr=None, settle=None):
             L.append('task lists at control back (same place %d,%d, no level change): %s: %s%s' % (
                 pW.copy().pop() + ('EQUAL' if eq else 'DIFFERENT', desc, longer)))
             # watching gives control for a few fields, then the place is torn down: a skip that gives it for longer
-            # (the stage's exit put off: a cut in the level's start, skip-c D2) fails even with equal lists
+            # (the stage's exit put off: a cut in the level's start) fails even with equal lists
             if rW is not None and rS is not None and rS - cbS > rW - cbW + 2:
                 bad.append('control longer than watching')
                 task = 'FAIL'
@@ -901,7 +901,7 @@ def verdict(out, tag, e0, ch, W, sweep, path, say, mode='fast', settle=None):
             f.write('%08X %02X read first at pc %08X\n' % (k, v, pc))
     say('context: %d bytes read before written, hash %08X%s%s' % (len(ctx), ctx_hash(ctx), ''.join(
         '; ' + x for x in notes[:3]), ''.join('; ' + x for x in cbad)))
-    # the story start (judgement 3.2 (a), review C3): the title's write set, and who reads the story index or the
+    # the story start: the title's write set, and who reads the story index or the
     # last-story word from the scene's first field to each run's end point
     start = 'sonic' if ch == 0 else 'title-set' if all(R.title_set for R in runs) else 'char-only'
     xr = set()

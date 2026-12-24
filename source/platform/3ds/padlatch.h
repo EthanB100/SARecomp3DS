@@ -7,14 +7,15 @@
  * more, a quick tap, or a quick release between two presses, could begin and end between two snapshots, or reach
  * only the poll the game does not act on, and was lost.
  *
- * Three pieces, plain C, no 3DS header:
+ * Four pieces, plain C, no 3DS header:
  * - the keys the game can get (PADLATCH_KEYS: bits of the system's pad word);
  * - the system's pad ring as samples: the HID module keeps the last 8 pad words in its shared memory with the
  *   index of the newest and the ticks of the last two rounds (libctru's hidScanInput reads only the newest);
  *   padring_samples turns a copy of it into 8 samples, oldest first, each with a stamp that is the same number for
  *   the same sample whoever reads it and whenever, and padsmp_newer takes the ones after a cursor, so the samples
  *   of two readers (the sampler thread's history and the game thread's own read) merge without a gap or a repeat;
- * - the latch: from the samples of a field, what the game gets for that field. All keys at once, bitwise.
+ * - the latch: from the samples of a field, what the game gets for that field. All keys at once, bitwise;
+ * - hold_passed, the time of a hold (START and SELECT to quit, SELECT for the Menu, a long touch for the HUD).
  *
  * The latch's rule, per key: when a sample shows the level that is not delivered, the delivered level changes at
  * this field, unless it changed at the field before (then at the next one): every delivered level lasts at least
@@ -119,3 +120,9 @@ static inline u32 padlatch_step(PadLatch *l, const u32 *s, int n) {
     l->cur = cur;
     return l->out;
 }
+
+/* 1 when a hold that began at t0 has lasted ms, by the console's clock (osGetTime, in ms). That clock now and then
+ * steps back a little while the game runs (45 to 72 ms in the logs, about once in three and a half hours). now - t0 is
+ * then below zero, and as an unsigned number it would end a hold that has just begun. Compared signed, the hold lasts
+ * longer by the step instead. */
+static inline int hold_passed(u64 now, u64 t0, u32 ms) { return (s64)(now - t0) >= (s64)ms; }

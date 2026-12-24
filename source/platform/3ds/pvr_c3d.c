@@ -43,7 +43,7 @@
  * them and they are drawn on the bottom target in the same C3D frame (GPU
  * path only; config hud=bottom|top|off, a touch held 0.5 s cycles it).
  *
- * Supersampling (config ssaa, default on for the New 3DS): the top target is
+ * Supersampling (config ssaa, default off; auto = on for the New 3DS): the top target is
  * 480x800, twice the 240x400 screen in both directions, and the display
  * transfer averages each 2x2 block (GX_TRANSFER_SCALE_XY) into the screen,
  * so the game's 640x480 picture is rendered at its own resolution and thin
@@ -56,7 +56,14 @@
  * into the left target and a right 240x400 one (GFX_RIGHT), the raw batches writing the vertex shader's `stereo`
  * vector per class and eye; citro3d's own copy of it stays zero, so every citro3d draw is unshifted. With the slider
  * at zero (or stereo off or unavailable) nothing is classified and a frame is drawn exactly as before: one eye, the
- * same command words, the LCD in 2D mode. Supersampling and stereo exclude each other. */
+ * same command words.
+ *
+ * 800 dots and 3D in one start (config top800; s3d_plan.h "each picture on the target of its kind"): a render built
+ * with the slider down, and the framebuffer view, goes to the flat target (240x800, or 480x800 supersampled), which the
+ * screen shows 800 dots across; a render built with the slider up to two plain 240x400 eyes (the left one g_target_eye)
+ * in the screen's 3D mode. The left output (top_left_link) and the screen's mode (top_pic_mode) are set inside the
+ * frame that draws the picture, so citro3d's swap at that frame's end takes the buffer together with its own mode.
+ * Beside supersampling (config ssaa3d, default 1) the same without the 800 dots: the 480x800 target or the eyes. */
 #include <3ds.h>
 #include <citro3d.h>
 
@@ -67,14 +74,18 @@
 
 #include "core/hw/dc_hw.h"
 #include "core/video/ta.h"
+#include "core/hw/hle.h" /* gd_keep_close */
 #include "core/hw/mem.h"
+#include "core/natives/offscreen.h" /* g_offscreen, g_nj_out: the rjob: lines */
 #include "core/game/pvr_hud.h"
+#include "core/game/pvr_hud_top.h"
+#include "core/video/pvr_picflat.h"
+#include "core/video/pvr_yuv_need.h"
 #include "core/game/bottom_info.h"
 #include "hw.h" /* C3dStats, g_cfg */
 #include "bottom_c3d.h"
 #include "c3d_flush.h"
 #include "core/video/render_job.h"
-#ifdef SA_3D
 #include "core/video/pvr_s3d.h"
 #include "core/video/ta_cull.h"
 #include "core/video/pvr_s3d_cut.h"
@@ -82,7 +93,7 @@
 #include "core/video/pvr_s3d_post.h"
 #include "core/video/pvr_s3d_focus.h"
 #include "core/game/scene.h"
-#endif /* SA_3D */
+#include "core/game/sa_vars.h"
 
 #ifndef PVR_RAW_CMDS
 #define PVR_RAW_CMDS 1
@@ -116,12 +127,43 @@ u32 g_c3d_flush_fails;
 #include "pvr_gpu_shbin.h"
 #define PVR_SHBIN pvr_gpu_shbin
 #define PVR_SHBIN_SIZE pvr_gpu_shbin_size
-#ifdef SA_3D
 /* the 3D pair's program: pvr_gpu.v.pica plus the shift (pvr_gpu3d.v.pica), bound only for the two eyes of a pair */
 #include "pvr_gpu3d_shbin.h"
 #include "s3d_pair.h"
 #include "s3d_guard.h"
-#endif /* SA_3D */
+#include "s3d_plan.h" /* the start's decision "3D possible", the display modes */
+#include "early_pic.h" /* a picture drawn before its turn: its copies and their swap */
+
+#if HWTEST
+/* The hardware test's yardsticks for "3D not shown draws the normal game" (the s3d: entries line at the run's end,
+ * pvr_c3d_s3d_entries_line; frames.csv's topcmd and topw, pvr_c3d_topcmd_take). A count per 3D entry point: how
+ * often each piece of the 3D code ran. In a build without 3D code the line has the same fields, all 0. Some run on the
+ * render job's thread (classify, cut, focus): counted with atomic adds. The play apps count nothing (the macros are
+ * empty there). */
+#include "topcmd_hash.h"
+#include "core/extrawork.h"
+static struct {
+    u32 post;     /* s3d_post: every post (STARTRENDER) */
+    u32 postrun;  /* s3d_post in a pair frame (the look, the view and the focus read; with the slider down only the latch steps) */
+    u32 cull;     /* s3d_cull_xpad: the draw order's margin hook (the core's g_ta_cull_xpad) */
+    u32 sample;   /* s3d_sample: the slider's strength read */
+    u32 classify; /* the render job's class pass (a frame posted with the strength above 0) */
+    u32 focus;    /* s3d_build_focus */
+    u32 cut;      /* a class pass that may cut (s3d_build_cut asked) */
+    u32 pair;     /* s3d_draw_pair: a picture drawn with two eyes */
+    u32 copy;     /* s3d_copy_left: the right eye's copied words */
+    u32 unpair;   /* a shown pair taken back to one eye by present_bottom_only */
+    u32 mode;     /* changes of the screen's mode after the start (top_pic_mode, pvr_c3d_stereo_off) ... */
+    u32 to2d, to3d, to800; /* ... by the mode it went to (TOP_MODE_*) */
+    u32 lcdwait;  /* changes that waited for the screen to leave the buffer the picture was about to be copied into */
+    u32 dwell;    /* samples of the strength that the hold at the slider's bottom end kept at 0 (s3d_dwell) */
+    u32 gread;    /* reads of the guard's file 3d_check.txt (a write's read-back included) */
+    u32 gwrite;   /* writes and deletions of the guard's file */
+} g_s3x;
+#define S3X_ADD(f) ((void)__atomic_fetch_add(&g_s3x.f, 1u, __ATOMIC_RELAXED))
+#else
+#define S3X_ADD(f) ((void)0)
+#endif
 
 #define DISPLAY_TRANSFER_FLAGS_SCALE(s) \
     (GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) | \
@@ -145,7 +187,7 @@ typedef struct Tex {
     /* decodes into this slot: a new picture under the same TCW redraws the bottom (rj_apply) */
     u32 gen;
     u32 pa3;                    /* physical address of the texels >> 3 (raw binds) */
-    u16 ycols, yrows;           /* movie pictures: the texel columns and image rows decoded (yuv_need) */
+    u16 ycols, yrows;           /* movie pictures: the texel columns and image rows decoded (pvr_yuv_need) */
     C3D_Tex tex;
 } Tex;
 
@@ -153,17 +195,16 @@ typedef struct Batch {
     u32 first, count;   /* indices */
     u32 isp, tsp, tcw;
     u8 list;
-#ifdef SA_3D
     u8 s3d;         /* stereo class (PVR_S3D_*; 0 SCREEN = no shift): written by poly_batch on every new batch, 0 when the
                        frame was not classified; a new batch starts where it changes (rj_build) */
-#endif /* SA_3D */
     u8 cut;         /* config tcut: a translucent card drawn as a cut-out (alpha test at 0x80, depth written) */
-#ifdef SA_3D
     u8 s3dv;        /* stereo 3D, the cut at the pop-out limit (rj_build): 0 every frame; S3DV_PIECES the pieces of cut
                        triangles (drawn in a pair only; their vertices in the build set's split buffer, base 0);
                        S3DV_PARENTS the same triangles whole (drawn with one eye only: a pair build presented mono) */
-#endif /* SA_3D */
-    s16 flat_lod;   /* config mipflat: the flat-picture level bias (1/256 level, <= 0; 0 for every other polygon) */
+    s16 flat_lod;   /* the level bias for the target's size (1/256 level, <= 0): a flat picture's (config mipflat), or
+                       every other polygon's (config texsharp: 0 by default) */
+    u8 src;         /* stripidx, a frame drawn by index only (ta_idx_loop; stale in any other): 1 the indices count vertices
+                       of the TA's strip arena (base 0), 0 of its vertex array */
     int ofs;        /* offset colour enabled (textured polygon with the Offset bit) */
     Tex *tex;
     u32 base;                 /* indices count vertices from triangle `base` on */
@@ -182,26 +223,65 @@ u32 g_c3d_maxverts = 3u * 48000u;
 
 static C3D_RenderTarget *g_target;
 static int g_ssaa;              /* 1: g_target is 480x800, downscaled 2x2 by the display transfer */
-#ifdef SA_3D
+/* Config top800 (hw.h): 1 when the flat pictures (a render built with the 3D slider down, the framebuffer view) are
+ * shown at 800 dots across this start (libctru gfxSetWide). g_target then has 800 columns: 240x800, or with
+ * supersampling 480x800 averaged down the screen's height only (GX_TRANSFER_SCALE_X: 2x1). Clip space, the viewport
+ * (the whole target) and the shader's uniforms are the same at every size, so only what counts target pixels takes the
+ * scale of the picture's own target (s3d_plan.h S3dScale): the scissor, the level biases, and the screenshots, which read
+ * the screen's framebuffer. */
+static int g_top800;
+#define DISPLAY_TRANSFER_FLAGS_SSAA_X DISPLAY_TRANSFER_FLAGS_SCALE(GX_TRANSFER_SCALE_X)
+/* g_target's display transfer: 2x2 average (supersampling), 2x1 (supersampling at 800 dots), or a plain copy */
+static u32 top_transfer_flags(void) {
+    return g_ssaa ? (g_top800 ? DISPLAY_TRANSFER_FLAGS_SSAA_X : DISPLAY_TRANSFER_FLAGS_SSAA) : DISPLAY_TRANSFER_FLAGS;
+}
+/* Stereo 3D beside a flat target that is not a plain 240x400 one itself (800 columns, or supersampled: s3d_plan.h
+ * s3d_need_eye): the plain 240x400 left eye, made with the right one when armed; else NULL and the left eye is g_target
+ * itself. A render built for 3D is drawn on it, everything else on g_target (s3d_plan.h s3d_show has the one case
+ * between them). */
+static C3D_RenderTarget *g_target_eye;
+/* the target linked to the top screen's left output now (citro3d's one slot; top_left_link) */
+static C3D_RenderTarget *g_left_out;
+static u32 g_left_relinks; /* top_left_link's changes to or from the plain eye target (the s3d: entries line) */
+/* The left output of the top screen goes to t (g_target with its own transfer, or a plain 240x400 or 240x800 target
+ * with a plain copy), when it is not there already. Only inside a frame (after C3D_FrameBegin): citro3d's
+ * C3D_RenderTargetSetOutput then only swaps its slot (inFrame: no wait for the GX queue), and the frame's end
+ * transfers the target drawn into, linked now. The callers draw only into the target they linked before the frame's
+ * end, so no target is left marked as drawn while unlinked. */
+static void top_left_link(C3D_RenderTarget *t) {
+    if (t == g_left_out) return;
+    if (g_target_eye && (t == g_target_eye || g_left_out == g_target_eye)) g_left_relinks++;
+    C3D_RenderTargetSetOutput(t, GFX_TOP, GFX_LEFT, t == g_target ? top_transfer_flags() : DISPLAY_TRANSFER_FLAGS);
+    g_left_out = t;
+}
+/* the left eye's target: the plain eye where there is one, else the one top target */
+static inline C3D_RenderTarget *s3d_left(void) { return g_target_eye ? g_target_eye : g_target; }
 /* Stereo 3D: the right eye's 240x400 target, made and linked to GFX_TOP, GFX_RIGHT once at init when stereo is
  * available (never deleted or relinked: a delete inside a frame breaks, outside it waits unwatched), and why not. */
 static C3D_RenderTarget *g_target_r;
 static int g_s3d_state = S3D_NO_TARGET;
+/* Stereo 3D is armed this start (s3d_plan.h said yes and its target, class buffer and program were made): every 3D
+ * entry point of this file begins with this test (tests/s3d_src_check.c), so a start that is not armed runs the 2D
+ * program's code and sends its words (the hardware test's s3d: entries line: all 0) */
+static int g_s3d_armed;
+static int g_top_mode;          /* TOP_MODE_* (s3d_plan.h): what pvr_c3d_top_mode last gave libctru; plain at start */
+/* what the top screen has this start, for the one question about every picture (s3d_plan.h s3d_show) */
+static inline S3dTop top_kinds(void) {
+    const S3dTop t = {g_ssaa, g_top800, g_target_eye != NULL, g_s3d_armed};
+    return t;
+}
 static u8 *g_s3d_cls;           /* the render build's class per polygon (RjTarget.s3d_cls), RJ_MAX_POLYS bytes */
-#endif /* SA_3D */
 #if PVR_GPU_AB
-static C3D_RenderTarget *g_target_lo; /* the knob "ssaa_off": a 240x400 target (only with config gpu_ab=1) */
+static C3D_RenderTarget *g_target_lo; /* the knob "ssaa_off": a 240x400 (or, at 800 dots, 240x800) target (config gpu_ab=1) */
 #endif
 static DVLB_s *g_dvlb;
 static shaderProgram_s g_prog;
-#ifdef SA_3D
 /* Stereo 3D: the pair's program (pvr_gpu3d.v.pica: the same uniforms and constants in the same registers, then
  * `stereo` and `eye`). Every frame that is not a pair, the bottom screen and the framebuffer view use g_prog, as the
  * 2D app does. */
 static DVLB_s *g_dvlb3d;
 static shaderProgram_s g_prog3d;
 static int g_unif_eye;
-#endif /* SA_3D */
 /* Per-frame GPU buffers in linear memory, double-buffered: render() fills
  * g_gb[g_build], present() draws it and flips g_build, so a render never
  * writes the set the GPU may still be reading. */
@@ -213,7 +293,6 @@ typedef struct GpuBufs {
                                     batches start 8-byte aligned */
 } GpuBufs;
 #define GPUBUFS_BYTES ((u32)offsetof(GpuBufs, idx) + (MAX_VERTS + 3u * MAX_BATCHES) * (u32)sizeof(u16))
-#ifdef SA_3D
 /* Stereo 3D: the cut's split vertex buffer of a build set sits right after its GpuBufs, in the same linear allocation
  * (so its offset from the attribute base gb->bg is positive, as the TA arrays' must be): PVR_S3D_CUT_VERTS records,
  * 16-byte aligned. Allocated only when the 3D target exists (g_s3d_split_ok). */
@@ -222,22 +301,23 @@ typedef struct GpuBufs {
 #define S3D_SPLITV(gb) ((PvrVert *)((u8 *)(gb) + S3D_SPLIT_OFS))
 /* Index room kept for the cut in a pair build: its pieces (3 indices each) and the parents (3 each) */
 #define S3D_CUT_IDX ((u32)PVR_S3D_CUT_PIECES * 3u + (u32)PVR_S3D_CUT_TRIS * 3u)
-#endif /* SA_3D */
 static GpuBufs *g_gb[2];
 static int g_build;
 static const PvrVert *g_frame_verts;  /* TA vertex array of the pending frame */
 static const void *g_pend_verts;      /* rendered, not yet presented */
 static const void *g_flight_verts;    /* presented; the GPU may read it until the next FrameBegin */
-#ifndef SA_3D
-static int g_unif_xform, g_unif_kpos, g_unif_fogp, g_unif_octv, g_unif_fogt;
-#else /* SA_3D */
+/* stripidx (ta.h): the same three for the strip arena of a frame drawn by index; NULL: the frame has none */
+static const u32 *g_frame_strips;
+static const void *g_pend_strips, *g_flight_strips;
+static int g_arena_word0;             /* config stripidx=2: how the chip is told of the arena's vertices (cmd_src) */
+static int g_idx_first;               /* the run's first picture by index was drawn (its log line and flush come before it) */
+static inline int stripidx_now(void) { return g_ta_stripidx ? 1 + g_arena_word0 : 0; } /* what is in force, for the log */
 /* Stereo 3D: the vertex array of the pair on the top screen, and whether the TA may have written over it since (a
  * capture asked whether it is busy, or any vertex array was allocated): present_bottom_only draws that pair again
  * with one eye at an unpair only while this is 0. The emulation thread's (the TA's vertex hooks run there). */
 static const void *g_s3d_shown_verts;
 static int g_s3d_touched;
 static int g_unif_xform, g_unif_kpos, g_unif_fogp, g_unif_octv, g_unif_fogt, g_unif_stereo;
-#endif /* SA_3D */
 static float g_xform[4];              /* this frame's shader uniforms */
 static float g_fogt[65][4];
 static float g_xform_set[4], g_fogt_set[65][4], g_dens_set; /* last sent to citro3d */
@@ -258,11 +338,14 @@ static Batch g_hudb[2][HUD_MAX_BATCHES];
 static u32 g_hud_nb[2], g_hud_w[2], g_hud_h[2];
 static u32 g_hud_key[2], g_hud_key_tex[2]; /* per buffer: the bottom pass's content hashes (hud_collect) */
 static int g_hud_build, g_hud_shown = -1, g_hud_draw;
+static u32 g_hud_dark;              /* the bottom screen is black, no fade-in yet (pvr_hud_dark's memory), from the last
+                                     * build to the next */
 static PvrHudInfo g_hud_info;       /* this render's boss gauge and name (hud_classify) */
 /* Per HUD buffer: the boss name drawn instead of the gauge's label (NULL =
  * none; known boss), where (bottom-screen pixels, glyph
- * scale), and the first batch of the fades over the HUD: the name is drawn
- * after the HUD and before them, so a fade darkens it with the HUD. */
+ * scale), and the first batch of the fades over the HUD (g_hud_nb: none):
+ * the boss's and the place's name, the status line and the fps text are drawn
+ * after the HUD and before them, so a fade darkens them with the HUD. */
 static const char *g_hud_name[2];
 static float g_hud_name_x[2], g_hud_name_y[2], g_hud_name_s[2];
 static u32 g_hud_fade_b[2];
@@ -324,6 +407,28 @@ static u32 g_flip_miss;         /* renders in a row whose FB_R_SOF1 was not the 
 static u32 g_fbw[2], g_fbw_sig[2], g_nfbw; /* FB_W_SOF1 of the last two renders the hook saw, newest first, and
                                             * the VRAM page signature (fb_sig) of that buffer at the time */
 u64 g_c3d_flip_ticks;
+static u64 g_flip_t0;           /* the tick the flip that runs began at (the swap: clock of the gpu: line) */
+/* What a top picture is for the screens: the mode it is shown in and why (the log), a pair (its right eye on a target of
+ * its own), in 3D (taken back when the slider goes down), with a HUD, the framebuffer view. */
+typedef struct TopPic {
+    int mode;
+    const char *why;
+    u8 pair, in3d, hud, use_fb;
+} TopPic;
+/* The picture drawn before its turn (config present_early; "drawn early, shown in turn" below) */
+static struct {
+    int on;                     /* it is drawn, or the chip still draws it, and the game has not flipped to it */
+    int lost;                   /* a frame for the bottom screen alone has drawn over the bottom target since */
+    int over;                   /* one was dropped: its targets no longer hold the picture on the top screen */
+    C3D_RenderTarget *left, *right, *bottom; /* what it is drawn on; right, bottom: or NULL */
+    TopPic pic;
+} g_early;
+static int g_early_mode;        /* the config key, 0 where it cannot be */
+static void early_poly(void);
+enum { EARLY_NO_TRY, EARLY_NO_JOB, EARLY_NO_CHIP };
+static int g_early_no;          /* why the held picture was not drawn early the last time it was tried */
+static u32 g_dark_front;        /* g_hud_dark as it was for the picture on the top screen: a frame for the bottom screen
+                                 * alone goes by it */
 static u32 g_pt_ref;
 static u32 g_fog_color; /* PICA order: 0x00BBGGRR */
 
@@ -567,6 +672,15 @@ static void tex_link(Tex *t) {
  * drop the textures not used by the last two renders, except those the
  * frame in flight may still sample (several renders can run between two
  * presents). The pending frame's textures were used by the latest render. */
+/* Linear memory is short: the kept disc files (hle.h gd_keep_open) give theirs back, once. 1: there was some. */
+static int lin_give(void) {
+    void *const m = gd_keep_close();
+    if (!m) return 0;
+    linearFree(m);
+    dc_log("c3d: linear memory short: the kept disc files gave theirs back (free now %luK)\n", (unsigned long)(linearSpaceFree() >> 10));
+    return 1;
+}
+
 static void tex_evict_old(void) {
     g_tex_evictions++;
     for (int i = 0; i < TEX_N; i++)
@@ -626,35 +740,6 @@ static Tex *get_tex_whole(const PvrFrame *f, u32 tcw, u32 tsp) {
     return t;
 }
 
-/* Movie pictures (scan-order YUV) are 512x512 textures of which the movies show 320x448: u to 319.5/512,
- * v to 448/512, clamped (TSP 2091A476). The texels the frame's triangles with this texture can sample:
- * columns [0, *cols) and image rows [0, *rows) of the w x h texture. Bilinear filtering at texel coordinate
- * s = u * w reads texels floor(s - 0.5) and the next one, so s <= umax reaches floor(umax * w) + 1 at most;
- * the region adds one texel to that and is rounded up to whole tiles by the decode (the movies: 328 x 456).
- * A coordinate below 0 reads texel 0 when it is clamped; a triangle without the clamp in U (V) can reach any
- * column (row): then all of them. A frame without such a triangle (scan 0) also gets all. */
-static void yuv_need(const PvrFrame *f, u32 tcw, u32 sz, u32 w, u32 h, int scan, u32 *cols, u32 *rows) {
-    float umax = 0.0f, vmax = 0.0f;
-    int allu = !scan, allv = !scan, any = 0;
-    for (u32 t = 0; scan && t < f->ntris; t++) {
-        const PvrPoly *p = &f->polys[f->tri_poly[t]];
-        if (p->tcw != tcw || (p->tsp & 0x3F) != sz || !((p->isp >> 25) & 1)) continue;
-        any = 1;
-        allu |= !((p->tsp >> 16) & 1);
-        allv |= !((p->tsp >> 15) & 1);
-        const PvrVert *v = &f->verts[t * 3];
-        for (int k = 0; k < 3; k++) {
-            if (!(v[k].u <= umax)) umax = v[k].u;   /* a NaN is not <= either: then it is not below 4096 below */
-            if (!(v[k].v <= vmax)) vmax = v[k].v;
-        }
-    }
-    if (!any || !(umax < 4096.0f) || !(vmax < 4096.0f)) allu = allv = 1;
-    *cols = allu ? w : (u32)(umax * (float)w) + 2;
-    *rows = allv ? h : (u32)(vmax * (float)h) + 2;
-    if (*cols > w) *cols = w;
-    if (*rows > h) *rows = h;
-}
-
 /* Decode a movie picture's region into the slot and flush those texels (its last rows * w * 4 bytes). */
 static int yuv_decode(Tex *slot, const PvrFrame *f, u32 tcw, u32 tsp, u32 cols, u32 rows) {
     if (!pvr_tex_decode_yuv_pica_part(f, tcw, tsp, (u32 *)slot->tex.data, cols, rows)) return 0;
@@ -681,7 +766,7 @@ static Tex *get_tex_body(const PvrFrame *f, u32 tcw, u32 tsp, int scan) {
     }
     int yuv = pvr_tex_yuv_scan(tcw);
     u32 ycols = 0, yrows = 0;
-    if (yuv) yuv_need(f, tcw, sz, (u32)w, (u32)h, scan, &ycols, &yrows);
+    if (yuv) pvr_yuv_need(f, tcw, sz, (u32)w, (u32)h, scan, &ycols, &yrows);
     Tex *slot = NULL;
     for (int i = g_tex_head[tex_bucket(key_tcw, sz)]; i >= 0; i = g_tex[i].hnext) {
         Tex *t = &g_tex[i];
@@ -739,7 +824,7 @@ static Tex *get_tex_body(const PvrFrame *f, u32 tcw, u32 tsp, int scan) {
         /* else: deferral list full, re-upload in place (a one-frame glitch at worst) */
     }
     if (!slot->valid) {
-        if (!tex_init(&slot->tex, w, h, fmt, nlv)) {
+        if (!tex_init(&slot->tex, w, h, fmt, nlv) && !(lin_give() && tex_init(&slot->tex, w, h, fmt, nlv))) {
             tex_evict_old();
             if (!tex_init(&slot->tex, w, h, fmt, nlv) && !(nlv && tex_init(&slot->tex, w, h, fmt, 0))) {
                 if (g_st.tex_fail++ < 8)
@@ -768,7 +853,7 @@ static Tex *get_tex_body(const PvrFrame *f, u32 tcw, u32 tsp, int scan) {
     /* YUV pictures go straight into the texture, the same words as the
      * generic decode + upload (tests/yuv_tex_check.c) at about 8 instead of
      * 62 ARM instructions a texel, and only where this frame's draws can
-     * sample them (yuv_need: 328 x 456 of 512 x 512 in the movies) */
+     * sample them (pvr_yuv_need: 328 x 456 of 512 x 512 in the movies) */
     if (yuv && fmt == GPU_RGBA8 && yuv_decode(slot, f, tcw, tsp, ycols, yrows)) return slot;
     slot->ycols = (u16)w;                           /* the decodes below write every texel */
     slot->yrows = (u16)h;
@@ -858,6 +943,7 @@ static void render_stats(u32 verts, u32 total, u32 drawn) {
 
 static void pvr_c3d_render_inner(const PvrFrame *f);
 static int pvr_c3d_present_inner(int force);
+static void early_drop(void);
 static void rj_join(void);                /* the render job in flight ends and its result is applied (emulation thread) */
 static void rj_render(const PvrFrame *f); /* the render hook's second half */
 void pvr_c3d_render(const PvrFrame *f) {
@@ -899,17 +985,21 @@ void pvr_c3d_render(const PvrFrame *f) {
  * mode does not take while FB_R_SOF1 names a buffer our renders drew; fb_is_render).
  * After two renders in a row that do not follow the double buffering (FB_R_SOF1 is not the previous
  * render's FB_W_SOF1: a display the game fills some other way) renders are not held but shown at the end
- * of their field, as with present=now, until the game flips as above again. */
+ * of their field, as with present=now, until the game flips as above again.
+ * With present_early (the default) the held render may be drawn already when the flip comes ("drawn early, shown in
+ * turn" below): the rules here are the same for it, and showing it is then only a copy. */
 static void flip_at_render(u32 r1, u32 w1) {
     if (r1 != g_pend_w1 && w1 == g_pend_w1) {
+        if (g_early.on) early_drop();
+        else g_pend_verts = g_pend_strips = NULL; /* the TA's again; a deferred release recycles at the next C3D_FrameBegin */
         g_pending = 0;
         g_held = 0;
-        g_pend_verts = NULL; /* the TA's again; a deferred release recycles at the next C3D_FrameBegin */
         g_st.flip_drops++;
         return;
     }
     u64 t0 = svcGetSystemTick();
     u32 where = emu_where_set(EW_C3D_FLIP);
+    g_flip_t0 = t0;
     g_in_flip = 1;
     if (pvr_c3d_present_inner(0)) g_flip_shown = 1;
     g_in_flip = 0;
@@ -933,7 +1023,7 @@ static void pvr_c3d_render_inner(const PvrFrame *f) {
      * render (batches, uniforms, buffers) is touched */
     u32 r1 = PVR_REG(f, 0x005F8050u) & 0x00FFFFFCu, w1 = PVR_REG(f, 0x005F8060u) & 0x00FFFFFCu;
     rj_join(); /* the previous frame's job (render job: first, before any datum of the job is touched; rule 12) */
-    if (g_pending && g_held) flip_at_render(r1, w1);
+    if ((g_pending && g_held) || g_early.on) flip_at_render(r1, w1);
     g_flip_miss = g_nfbw && r1 == g_fbw[0] ? 0 : g_flip_miss + 1;
     g_frame_w = w > 640 ? 640 : w;
     g_frame_h = h > 480 ? 480 : h;
@@ -955,6 +1045,8 @@ static void pvr_c3d_render_inner(const PvrFrame *f) {
     rj_render(f); /* the texture lookups, the HUD's share of the game, then the build: here, or on the render-job worker */
     /* shown at the game's flip (see flip_at_render), or at the end of this field */
     g_held = g_cfg.present && g_flip_miss < 2;
+    g_early_no = EARLY_NO_TRY;
+    g_ta_poly_ask = g_early_mode >= 3 && g_held;
     g_pend_w1 = w1;
     g_pend_field = g_last_render_frame;
 }
@@ -978,34 +1070,18 @@ static GPU_BLENDFACTOR blend_factor(u32 f, int is_src) {
     }
 }
 
-/* The LOD bias for the TSP's "mip-map D adjust" (bits 8-11), in the PICA's 1/256 units (13-bit two's
- * complement, GPUREG_TEXUNIT0_LOD bits 0-12). The field is D in steps of 0.25: 1 = 0.25 ... 4 = 1.00 (normal) ... 15
- * = 3.75, 0 not allowed (KallistiOS dc/pvr.h PVR_MIPBIAS_0_25 .. PVR_MIPBIAS_3_75, PVR_MIPBIAS_NORMAL = 4; the names
- * are those of Sega's documentation). The PVR multiplies its level-selection value D by it, so the level moves by
- * log2(D adjust): bias = log2(n / 4). flycast applies only the values below 1 and doubles them ({0, -4, -2, -1, 0 ...},
- * "rough approximation", core/rend/TexCache.cpp D_Adjust_LoD_Bias). SA: see docs/design/rendering.md "Mip levels" for what it
- * uses. In the trilinear modes (filter 2, 3) bits 8-9 are the blend fraction instead (flycast's trilinear_alpha):
- * no bias there. */
-static const s16 k_dadj_bias[16] = {0, -512, -256, -106, 0, 82, 150, 207, 256, 300, 338, 374, 406, 435, 463, 488};
-
-/* TEXUNIT0's LOD word for a batch: the texture's levels and the bias (0 for a texture without levels). flycast's GL
- * renderer leaves punch-through polygons out of mipmapping; SA draws no textured punch-through polygon in play3b
- * (host SA_TEXSTATS "mipuse:"), so they are treated as the others. flat_lod: the batch's flat-picture bias (Batch,
- * config mipflat; 0 for a 3D polygon), added in every filter mode: it corrects for the target's size, not for D
- * adjust. */
-static inline u32 tex_lod(const Tex *t, u32 tsp, s32 flat_lod) {
-    u32 n = t->tex.maxLevel;
-    if (!n) return 0;
-    s32 bias = ((tsp >> 13) & 3) >= 2 ? 0 : k_dadj_bias[(tsp >> 8) & 15];
-    return ((u32)(bias + flat_lod) & 0x1FFFu) | n << 16;
-}
+/* TEXUNIT0's LOD word for a batch: the texture's levels and the bias, the TSP's D adjust and the batch's own for the
+ * target's size (Batch.flat_lod; core/video/pvr_picflat.h pvr_lod_word). flycast's GL renderer leaves punch-through polygons out
+ * of mipmapping; SA draws no textured punch-through polygon in play3b (host SA_TEXSTATS "mipuse:"), so they are treated
+ * as the others. */
+static inline u32 tex_lod(const Tex *t, u32 tsp, s32 flat_lod) { return pvr_lod_word(t->tex.maxLevel, tsp, flat_lod); }
 
 /* the mip filter: the PVR's point and bilinear modes sample one level per pixel (NEAREST); its trilinear passes
  * (filter 2, 3) blend two (LINEAR) */
 static inline GPU_TEXTURE_FILTER_PARAM tex_mip_filter(u32 tsp) { return ((tsp >> 13) & 3) >= 2 ? GPU_LINEAR : GPU_NEAREST; }
 
 /* What bind_tex's texture state depends on (the batch caches compare it): filter, clamp and flip bits, D adjust, the
- * flat-picture bias */
+ * bias for the target's size */
 static inline u32 tex_bind_key(const Batch *b) {
     return ((b->tsp >> 13) & 0x3F) | ((b->tsp >> 8) & 15) << 6 | ((u32)(u16)b->flat_lod << 16);
 }
@@ -1196,7 +1272,9 @@ static inline int cut_soft(const Batch *b) { return b->cut && g_cfg.tcut == 1; }
  * pending (rendered, not presented) or the in-flight frame is "busy": the
  * TA then captures into another one, and released busy arrays wait in
  * g_vdefer until present() has seen the GPU finish. Idle arrays are kept in
- * a small pool, so in steady state nothing is allocated. */
+ * a small pool, so in steady state nothing is allocated.
+ * The TA's strip arenas (stripjob, stripidx; g_ta_strip_block bytes each) come
+ * from here too. One that a frame drawn by index reads is busy as an array is. */
 #define VPOOL_N 6
 #define VDEFER_N 32
 static void *g_vpool[VPOOL_N], *g_vdefer[VDEFER_N];
@@ -1214,24 +1292,24 @@ static void vpool_put(void *p) {
     else vert_free(p);
 }
 
-#ifndef SA_3D
-static int vert_busy(const void *p) { return p && (p == g_pend_verts || p == g_flight_verts); }
-#else /* SA_3D */
 static int vert_busy(const void *p) {
     if (UNLIKELY(p == g_s3d_shown_verts)) g_s3d_touched = 1; /* a capture into the pair's context, or its release */
-    return p && (p == g_pend_verts || p == g_flight_verts);
+    return p && (p == g_pend_verts || p == g_flight_verts || p == g_pend_strips || p == g_flight_strips);
 }
-#endif /* SA_3D */
+
+/* A pooled block of s bytes for a request of n: arenas and vertex arrays do not take each other's (an array's size is
+ * 344 KB times a power of two), so that each kind has the blocks it needs and no more. */
+static inline int vert_fits(u32 s, u32 n) {
+    return s >= n && (s - g_ta_strip_block < 4096u) == (n == g_ta_strip_block);
+}
 
 static void *vert_alloc(size_t bytes) {
-#ifdef SA_3D
     g_s3d_touched = 1; /* stereo 3D: the TA is capturing (and a texture may be evicted below) */
-#endif /* SA_3D */
     int best = -1;
     u32 best_size = 0;
     for (u32 i = 0; i < g_nvpool; i++) {
         u32 s = linearGetSize(g_vpool[i]);
-        if (s >= bytes && (best < 0 || s < best_size)) { best = (int)i; best_size = s; }
+        if (vert_fits(s, bytes) && (best < 0 || s < best_size)) { best = (int)i; best_size = s; }
     }
     if (best >= 0) {
         void *p = g_vpool[best];
@@ -1242,8 +1320,9 @@ static void *vert_alloc(size_t bytes) {
     if (!p) { /* drop the pool, then old textures */
         while (g_nvpool) vert_free(g_vpool[--g_nvpool]);
         p = linearAlloc(bytes);
+        if (!p && lin_give()) p = linearAlloc(bytes);
     }
-    if (!p) {
+    if (!p && bytes != g_ta_strip_block) { /* (no texture goes for an arena: without one the triangles are made as ever) */
         tex_evict_old();
         p = linearAlloc(bytes);
     }
@@ -1254,7 +1333,6 @@ static void *vert_alloc(size_t bytes) {
     return p; /* NULL: the TA logs it and drops the triangles */
 }
 
-#ifdef SA_3D
 /* p's release was asked while it was busy: it waits in g_vdefer (recycled at the next C3D_FrameBegin) */
 static int vert_deferred(const void *p) {
     for (u32 i = 0; i < g_nvdefer; i++)
@@ -1262,7 +1340,6 @@ static int vert_deferred(const void *p) {
     return 0;
 }
 
-#endif /* SA_3D */
 static void vert_release(void *p) {
     if (!p) return;
     if (!vert_busy(p)) vpool_put(p);
@@ -1274,7 +1351,7 @@ static void vert_release(void *p) {
 static void vert_recycle(void) {
     u32 n = 0;
     for (u32 i = 0; i < g_nvdefer; i++) {
-        if (g_vdefer[i] == g_pend_verts) g_vdefer[n++] = g_vdefer[i];
+        if (g_vdefer[i] == g_pend_verts || g_vdefer[i] == g_pend_strips) g_vdefer[n++] = g_vdefer[i];
         else vpool_put(g_vdefer[i]);
     }
     g_nvdefer = n;
@@ -1313,10 +1390,8 @@ static void gpu_uniforms_upload(void) {
 #define RJ_MAX_POLYS (64u * 1024u)
 typedef struct RjJob RjJob;
 
-#ifdef SA_3D
 #include "s3d_cutwork.h" /* S3dWork: the cut's working memory (one per build target) */
 
-#endif /* SA_3D */
 typedef struct RjTarget {          /* where a build writes: the renderer's buffers, or the verify mode's shadow */
     Batch *batches;                /* MAX_BATCHES */
     GpuBufs *gb;                   /* index buffer and background quad */
@@ -1324,11 +1399,9 @@ typedef struct RjTarget {          /* where a build writes: the renderer's buffe
     Batch *hudb;                   /* HUD_MAX_BATCHES */
     u8 *hud_flags;                 /* RJ_MAX_POLYS */
     PvrHudInfo *hud_info;
-#ifdef SA_3D
     u8 *s3d_cls;                   /* RJ_MAX_POLYS: the stereo class of every polygon (written only when RjJob.s3d) */
     S3dWork *s3d_work;             /* the cut's working memory (NULL: no cut) */
     PvrVert *s3d_splitv;           /* the build set's split vertex buffer (S3D_SPLITV; the shadow's own; NULL: no cut) */
-#endif /* SA_3D */
     u8 *pic_memo;                  /* RJ_MAX_POLYS: poly_vtx's verdicts, cleared per build while mipflat or tcut acts */
     int flush;                     /* flush what was written (the shadow does not) */
 } RjTarget;
@@ -1337,9 +1410,11 @@ typedef struct RjResult {          /* what a build reports; the emulation thread
     int ok;                        /* 0: the draw order could not be made (no memory): the frame is dropped */
     int async;                     /* the build runs on the worker: the TA's vertex array is flushed through the GSP */
     u32 total, nbatches, nidx, drawn;
+    int by_index;                  /* stripidx: the batches of the arena's strips (Batch.src) */
     u32 hud_polys, hud_nb, hud_nv, hud_w, hud_h, hud_fade_b;
     u32 hud_under_nb;              /* the HUD buffer's batches up to the menu picture's last (g_hud_under_nb) */
     u32 hud_race;                  /* hud=bottom: the game's race display found in this render (PvrHudInfo.race) */
+    u32 hud_dark;                  /* pvr_hud_dark's memory after this render, for the next post */
     const char *hud_name;
     float hud_name_x, hud_name_y, hud_name_s;
     u32 pt_ref, fog_color;
@@ -1347,7 +1422,6 @@ typedef struct RjResult {          /* what a build reports; the emulation thread
     float xform[4], fogt[65][4];
     u32 order_crc;                 /* verify only */
     u32 hud_key, hud_key_tex;      /* the bottom HUD pass's content (hud_collect): all of it / textures and UVs only */
-#ifdef SA_3D
     u32 s3d_moved;                 /* stereo: the batches i >= 1 with indices whose class moves (not SCREEN); 0 when not
                                       classified, and then the frame is drawn with one eye */
     /* stereo 3D (only when RjJob.s3d): the Zc the vectors and the cut use (the look's, or the focus's), the
@@ -1362,10 +1436,10 @@ typedef struct RjResult {          /* what a build reports; the emulation thread
     float s3d_cut_eps_px;
     u32 s3d_cullkept;              /* hardware test: translucent triangles in the order that only the margin kept */
     u64 ticks_s3d;                 /* the class pass, the focus and the cut's two passes (not the batch loop's share) */
-#endif /* SA_3D */
-    /* configs mipflat and tcut (poly_pic): batches made with the flat-picture bias / as cut-outs, polygon starts whose
-     * header asked for a vertex rule, polygons whose vertices were scanned (once each per render: pic_memo) */
-    u32 pic_flat, pic_cut, pic_tests, pic_scans;
+    /* configs mipflat and tcut (poly_pic): batches made with the flat-picture bias / with a leftover D adjust set back
+     * to normal (pvr_pic_tsp) / as cut-outs, polygon starts whose header asked for a vertex rule, polygons whose
+     * vertices were scanned (once each per render: pic_memo) */
+    u32 pic_flat, pic_dadj, pic_cut, pic_tests, pic_scans;
     /* not part of the picture (the shadow's memcmp still compares them, except the ticks and flush counters it clears): */
     u32 hud_fit_mask;             /* hud=bottom: the kinds the guard moved inside the bottom screen (PvrHudInfo.fit_mask) */
     s32 hud_fit_level;
@@ -1388,22 +1462,27 @@ struct RjJob {
     u32 frame_w, frame_h;
     int build, hud_build;          /* g_build, g_hud_build at the post */
     int hud;                       /* 0 none, 1 classify (hud=off), 2 classify and collect (hud=bottom) */
+    float hud_top;                 /* hud 0 (the HUD on the top picture): config hud_top_scale / 100, > 1 draws it
+                                    * larger (hud_top_scale below, core/game/pvr_hud_top.h); 1 today's size */
     /* snap.menus: the game's menu picture is wanted on the bottom screen too (any HUD mode; bottom_c3d_game_bg), and
      * the game is in its menus; then the frame is classified and its picture collected whatever j->hud says */
     int under_dim;                 /* config bottom_dim (percent) for the picture's colour */
+    int dim;                       /* a level or a field, any HUD mode: the bottom screen goes dark with the top one
+                                    * (pvr_hud_dark), so the frame is classified for its fades */
+    u32 hud_dark;                  /* pvr_hud_dark's memory before this render */
     int order_here;                /* the build makes the draw order (ta.h, g_ta_job_deferred) */
+    int by_index;                  /* stripidx: this frame is drawn by index (ta_frame_by_index gave an arena at the post) */
     int verify;
     int text_filter;               /* g_cfg.text_filter at the post */
-#ifdef SA_3D
     /* stereo 3D, set at the post (rj_render): classify the polygons (the strength was above 0), the game's menus
-     * (pvr_hud_menus(), a RAM read), zn of the rule (pvr_s3d_zn of the configured pop-out and Zc), additive near
-     * layers at infinity (config stereo_glow), FRONT moves (config stereo_pop and stereo_flat both above 0; else
-     * FRONT polygons are SCREEN, so that a frame of them alone stays a one-eye frame) */
+     * (pvr_hud_menus(), a RAM read), zn of the rule (pvr_s3d_zn_eff of the configured pop-out, the full strength and
+     * Zc), additive near layers at infinity (config stereo_glow), FRONT moves: never in the game (no pop-out), so FRONT
+     * polygons are SCREEN and a frame of them alone stays a one-eye frame */
     int s3d, s3d_menus, s3d_glow, s3d_front;
     float s3d_zn;
     /* set at the post (s3d_post; docs/design/stereo-3d.md): the sun rule may act (a sun level, no
      * event), the Sky Chase cursor's rule (stereo_cursor), the look's Zc (final: the menus' 40 included) and P; the
-     * cut (stereo_split) with the Depth step's full strength, its error (stereo_split_eps / 100) and the picture's
+     * cut (stereo_split) with the full strength, its error (stereo_split_eps / 100) and the picture's
      * width on the 400-pixel screen; the focus (stereo_focus): its state in, dynamic, hold, key, fields since the last
      * post */
     int s3d_sun, s3d_cursor, s3d_split, s3d_focus, s3d_fdyn, s3d_fhold;
@@ -1414,12 +1493,21 @@ struct RjJob {
      * it, max(W, 640) as ta_cull.h has it (0: no margin), so that the bottom screen's HUD collects only what a 2D frame
      * keeps (hud_collect) */
     u32 s3d_cull_wb;
-#endif /* SA_3D */
     s16 flat_lod;                  /* config mipflat: the flat-picture bias of this frame's target (pic_flat_lod) */
+    s16 sharp_lod;                 /* config texsharp: every other polygon's bias on that target (pic_sharp_lod) */
+    int flat_tsp;                  /* config mipflat with levels (mips 1), whatever the target (flat_lod is 0 on the
+                                    * supersampled one): an item box's picture goes through pvr_pic_tsp */
     int tcut;                      /* g_cfg.tcut at the post */
     RjTarget tgt;
     RjResult res;
     u64 e_tex_ticks;               /* the emulation thread's lookup time of this frame (sampled, see TEX_TIMED) */
+#if HWTEST
+    /* the measuring key keymix, 0 without it: the clock is read for this job; the kind of extra work at its start (core
+     * extrawork.h), as it was at the post; the field it was posted in; the extra work's ticks and the whole job's */
+    int timed;
+    u32 extra, field;
+    u64 extra_ticks, job_ticks;
+#endif
 };
 
 /* The job's cache flush (c3d_flush.h without its globals: rule 11). own: written by the flushing thread. A range
@@ -1445,10 +1533,10 @@ static void rj_flush(RjResult *r, const void *p, u32 n, int own) {
 #endif
 }
 
-#ifdef SA_3D
 /* ---- stereo 3D: the emulation thread's state (the job part may not name it: c3d_job_part.h) ---------------------- */
 static PvrS3dFilter g_s3d_filter;      /* the slider's strength filter */
 static float g_s3d_slider;             /* the last slider reading, clamped to 0..1 (the log) */
+static int g_s3d_slider_on;            /* pvr_s3d_slider_px's state: the slider above its bottom (with hysteresis) */
 static int g_s3d_job, g_s3d_menus_job; /* the applied job was classified (RjJob.s3d), and its menus flag */
 static u32 g_s3d_moved;                /* ... and its RjResult.s3d_moved */
 /* draw_frame_gpu: 0 a frame with one eye (draw_batches_raw, main's words); in a pair -1 the left eye (its batch words
@@ -1463,19 +1551,20 @@ static struct {
     u32 *s0, *s1;          /* the left eye's batch words S of the pair being drawn: [s0, s1) */
     int list;              /* the pair's way (config stereo_list at its present): 0 two loops, 1 copy, 2 loop + compare */
     u32 keep;              /* the words kept after the pair for the bottom pass (BOTTOM_CMD_WORDS and the extra) */
-    int lcd;               /* the LCD mode last given to gfxSet3D: 0 2D (libctru's at the start), 1 3D */
-    u32 shown_renders;     /* g_renders when the pair on the top screen was presented */
+    u32 shown_renders;     /* g_renders when the picture in 3D on the top screen was presented */
     u32 cmp_pairs, cmp_bad; /* stereo_list 2: pairs whose two loops were compared, and those that differed */
     u32 copy_short;        /* copies refused for lack of room (never expected: s3d_pair.h) */
     u32 redraws;           /* unpairs drawn again with one eye */
     S3dGuard guard;        /* s3d_guard.h; the SD card: s3d_guard_do */
     int guard_logged;      /* the guard's start line was written */
-} g_s3e; /* lcd 0: libctru starts in 2D mode (gfxInitDefault), so a 2D session never calls gfxSet3D */
+} g_s3e;
 static u32 *g_s3d_left_lim;            /* the left eye's last command word */
 static u32 g_s3d_stop;                 /* the batch index where the left eye stopped; the right eye stops there too */
-static int g_s3d_pair_shown;           /* the top screen shows a pair */
-static int g_s3d_lcd;                  /* the LCD mode of the last top frame (the s3d: lines) */
-static u32 g_s3d_lines;                /* s3d: lines written (at most 40 a run) */
+static int g_s3d_pair_shown;           /* the top screen shows a pair, or (at 800 dots) any picture in 3D mode: taken back
+                                        * when the strength goes to 0 while nothing new is rendered */
+static int g_s3d_lcd;                  /* the strength was above 0 at the last top frame (the s3d: on and off lines) */
+static u32 g_s3d_lines;                /* s3d: on and off lines written (at most 40 a run) */
+static S3dDwell g_s3d_dwell;           /* the hold at the slider's bottom end, at 800 dots (s3d_plan.h s3d_dwell) */
 static int g_s3d_first_pair;           /* the run's first pair was drawn (its log line and flush come before it) */
 static int g_s3d_prev_pair;            /* the frame submitted last was a pair: the next GPU sample is its */
 static float g_s3d_prev_px;
@@ -1485,6 +1574,7 @@ static int g_s3d_split_ok;             /* the split buffers (after each GpuBufs)
 static S3dWork *g_s3d_work;            /* the renderer's build's (the verify shadow has its own) */
 static u32 g_s3d_nsplit;               /* the applied build's batches of pieces and parents (RjResult.s3d_nsplit) */
 static float g_s3d_zc_job, g_s3d_pop_job; /* ... the Zc and P its classes and cut were made for (the present's vectors) */
+static float g_s3d_sfull_job;           /* ... and the full strength its cut and P were made for (pvr_s3d_present_px) */
 static float g_s3d_post_px;            /* the strength sampled at this STARTRENDER's cull hook (s3d_cull_xpad) ... */
 static int g_s3d_post_have;            /* ... and that the post may take it (once) */
 static float g_s3d_cull_last;          /* the last margin given (the s3d2: line) */
@@ -1492,24 +1582,22 @@ static float g_s3d_cull_w;             /* the render area's width the last margi
 static int g_s3d_resumed;              /* the app's Menu closed since the last post (pvr_c3d_s3d_menu_closed) */
 static struct {                        /* the look and the focus between posts (s3d_post) */
     PvrS3dLookState st;
-    int look;                          /* the look st belongs to (-1: none yet) */
     SceneCtx sc;                       /* the scene classifier's results latch, stepped once per post */
     int sc_init, have;
     u64 tick;                          /* the previous post's time (the look's dt) */
     u32 field;                         /* the previous post's field (the focus's clock) */
     PvrS3dFocusState fst;              /* the focus's state (the job steps a copy, rj_apply takes it back) */
     PvrS3dLook lk;                     /* the last post's look (the s3d2: line) */
-} g_s3p = {.look = -1};
+} g_s3p;
 static struct {                        /* the s3d2: line's second (pvr_c3d_s3d_line) */
     u32 posts, builds, cut, raised, gaveup, tris, tris_max, pieces, nv_max, nb_max, late, over, drop, nsplit_max;
     u32 focus_pulls, kind_last, cullkept, cullmis;
     float eps_max, zc_min, zc_max, zc_sum, d_last;
     u64 ticks_sum, ticks_max;
 } g_s3s;
-static void s3d_guard_start(void);     /* the guard's file at the start (after pvr_c3d_stereo_off) */
+static void s3d_guard_start(void);     /* the guard's file at the start (s3d_arm) */
 static void s3d_guard_stuck(u32 ms);   /* a pair on the GPU too long (before present_bottom_only) */
 
-#endif /* SA_3D */
 #include "c3d_job_part.h"
 /* ---- the job part begins ------------------------------------------------------------------------------ */
 
@@ -1521,7 +1609,7 @@ typedef struct TexMemo { Tex *tex; u32 tcw, sz; int cand; } TexMemo; /* the last
  * textured, Gouraud, packed colour, 32-bit UVs (PCW 0x828C000A), point sampling (TSP filter 0: the game asks for it;
  * the intro's story-text pages have the same PCW and picture format but ask for bilinear and are drawn scaled), of a
  * scan-order ARGB1555 picture (TCW pixel format 0, scan order, not strided, not VQ, not mipmapped). No vertices
- * needed, so the emulation thread can ask this before the render job has decoded them (ta_defer). */
+ * needed, so the emulation thread can ask this before the render job has made them (ta_defer, stripjob). */
 static inline int text_cand(const PvrPoly *pp) {
     return pp->list == PVR_LIST_TRANS && ((pp->isp >> 25) & 1) && (pp->pcw & 0xE000007Fu) == 0x8000000Au &&
            (pp->tcw & 0xFE000000u) == 0x04000000u && !((pp->tsp >> 13) & 3);
@@ -1573,8 +1661,10 @@ static int text_quad(const PvrFrame *f, u32 pi, TextDbg *d) {
 
 /* ---- flat pictures (config mipflat) and cut-out cards (config tcut) ----------------------------------------------
  * Two rules that need a polygon's vertices, not only its header words; docs/design/rendering.md "Flat pictures" and
- * "Cut-out cards". Both act only while their config does (j->flat_lod, j->tcut); off, poly_batch is what it was. */
-#define PIC_FLAT 0x01u   /* every vertex at one depth (1/w): screen-parallel, what the game draws in 2D */
+ * "Cut-out cards". Both act only while their config does (j->flat_lod and j->flat_tsp, j->tcut); off, poly_batch is
+ * what it was. */
+#define PIC_FLAT 0x01u   /* every vertex at one depth (1/w, core/video/pvr_picflat.h): screen-parallel, what the
+                          * game draws in 2D */
 #define PIC_OPAQUE 0x02u /* every vertex alpha 0xFF */
 
 /* The vertex verdicts `need` (PIC_FLAT, PIC_OPAQUE) of polygon pi; its triangles are contiguous (tri_poly is
@@ -1592,7 +1682,7 @@ static __attribute__((noinline)) u32 poly_vtx(const RjJob *j, RjResult *r, u32 p
          * polygon's first look ends here, without the search) */
         const PvrVert *q = &f->verts[tr * 3];
         for (int k = 0; k < 3; k++) {
-            if (q[k].z != q[0].z) v &= ~PIC_FLAT;
+            if (!pvr_pic_one_depth(q[k].z, q[0].z)) v &= ~PIC_FLAT;
             if ((q[k].col >> 24) != 0xFFu) v &= ~PIC_OPAQUE;
         }
     }
@@ -1611,7 +1701,7 @@ static __attribute__((noinline)) u32 poly_vtx(const RjJob *j, RjResult *r, u32 p
     for (u32 t = lo; v && t < f->ntris && f->tri_poly[t] == pi; t++) {
         const PvrVert *q = &f->verts[t * 3];
         for (int k = 0; k < 3; k++) {
-            if (q[k].z != z) v &= ~PIC_FLAT;
+            if (!pvr_pic_one_depth(q[k].z, z)) v &= ~PIC_FLAT;
             if ((q[k].col >> 24) != 0xFFu) v &= ~PIC_OPAQUE;
         }
     }
@@ -1637,21 +1727,28 @@ static inline int poly_cut_hdr(const PvrPoly *pp) {
     return (tsp >> 20) & 1 ? 2 : 1;
 }
 
-/* What the two rules make of polygon pi: *flat the flat-picture bias (a translucent, textured polygon with a
- * mip-mapped texture, TCW bit 31, all at one depth; 3D polygons keep the GPU's own level), *cut the cut-out flag.
+/* What the two rules make of polygon pi: for a flat picture (a translucent, textured polygon with a mip-mapped texture,
+ * TCW bit 31, all at one depth) *flat the flat-picture bias, and for an item box's picture *tsp its TSP word without a
+ * level setting left over from the last model (pvr_pic_tsp); *cut the cut-out flag. 3D polygons keep the GPU's level, or
+ * the one config texsharp gives them all (RjJob.sharp_lod: *flat as it came).
  * The flat rule looks at the translucent list only: the game draws its 2D pictures and sprites there (on the PC
  * replays of the item-box and the trees recordings 4,905 of 4,909 and 4,449 of 4,449 flat batches), and leaving out
- * the opaque world halves the polygons it tests. */
+ * the opaque world halves the polygons it tests. Where the bias is 0 only an item picture with a leftover is tested. */
 static __attribute__((noinline)) void poly_pic(const RjJob *j, RjResult *r, const PvrPoly *pp, u32 pi, u32 tr,
-                                               s16 *flat, u8 *cut) {
+                                               s16 *flat, u32 *tsp, u8 *cut) {
     if (!((pp->isp >> 25) & 1)) return;
-    const int want_flat = j->flat_lod && pp->list == PVR_LIST_TRANS && (pp->tcw >> 31);
+    const int mip = pp->list == PVR_LIST_TRANS && (pp->tcw >> 31);
+    const u32 own = mip && j->flat_tsp ? pvr_pic_tsp(pp->pcw, pp->tsp, j->f->verts[tr * 3].z) : pp->tsp;
+    const int want_flat = mip && (j->flat_lod || own != pp->tsp);
     const int want_cut = j->tcut ? poly_cut_hdr(pp) : 0;
     if (!want_flat && !want_cut) return;
     r->pic_tests++;
     const u32 need = (want_flat ? PIC_FLAT : 0u) | (want_cut == 2 ? PIC_OPAQUE : 0u);
     const u32 v = need ? poly_vtx(j, r, pi, tr, need) : 0;
-    if (want_flat && (v & PIC_FLAT)) *flat = j->flat_lod;
+    if (want_flat && (v & PIC_FLAT)) {
+        *flat = j->flat_lod;
+        *tsp = own;
+    }
     if (want_cut == 1 || (want_cut == 2 && (v & PIC_OPAQUE))) *cut = 1;
 }
 
@@ -1662,19 +1759,14 @@ static __attribute__((noinline)) void poly_pic(const RjJob *j, RjResult *r, cons
 static __attribute__((noinline)) Batch *poly_batch(const RjJob *j, RjResult *r, u32 pi, u32 tr, Batch *b, u32 n,
                                                    u32 base, TexMemo *tm) {
     const PvrPoly *pp = &j->f->polys[pi];
-#ifdef SA_3D
     /* the stereo class (0 when the frame is not classified: no batch is split, the table is as without stereo) */
     const u8 cls = !j->s3d ? (u8)PVR_S3D_SCREEN : pi < RJ_MAX_POLYS ? j->tgt.s3d_cls[pi] : (u8)PVR_S3D_WORLD;
-#endif /* SA_3D */
-    s16 flat = 0;
+    s16 flat = j->sharp_lod; /* what no flat picture's rule changes: 0 without texsharp */
     u8 cut = 0;
-    if (j->flat_lod | j->tcut) poly_pic(j, r, pp, pi, tr, &flat, &cut);
-    if (b && pp->isp == b->isp && pp->tsp == b->tsp && pp->tcw == b->tcw && pp->list == b->list && b->cut == cut &&
-#ifndef SA_3D
-        b->flat_lod == flat)
-#else /* SA_3D */
+    u32 tsp = pp->tsp; /* the batch's word: compared and stored, so every path that draws the batch has it */
+    if (j->flat_lod | j->flat_tsp | j->tcut) poly_pic(j, r, pp, pi, tr, &flat, &tsp, &cut);
+    if (b && pp->isp == b->isp && tsp == b->tsp && pp->tcw == b->tcw && pp->list == b->list && b->cut == cut &&
         b->flat_lod == flat && cls == b->s3d)
-#endif /* SA_3D */
         return b;
     if (r->nbatches >= MAX_BATCHES) return NULL;
     if (b) b->count = n - b->first;
@@ -1683,16 +1775,15 @@ static __attribute__((noinline)) Batch *poly_batch(const RjJob *j, RjResult *r, 
     b->count = 0;
     b->base = base;
     b->isp = pp->isp;
-    b->tsp = pp->tsp;
+    b->tsp = tsp;
     b->tcw = pp->tcw;
     b->list = pp->list;
-#ifdef SA_3D
     b->s3d = cls; /* on every new batch: the table is reused, never cleared */
     b->s3dv = 0;
-#endif /* SA_3D */
     b->cut = cut;
     b->flat_lod = flat;
-    r->pic_flat += flat != 0;
+    r->pic_flat += flat != j->sharp_lod;
+    r->pic_dadj += tsp != pp->tsp;
     r->pic_cut += cut;
     b->ofs = ((pp->isp >> 24) & 1) && ((pp->isp >> 25) & 1);
     int cand = j->text_filter && text_cand(pp);
@@ -1767,6 +1858,30 @@ static void hud_extra(const RjJob *j, const RjResult *r, PvrVert *out, Batch *bs
     }
 }
 
+/* The bottom screen dark with the top one where no fade of the game's is copied (pvr_hud_dark): black of this alpha over
+ * the whole bottom screen, as the game's own fade polygons lie over the HUD; appended at out[*nv] / bs[*nb]. */
+static void hud_black(const RjJob *j, const RjResult *r, u32 alpha, PvrVert *out, Batch *bs, u32 *nv, u32 *nb) {
+    if (*nb == HUD_MAX_BATCHES || *nv + 6 > HUD_MAX_TRIS * 3) return;
+    Batch *b = &bs[(*nb)++];
+    memset(b, 0, sizeof(*b));
+    b->first = *nv;
+    b->count = 6;
+    b->isp = 0xE4000000u; /* depth always, no z write, no texture */
+    b->tsp = 0x94900000u; /* SRC_ALPHA, INV_SRC_ALPHA, no fog, the vertices' alpha */
+    b->list = PVR_LIST_TRANS;
+    batch_gpu_state(b, r->pt_ref);
+    static const u8 kx[6] = {0, 1, 0, 0, 1, 1}, ky[6] = {0, 0, 1, 1, 0, 1};
+    for (int k = 0; k < 6; k++) {
+        PvrVert *o = &out[(*nv)++];
+        o->x = kx[k] ? (float)j->frame_w : 0.0f;
+        o->y = ky[k] ? (float)j->frame_h : 0.0f;
+        o->z = 1.0f;
+        o->u = o->v = 0.0f;
+        o->col = alpha << 24;
+        o->ofs = 0;
+    }
+}
+
 /* The game's menu picture on the bottom screen: its colour times config bottom_dim (the Brightness row). */
 static u32 under_col(u32 c, int dim) {
     if (dim >= 100) return c;
@@ -1812,13 +1927,14 @@ static void hud_synth(const RjJob *j, const RjResult *r, const PvrHudInfo *hi, P
  * order) into the HUD buffer, placed for the bottom screen; with a
  * boss name (known boss) without the gauge's label, and the
  * name's place for the bottom pass. The extra sprites (hud_extra) go before
- * the fades. count = 0: the frame has no HUD polygons (only the extras).
+ * the fades. count = 0: no HUD polygons go to this screen (only the extras). dark: black of this alpha over all of it
+ * (pvr_hud_dark), where the game's own fades are not copied. The first fade, or that black, begins a batch
+ * (r->hud_fade_b): the names, the status line and the fps text are drawn before it (draw_hud).
  * In the game's menus (hi->under, hi->nsynth) the walk covers the whole draw order: the menu picture's tiles
  * (PVR_HUD_UNDER, often opaque) are copied where they come, at their own place, and the title's mesh
  * (PVR_HUD_MESH) becomes its eight quads at its first triangle, its logo (PVR_HUD_UNDER) following; PVR_HUD
  * polygons only with the HUD on this screen (j->hud 2). Without them (levels, fields) the walk covers only the
  * translucent list. */
-#ifdef SA_3D
 /* Stereo: all corners beyond the left or the right edge of a frame without the side margin (ta_cull.h's test at
  * m = 0; wb its right edge's bits). Only for triangles in the order, which passed the margin's test (the top and the
  * bottom are the same in both). */
@@ -1828,32 +1944,27 @@ static inline int s3d_cull_side(const PvrVert *v, u32 wb) {
            (ta_cull_above(x0, wb) && ta_cull_above(x1, wb) && ta_cull_above(x2, wb));
 }
 
-#endif /* SA_3D */
-static void hud_collect(const RjJob *j, RjResult *r, const u8 *fl, const PvrHudInfo *hi, u32 count) {
+static void hud_collect(const RjJob *j, RjResult *r, const u8 *fl, const PvrHudInfo *hi, u32 count, u32 dark) {
     const PvrFrame *f = j->f;
     const RjTarget *t = &j->tgt;
     PvrVert *out = t->hudv;
     Batch *bs = t->hudb;
     u32 nb = 0, nv = 0, cur = 0xFFFFFFFFu, fade_b = 0xFFFFFFFFu, under_nb = 0;
     Batch *b = NULL;
-    int name = pvr_hud_name_shown(hi), extra_done = 0, synth_done = 0;
+    int name = j->hud == 2 && pvr_hud_name_shown(hi), extra_done = 0, synth_done = 0;
     const int pic = hi->under || hi->nsynth;
     u32 i0 = f->n_opaque + f->n_punch, i1 = count ? i0 + f->n_trans : i0;
     if (UNLIKELY(pic)) {
         i0 = 0;
         i1 = f->n_opaque + f->n_punch + f->n_trans;
     }
-#ifdef SA_3D
     const u32 t0 = f->n_opaque + f->n_punch; /* the translucent range: the one the draw order culls */
-#endif /* SA_3D */
     for (u32 i = i0; i < i1 && nv + 3 <= HUD_MAX_TRIS * 3; i++) {
         u32 tr = f->order[i], pi = f->tri_poly[tr];
         u8 m = fl[pi];
         if (!(m & (PVR_HUD | PVR_HUD_MIRROR | PVR_HUD_UNDER | PVR_HUD_MESH))) continue;
-#ifdef SA_3D
         if (UNLIKELY(j->s3d_cull_wb) && i >= t0 && s3d_cull_side(&f->verts[tr * 3], j->s3d_cull_wb))
             continue; /* a pair frame's order: only the side margin kept it, a 2D frame leaves it out */
-#endif /* SA_3D */
         if (UNLIKELY(m & PVR_HUD_MESH)) { /* the title's quads instead of the mesh */
             if (!synth_done && nv + 6 * PVR_HUD_TILES <= HUD_MAX_TRIS * 3) {
                 hud_synth(j, r, hi, out, bs, &nv, &nb);
@@ -1874,8 +1985,7 @@ static void hud_collect(const RjJob *j, RjResult *r, const u8 *fl, const PvrHudI
                 extra_done = 1;
                 b = NULL;
             }
-            /* with a name, the first fade starts a batch (the name goes before it) */
-            int fade1 = name && (m & PVR_HUD_MIRROR) && fade_b == 0xFFFFFFFFu;
+            const int fade1 = (m & PVR_HUD_MIRROR) && fade_b == 0xFFFFFFFFu;
             if (!b || fade1 || pp->isp != b->isp || pp->tsp != b->tsp || pp->tcw != b->tcw) {
                 if (nb == HUD_MAX_BATCHES) break;
                 if (fade1) fade_b = nb;
@@ -1902,6 +2012,10 @@ static void hud_collect(const RjJob *j, RjResult *r, const u8 *fl, const PvrHudI
         if (UNLIKELY(m & PVR_HUD_UNDER)) under_nb = nb;
     }
     if (!extra_done) hud_extra(j, r, out, bs, &nv, &nb);
+    if (dark) {
+        if (fade_b == 0xFFFFFFFFu) fade_b = nb;
+        hud_black(j, r, dark, out, bs, &nv, &nb);
+    }
     r->hud_under_nb = under_nb;
     r->hud_nb = nb;
     r->hud_nv = nv;
@@ -1959,10 +2073,17 @@ static void hud_collect(const RjJob *j, RjResult *r, const u8 *fl, const PvrHudI
     if (nv && t->flush) rj_flush(r, out, nv * sizeof(PvrVert), 1);
 }
 
+/* hud_classify classifies the frame: the HUD leaves the top picture, the game's menu picture is wanted, or the bottom
+ * screen goes dark with the top one. */
+static int hud_wanted(const RjJob *j) {
+    return j->hud || j->snap.menus || j->dim;
+}
+
 /* Classify the frame's polygons; NULL = nothing leaves the top picture.
- * hud=top: not even classified (j->hud 0). hud=off: the HUD leaves the top picture
+ * hud=top (j->hud 0): the HUD stays there. hud=off: it leaves the top picture
  * and is not drawn anywhere (j->hud 1). In the game's menus with the menu picture wanted (j->snap.menus) the
- * frame is classified in every mode and the picture collected; the HUD still leaves the top only with j->hud. */
+ * frame is classified in every mode and the picture collected; in a level or a field (j->dim) also in every mode, for
+ * the bottom screen's darkness; the HUD still leaves the top only with j->hud. */
 static const u8 *hud_classify(const RjJob *j, RjResult *r) {
     r->hud_nb = 0;
     r->hud_under_nb = 0;
@@ -1970,7 +2091,8 @@ static const u8 *hud_classify(const RjJob *j, RjResult *r) {
     r->hud_polys = 0;
     r->hud_race = 0;
     r->hud_fit_mask = 0;
-    if (!j->hud && !j->snap.menus) return NULL;
+    r->hud_dark = j->dim ? j->hud_dark : 0;
+    if (!hud_wanted(j)) return NULL;
     r->hud_polys = pvr_hud_classify_snap(j->f, j->tgt.hud_flags, RJ_MAX_POLYS, j->tgt.hud_info, &j->snap);
     if (j->hud == 2) r->hud_race = j->tgt.hud_info->race;
     r->hud_fit_mask = j->hud == 2 ? j->tgt.hud_info->fit_mask : 0;
@@ -1978,10 +2100,41 @@ static const u8 *hud_classify(const RjJob *j, RjResult *r) {
         r->hud_fit_level = j->snap.level;
         memcpy(r->hud_fit_box, j->tgt.hud_info->fit_box, sizeof r->hud_fit_box);
     }
-    /* also without HUD polygons: the extra sprites (field rings) */
-    if (j->hud == 2 || j->tgt.hud_info->under || j->tgt.hud_info->nsynth)
-        hud_collect(j, r, j->tgt.hud_flags, j->tgt.hud_info, r->hud_polys);
+    const u32 dark = j->dim ? pvr_hud_dark(&r->hud_dark, r->hud_polys > 0, j->tgt.hud_info->black, &j->snap) : 0;
+    /* also without HUD polygons: the extra sprites (field rings), the darkness; over the HUD the game's own fades do it */
+    const u32 count = j->hud == 2 ? r->hud_polys : 0;
+    if (j->hud == 2 || j->tgt.hud_info->under || j->tgt.hud_info->nsynth || dark)
+        hud_collect(j, r, j->tgt.hud_flags, j->tgt.hud_info, count, count ? 0 : dark);
     return j->hud && r->hud_polys ? j->tgt.hud_flags : NULL;
+}
+
+/* hud=top with hud_top_scale above 100: the game's own HUD polygons, larger, in the frame's own vertices (by the rule
+ * of core/game/pvr_hud_top.h: each kind of element about its corner, inside the picture, none over another), before
+ * 3D's classes and cut and the batch loop read them; the flush after the loop sends them. A frame is scaled
+ * once: the verify mode's second build of the same frame (and any later one) finds it done. The vertices are the
+ * frame's own, decoded for this picture alone (ta.c, ta_defer), and nothing reads them for another screen with the
+ * HUD on top. The classification is the bottom screen's (pvr_hud_classify_snap), into the build's own flags: where
+ * hud_classify has just made it of the same frame (the game's menus), its answer is taken. */
+static void hud_top_scale(const RjJob *j, const RjResult *r) {
+    static const PvrVert *done_v;
+    static u32 done_id, done_n;
+    const PvrFrame *f = j->f;
+    if (!(j->hud_top > 1.0f) || !f->ntris) return;
+    if (done_v == f->verts && done_id == f->frame_id && done_n == f->ntris) return;
+    done_v = f->verts, done_id = f->frame_id, done_n = f->ntris;
+    const u32 np = hud_wanted(j) ? r->hud_polys
+                                 : pvr_hud_classify_snap(f, j->tgt.hud_flags, RJ_MAX_POLYS, j->tgt.hud_info, &j->snap);
+    if (!np) return;
+    PvrHudTop plan;
+    pvr_hud_top_plan(f->verts, f->tri_poly, f->ntris, j->tgt.hud_flags, RJ_MAX_POLYS, (f32)j->frame_w,
+                     (f32)j->frame_h, j->hud_top, &plan);
+    PvrVert *v = (PvrVert *)f->verts; /* the frame's own decoded vertices (see above) */
+    const u8 *fl = j->tgt.hud_flags;
+    for (u32 t = 0; t < f->ntris; t++) {
+        const u32 pi = f->tri_poly[t];
+        if (pi >= RJ_MAX_POLYS || !(fl[pi] & PVR_HUD)) continue;
+        for (u32 c = 0; c < 3; c++) pvr_hud_top_place(&plan, fl[pi], &v[t * 3 + c].x, &v[t * 3 + c].y);
+    }
 }
 
 /* render_inner's depth mapping and fog, and the shader uniforms of the frame (sent by present): pure functions of
@@ -2030,7 +2183,6 @@ static void rj_uniforms(const RjJob *j, RjResult *r) {
     r->fogt[64][2] = vis[127] + step[127]; /* entry 127 at weight 1 (see pvr_gpu.v.pica) */
 }
 
-#ifdef SA_3D
 /* ---- stereo 3D: the focus and the cut in the build (a pair build only; docs/design/stereo-3d.md) ----
  *
  * The focus (core/video/pvr_s3d_focus.h): the histogram of every k-th captured triangle (t = 0, k, 2k, ...) of a WORLD
@@ -2068,7 +2220,14 @@ static void s3d_build_focus(const RjJob *j, const RjTarget *t, RjResult *r, u32 
 /* the cut's set-up, counting pass and batch loop (shared with the PC test tests/s3d_cutloop_check.c) */
 #include "s3d_cutloop.h"
 
-#endif /* SA_3D */
+/* stripidx (ta.h): the batch loop of a frame drawn by index, shared with the PC's check of the job (rjcheck.c) */
+#define IDX_BATCH Batch
+#define IDX_PARAMS const RjJob *j, RjResult *r, TexMemo *tm
+#define IDX_POLY(pi, tr, b, n, base) poly_batch(j, r, pi, tr, b, n, base, tm)
+#define IDX_WINDOW(b, tr, n, base) window_move(j, r, b, tr, n, base)
+#define IDX_WIN_TRIS WIN_TRIS
+#include "core/video/ta_strip_idx.h"
+
 /* The whole build: the draw order (when the job makes it), the uniforms, the background quad, the HUD, the batches
  * and indices, the flushes. Writes only through t and r. */
 static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
@@ -2129,19 +2288,15 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
     /* The loop runs per triangle; everything per polygon or rarer is in
      * poly_batch() / window_move() so the loop keeps its values in registers. */
     const u32 *order = f->order, *tri_poly = f->tri_poly;
-#ifndef SA_3D
-    u32 lim = total < (MAX_VERTS - 6) / 3 ? total : (MAX_VERTS - 6) / 3;
-#else /* SA_3D */
     /* a pair build that cuts keeps index room for the pieces and their parents (S3D_CUT_IDX; see s3d_build_cut below) */
     S3dWork *const sw = j->s3d && j->s3d_split ? t->s3d_work : NULL;
     const int may_cut = sw && t->s3d_splitv;
     const u32 room = (MAX_VERTS - 6) / 3;
     u32 lim = total < room ? total : room;
-#endif /* SA_3D */
     u32 cur_poly = 0xFFFFFFFFu, base = 0;
     Batch *b = NULL;
     TexMemo tm = {NULL, 0, 0, 0};
-    if (j->flat_lod | j->tcut) { /* poly_vtx's verdicts start unknown */
+    if (j->flat_lod | j->flat_tsp | j->tcut) { /* poly_vtx's verdicts start unknown */
         u32 np = pvr_frame_npolys(f);
         memset(j->tgt.pic_memo, 0, np < RJ_MAX_POLYS ? np : RJ_MAX_POLYS);
     }
@@ -2152,9 +2307,9 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
     {
         u64 th = svcGetSystemTick();
         hud_skip = hud_classify(j, r);
+        hud_top_scale(j, r);
         r->ticks_hud = svcGetSystemTick() - th;
     }
-#ifdef SA_3D
     /* Stereo: one class per polygon from its first triangle (tri_poly is non-decreasing), only when the frame was
      * posted with stereo wanted (core/video/pvr_s3d.h; the vertices are decoded by now, ta_defer's too); the
      * rule (pvr_s3d_class_ex: the 3D rule's own menus flag, the sun, the Sky Chase cursor). Then, in a pair build
@@ -2163,6 +2318,7 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
     r->s3d_zc = j->s3d_zc;
     r->s3d_fst = j->s3d_fst;
     if (j->s3d) {
+        S3X_ADD(classify);
         const u64 ts0 = svcGetSystemTick();
         u32 np = pvr_frame_npolys(f), prev = 0xFFFFFFFFu;
         if (np > RJ_MAX_POLYS) np = RJ_MAX_POLYS;
@@ -2177,7 +2333,10 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
                 t->s3d_cls[pi] = (u8)(c == PVR_S3D_FRONT && !j->s3d_front ? PVR_S3D_SCREEN : c);
             }
         }
-        if (j->s3d_focus && t->s3d_work) s3d_build_focus(j, t, r, np);
+        if (j->s3d_focus && t->s3d_work) {
+            S3X_ADD(focus);
+            s3d_build_focus(j, t, r, np);
+        }
 #if HWTEST
         if (j->s3d_cull_wb) { /* the s3d2: line's "kept": the margin acted (ta.c passed it on) */
             const u32 t0 = f->n_opaque + f->n_punch, t1 = t0 + f->n_trans;
@@ -2185,6 +2344,7 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
         }
 #endif
         if (may_cut) {
+            S3X_ADD(cut);
             cutting = s3d_build_cut(j, t, r, np, hud_skip, lim);
             /* a picture that cuts needs S3D_CUT_IDX of the index room: only one with more triangles than the rest
              * holds is counted again over fewer (the 2D build's triangles otherwise; with nothing to cut, all of them) */
@@ -2197,14 +2357,17 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
         }
         r->ticks_s3d = svcGetSystemTick() - ts0;
     }
-#endif /* SA_3D */
     render_job_step(RJ_STEP_LOOP);
-#ifdef SA_3D
     if (UNLIKELY(cutting)) { /* a pair build with cuts: the loop below with the pieces (s3d_loop_cut) */
         i = s3d_loop_cut(j, t, r, hud_skip, lim, &b, &p, &tm);
         goto loop_done;
     }
-#endif /* SA_3D */
+    TaFrameStrips st;
+    r->by_index = j->by_index && ta_frame_strips(f, &st);
+    if (r->by_index) { /* stripidx: the opaque strips from where the TA wrote them */
+        i = ta_idx_loop(j, r, &tm, f, &st, hud_skip, lim, ib, &b, &p);
+        goto loop_done;
+    }
     for (i = 0; i < lim; i++) {
         u32 tr = order[i];
         u32 pi = tri_poly[tr];
@@ -2232,12 +2395,9 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
         p[2] = (u16)(v + 2);
         p += 3;
     }
-#ifdef SA_3D
 loop_done:
-#endif /* SA_3D */
     n = (u32)(p - ib);
     if (b) b->count = n - b->first;
-#ifdef SA_3D
     if (UNLIKELY(cutting)) { /* the pieces' vertices into the build set's split buffer, and the cutter's counts */
         const PvrS3dCut *cx = &t->s3d_work->cut;
         memcpy(t->s3d_splitv, cx->v, cx->nv * sizeof(PvrVert));
@@ -2252,19 +2412,20 @@ loop_done:
     if (j->s3d)
         for (u32 k = 1; k < r->nbatches; k++)
             r->s3d_moved += t->batches[k].count > 0 && t->batches[k].s3d != PVR_S3D_SCREEN;
-#endif /* SA_3D */
     r->nidx = n;
     r->drawn = i; /* triangles indexed (index buffer or batch table full: fewer) */
     r->ticks_tris = svcGetSystemTick() - rt0;
     render_job_step(RJ_STEP_FLUSH);
     if (t->flush) {
         rj_flush(r, gb, offsetof(GpuBufs, idx) + n * sizeof(u16), 1);
-        if (f->dfr_count) /* ta_defer: the vertices this thread decoded (ta_frame_order) are its own writes: its own clean first */
+        if (f->dfr_count) /* ta_defer, stripjob: the vertices this thread made (ta_frame_order) are its own writes: its own clean first */
             rj_flush(r, &f->verts[f->dfr_first * 3], f->dfr_count * 3 * sizeof(PvrVert), 1);
+        if (r->by_index) { /* stripidx: core 0 wrote the arena, and of the array what it made there itself (as a rule nothing) */
+            rj_flush(r, st.v, st.nv * TA_ARENA_STRIDE, 0);
+            rj_flush(r, &f->verts[st.own0 * 3], st.nown * 3 * sizeof(PvrVert), 0);
+        } else
         if (f->ntris) rj_flush(r, f->verts, f->ntris * 3 * sizeof(PvrVert), 0); /* written by core 0: the GSP route */
-#ifdef SA_3D
         if (r->s3d_split_nv) rj_flush(r, t->s3d_splitv, r->s3d_split_nv * sizeof(PvrVert), 1); /* the cut's: own writes */
-#endif /* SA_3D */
     }
 }
 
@@ -2284,7 +2445,7 @@ static struct {                    /* statistics for the "rjob:" lines */
     u32 text_quads, text_miss, text_frames, text_logged, text_last; /* config text_filter: text windows drawn bilinear, candidates that were not one, frames with either */
     u32 violations;                /* a job in flight where none may be (log once each) */
     u64 apply_ticks;
-    u64 pic_flat, pic_cut, pic_tests, pic_scans, pic_renders; /* mipflat, tcut (RjResult.pic_*), renders with any */
+    u64 pic_flat, pic_dadj, pic_cut, pic_tests, pic_scans, pic_renders; /* mipflat, tcut (RjResult.pic_*), renders with any */
 } g_rjc;
 
 static Tex *rj_tex_arr(const RjJob *j, u32 pi) { return j->ptex[pi]; }
@@ -2382,23 +2543,15 @@ static int rj_shadow_init(void) {
     s->tgt.hudv = (PvrVert *)malloc(HUD_MAX_TRIS * 3 * sizeof(PvrVert));
     s->tgt.hud_flags = (u8 *)malloc(RJ_MAX_POLYS);
     s->tgt.pic_memo = (u8 *)malloc(RJ_MAX_POLYS);
-#ifndef SA_3D
-    if (!s->tgt.batches || !s->tgt.gb || !s->tgt.hudv || !s->tgt.hud_flags || !s->tgt.pic_memo) {
-#else /* SA_3D */
-    s->tgt.s3d_cls = (u8 *)malloc(RJ_MAX_POLYS); /* its own classes */
+    s->tgt.s3d_cls = g_s3d_armed ? (u8 *)malloc(RJ_MAX_POLYS) : NULL; /* its own classes, while 3D is armed */
     if (g_s3d_split_ok) { /* its own cut: working memory and split buffer (they build at the same time) */
         s->tgt.s3d_work = (S3dWork *)malloc(sizeof(S3dWork));
         s->tgt.s3d_splitv = (PvrVert *)malloc(S3D_SPLIT_BYTES);
     }
-    if (!s->tgt.batches || !s->tgt.gb || !s->tgt.hudv || !s->tgt.hud_flags || !s->tgt.pic_memo || !s->tgt.s3d_cls ||
+    if (!s->tgt.batches || !s->tgt.gb || !s->tgt.hudv || !s->tgt.hud_flags || !s->tgt.pic_memo || (g_s3d_armed && !s->tgt.s3d_cls) ||
         (g_s3d_split_ok && (!s->tgt.s3d_work || !s->tgt.s3d_splitv))) {
-#endif /* SA_3D */
         free(s->tgt.batches); free(s->tgt.gb); free(s->tgt.hudv); free(s->tgt.hud_flags); free(s->tgt.pic_memo);
-#ifndef SA_3D
-        free(s);
-#else /* SA_3D */
         free(s->tgt.s3d_cls); free(s->tgt.s3d_work); free(s->tgt.s3d_splitv); free(s);
-#endif /* SA_3D */
         return 0;
     }
     s->tgt.hudb = s->hudb;
@@ -2412,9 +2565,7 @@ static void rj_shadow_run(RjJob *j) {
     RjShadow *s = g_rj_shadow;
     RjJob sj = *j;
     sj.tgt = s->tgt;
-#ifdef SA_3D
     if (!j->tgt.s3d_work) sj.tgt.s3d_work = NULL, sj.tgt.s3d_splitv = NULL; /* no cut for the real build: none here */
-#endif /* SA_3D */
     memset(&s->res, 0, sizeof s->res);
     memset(&s->info, 0, sizeof s->info);
     s->res.async = j->res.async;
@@ -2424,12 +2575,8 @@ static void rj_shadow_run(RjJob *j) {
 
 static int batch_eq(const Batch *a, const Batch *b) {
     return a->first == b->first && a->count == b->count && a->isp == b->isp && a->tsp == b->tsp && a->tcw == b->tcw &&
-#ifndef SA_3D
-           a->list == b->list && a->cut == b->cut && a->flat_lod == b->flat_lod && a->ofs == b->ofs &&
-#else /* SA_3D */
            a->list == b->list && a->cut == b->cut && a->flat_lod == b->flat_lod && a->s3d == b->s3d && a->s3dv == b->s3dv &&
            a->ofs == b->ofs &&
-#endif /* SA_3D */
            a->tex == b->tex && a->base == b->base && a->depth == b->depth && a->alpha == b->alpha &&
            a->blend == b->blend && a->texenv == b->texenv;
 }
@@ -2442,9 +2589,7 @@ static void rj_verify_compare(const RjJob *j) {
     x.flush_calls = y.flush_calls = 0;
     x.flush_ticks = y.flush_ticks = 0;
     x.flush_fail = y.flush_fail = 0;
-#ifdef SA_3D
     x.ticks_s3d = y.ticks_s3d = 0;
-#endif /* SA_3D */
     const char *what = NULL;
     u32 at = 0;
     if (memcmp(&x, &y, sizeof x)) {
@@ -2452,18 +2597,18 @@ static void rj_verify_compare(const RjJob *j) {
     } else {
         const GpuBufs *ga = g_gb[j->build], *gs = s->tgt.gb;
         for (u32 i = 0; i < x.nbatches && !what; i++) {
-            if (!batch_eq(&g_batches[i], &s->tgt.batches[i])) { what = "batch"; at = i; }
-            else if (i && memcmp(ga->idx + g_batches[i].first, gs->idx + g_batches[i].first, g_batches[i].count * 2u)) {
+            if (!batch_eq(&g_batches[i], &s->tgt.batches[i]) || (x.by_index && g_batches[i].src != s->tgt.batches[i].src)) {
+                what = "batch";
+                at = i;
+            } else if (i && memcmp(ga->idx + g_batches[i].first, gs->idx + g_batches[i].first, g_batches[i].count * 2u)) {
                 what = "indices";
                 at = i;
             }
         }
         if (!what && memcmp(ga->bg, gs->bg, sizeof ga->bg)) what = "background quad";
-#ifdef SA_3D
         if (!what && x.s3d_split_nv && j->tgt.s3d_splitv && s->tgt.s3d_splitv &&
             memcmp(j->tgt.s3d_splitv, s->tgt.s3d_splitv, x.s3d_split_nv * sizeof(PvrVert)))
             what = "the cut's split vertices";
-#endif /* SA_3D */
         if (!what && x.hud_nv && memcmp(g_hudv[j->hud_build], s->tgt.hudv, x.hud_nv * sizeof(PvrVert))) what = "HUD vertices";
         for (u32 i = 0; i < x.hud_nb && !what; i++)
             if (!batch_eq(&g_hudb[j->hud_build][i], &s->hudb[i])) { what = "HUD batch"; at = i; }
@@ -2523,14 +2668,12 @@ static void rj_apply(RjJob *j) {
         g_hud_under_nb[hb] = 0;
         g_hud_name[hb] = NULL;
         g_hud_polys = 0;
-#ifdef SA_3D
         g_s3d_job = g_s3d_menus_job = 0;
         g_s3d_moved = 0;
         g_s3d_nsplit = 0;
-#endif /* SA_3D */
         g_pending = 0;
         g_held = 0;
-        g_pend_verts = NULL; /* the TA's again; a deferred release recycles at the next C3D_FrameBegin */
+        g_pend_verts = g_pend_strips = NULL; /* the TA's again; a deferred release recycles at the next C3D_FrameBegin */
         g_rjc.dropped++;
         g_st.flip_drops++;
         return;
@@ -2540,13 +2683,13 @@ static void rj_apply(RjJob *j) {
 #endif
     g_nbatches = r->nbatches;
     g_nverts = r->nidx;
-#ifdef SA_3D
     g_s3d_job = j->s3d;
     g_s3d_menus_job = j->s3d_menus;
     g_s3d_moved = r->s3d_moved;
     g_s3d_nsplit = r->s3d_nsplit;
     g_s3d_zc_job = r->s3d_zc;
     g_s3d_pop_job = j->s3d_pop;
+    g_s3d_sfull_job = j->s3d_sfull;
     if (j->s3d) {
         g_s3p.fst = r->s3d_fst; /* the focus's state, stepped by this build */
         g_s3s.builds++;
@@ -2578,7 +2721,6 @@ static void rj_apply(RjJob *j) {
                              (unsigned long)g_hw_frame, (unsigned long)r->s3d_cut_over, (unsigned long)r->s3d_cut_drop);
         }
     }
-#endif /* SA_3D */
     g_zmin = r->zmin;
     g_zscale = r->zscale;
     g_pt_ref = r->pt_ref;
@@ -2587,6 +2729,7 @@ static void rj_apply(RjJob *j) {
     memcpy(g_xform, r->xform, sizeof g_xform);
     memcpy(g_fogt, r->fogt, sizeof g_fogt);
     g_hud_polys = r->hud_polys;
+    g_hud_dark = r->hud_dark;
     if (UNLIKELY(r->hud_fit_mask)) hud_fit_log(r);
     g_race_hold = r->hud_race ? PVR_HUD_RACE_HOLD : g_race_hold ? g_race_hold - 1 : 0;
     g_hud_nb[hb] = r->hud_nb;
@@ -2607,6 +2750,7 @@ static void rj_apply(RjJob *j) {
     g_hud_name_s[hb] = r->hud_name_s;
     if (r->pic_tests) {
         g_rjc.pic_flat += r->pic_flat;
+        g_rjc.pic_dadj += r->pic_dadj;
         g_rjc.pic_cut += r->pic_cut;
         g_rjc.pic_tests += r->pic_tests;
         g_rjc.pic_scans += r->pic_scans;
@@ -2635,6 +2779,32 @@ static void rj_apply(RjJob *j) {
     render_stats(6 + 3 * r->drawn, r->total, r->drawn);
 }
 
+#if HWTEST
+/* Config keymix: the jobs that ended, for frames.csv's columns jobf, job_us and extra_us. A row takes one; the rare second
+ * one of a field waits for the next row (jobf says which job it is). */
+static struct { u32 field, job_us, extra_us; } g_rj_notes[4];
+static u32 g_rj_note_w, g_rj_note_r;
+
+static void rj_note(const RjJob *j) {
+    const double us = 1000.0 / TICKS_PER_MS;
+    if (g_rj_note_w - g_rj_note_r == 4) g_rj_note_r++;
+    g_rj_notes[g_rj_note_w % 4].field = j->field;
+    g_rj_notes[g_rj_note_w % 4].job_us = (u32)((double)j->job_ticks * us);
+    g_rj_notes[g_rj_note_w++ % 4].extra_us = (u32)((double)j->extra_ticks * us);
+}
+
+void pvr_c3d_job_take(u32 *field, u32 *job_us, u32 *extra_us) {
+    *field = *job_us = *extra_us = 0;
+    if (g_rj_note_r == g_rj_note_w) return;
+    *field = g_rj_notes[g_rj_note_r % 4].field;
+    *job_us = g_rj_notes[g_rj_note_r % 4].job_us;
+    *extra_us = g_rj_notes[g_rj_note_r++ % 4].extra_us;
+}
+
+/* the extra work's cleaning: the renderer's own, of a range this thread wrote */
+static void rj_extra_clean(void *ctx, const void *p, u32 n) { rj_flush((RjResult *)ctx, p, n, 1); }
+#endif
+
 /* The job in flight ends and its result is applied. Every emulation-thread reader or writer of the job's data
  * calls this first (rule 12); ta.c's wait for a held slot or context is this too (g_ta_job_wait). */
 static void rj_join(void) {
@@ -2643,6 +2813,9 @@ static void rj_join(void) {
     render_job_join();
     g_emu_where = w;
     g_rj_open = 0;
+#if HWTEST
+    if (g_rj.timed) rj_note(&g_rj);
+#endif
     rj_apply(&g_rj);
 }
 
@@ -2651,9 +2824,19 @@ static void rj_job_main(void *arg) {
 #ifdef PVR_RJ_SLOW_MS
     svcSleepThread((s64)PVR_RJ_SLOW_MS * 1000000LL); /* test builds: the job straddles the next STARTRENDER */
 #endif
+#if HWTEST
+    const u64 t0 = j->timed ? svcGetSystemTick() : 0;
+    if (j->extra) { /* before everything else, where the strips are made */
+        extrawork_run(j->extra, j->f, rj_extra_clean, &j->res);
+        j->extra_ticks = svcGetSystemTick() - t0;
+    }
+#endif
     rj_build(j, &j->tgt, &j->res);
     render_job_step(RJ_STEP_RELEASE);
     ta_frame_release(j->f); /* last use of the frame: its slot, context and the draw order are the TA's again */
+#if HWTEST
+    if (j->timed) j->job_ticks = svcGetSystemTick() - t0; /* (the job itself is the emulation thread's after the join) */
+#endif
 }
 
 static const char *rj_viol(const char *what) {
@@ -2681,63 +2864,170 @@ static void rj_log(const char *tag) {
                  (unsigned long)g_rjc.verify_runs, (unsigned long)g_rjc.verify_bad, (unsigned long)ts.defer_verified,
                  (unsigned long)ts.defer_verify_bad, (unsigned long)g_rjc.violations, (unsigned long)rs.stack_used,
                  (unsigned long)g_rjc.text_quads, (unsigned long)g_rjc.text_miss, (unsigned long)g_rjc.text_frames);
-    /* configs mipflat and tcut: batches made flat / cut-out, the polygon starts the rules tested and the vertex scans
-     * (once per polygon and render), over the renders that had any */
-    hwlog_printf("rjob: %s pic flat %llu cut %llu batches, tests %llu scans %llu in %llu renders\n", tag,
-                 (unsigned long long)g_rjc.pic_flat, (unsigned long long)g_rjc.pic_cut,
-                 (unsigned long long)g_rjc.pic_tests, (unsigned long long)g_rjc.pic_scans,
-                 (unsigned long long)g_rjc.pic_renders);
+    /* configs mipflat and tcut: batches made flat (dadj: with a leftover D adjust set back to normal, pvr_pic_tsp) /
+     * cut-out, the polygon starts the rules tested and the vertex scans (once per polygon and render), over the
+     * renders that had any */
+    hwlog_printf("rjob: %s pic flat %llu dadj %llu cut %llu batches, tests %llu scans %llu in %llu renders\n", tag,
+                 (unsigned long long)g_rjc.pic_flat, (unsigned long long)g_rjc.pic_dadj,
+                 (unsigned long long)g_rjc.pic_cut, (unsigned long long)g_rjc.pic_tests,
+                 (unsigned long long)g_rjc.pic_scans, (unsigned long long)g_rjc.pic_renders);
+    /* config stripjob (ta.h): the strips whose triangles were left to the job, how full an arena was in the fullest
+     * picture, and the calls whose strips went the old way, by reason */
+    hwlog_printf("rjob: %s strips stripjob %d pictures %lu records %lu verts %lu, the most in a picture %lu of %lu verts %lu of "
+                 "%lu records | the old way: drawn %lu yuv %lu full %lu nomem %lu | arenas %lu KB\n", tag, g_ta_stripjob,
+                 (unsigned long)ts.strip_frames, (unsigned long)ts.strip_recs, (unsigned long)ts.strip_verts,
+                 (unsigned long)ts.strip_vmax, (unsigned long)ts.strip_vcap, (unsigned long)ts.strip_rmax,
+                 (unsigned long)ts.strip_rcap, (unsigned long)ts.strip_inline[TA_SI_DRAWN],
+                 (unsigned long)ts.strip_inline[TA_SI_YUV], (unsigned long)ts.strip_inline[TA_SI_FULL],
+                 (unsigned long)ts.strip_inline[TA_SI_NOMEM], (unsigned long)ts.strip_buf_kb);
+    /* config stripidx (ta.h): the captures kept for it, the pictures drawn by index, the triangles in the arenas that did
+     * not come as whole strips, the captures without a free arena, the most memory the vertex blocks took together */
+    hwlog_printf("rjob: %s stripidx %d captures %lu pictures %lu loose %lu nospare %lu | vertex blocks %lu KB at most\n", tag,
+                 stripidx_now(), (unsigned long)ts.idx_captures, (unsigned long)ts.idx_frames, (unsigned long)ts.idx_loose,
+                 (unsigned long)ts.idx_nospare, (unsigned long)(g_vert_lin_max >> 10));
+    /* config offscreen (core natives/offscreen.h): what was not sent since the start; a picture of another size than 640 x 480
+     * after one of these would show a fault of the rule (ta.h g_ta_640) */
+    hwlog_printf("rjob: %s offscreen %d models %lu with %lu triangles, cut triangles %lu | pictures of another size %lu\n", tag,
+                 g_offscreen, (unsigned long)g_nj_out.models, (unsigned long)g_nj_out.tris, (unsigned long)g_nj_out.cuts,
+                 (unsigned long)g_ta_640_other);
+}
+
+/* The second's own "rjob: frame" line (main.c, beside perf:): whether core 2 has room. The jobs whose end the
+ * emulation thread came for in this second, their time, the longest; the least rest one had (render_job.h: from its end
+ * to the moment it was wanted, 0 when the emulation thread waited), how many had less than 3 ms, how many were waited
+ * for. Then what the TA left to them as strip records: records and vertices a picture, the most vertices a picture had
+ * so far (an arena takes ts.strip_vcap), and the calls that went the old way in this second; the pictures drawn by index
+ * (stripidx). */
+void pvr_c3d_job_line(unsigned long fr, double t) {
+    static u32 l_pics, l_recs, l_verts, l_old, l_idx;
+    if (!g_rj_async) return;
+    RenderJobSpan sp;
+    TaJobStats ts;
+    render_job_span(&sp);
+    ta_job_stats(&ts);
+    const u32 pics = ts.strip_frames - l_pics, recs = ts.strip_recs - l_recs, verts = ts.strip_verts - l_verts;
+    u32 old = 0;
+    for (int i = 0; i < TA_SI_N; i++) old += ts.strip_inline[i];
+    if (sp.jobs)
+        hwlog_printf("rjob: frame %lu t %.3f jobs %lu run_ms %.1f longest_ms %.2f rest_min_ms %.2f rest_under3 %lu waited %lu"
+                     " strip_pics %lu recs %lu verts %lu most %lu old %lu by_index %lu\n",
+                     fr, t, (unsigned long)sp.jobs, sp.run_us / 1000.0, sp.run_max_us / 1000.0, sp.rest_min_us / 1000.0,
+                     (unsigned long)sp.tight, (unsigned long)sp.waits,
+                     (unsigned long)pics, (unsigned long)(pics ? recs / pics : 0), (unsigned long)(pics ? verts / pics : 0),
+                     (unsigned long)ts.strip_vmax, (unsigned long)(old - l_old), (unsigned long)(ts.idx_frames - l_idx));
+    l_idx = ts.idx_frames;
+    l_pics = ts.strip_frames;
+    l_recs = ts.strip_recs;
+    l_verts = ts.strip_verts;
+    l_old = old;
 }
 
 /* Config mipflat: the level bias that makes the GPU choose a flat picture's level as the Dreamcast does, in the
- * PICA's 1/256 level: the Dreamcast picks it at the frame's size (w x h, 640x480), the GPU at the top target's, so
- * -log2 of the larger of w / target width and h / target height (the picture is g_top_w x 240 pixels, twice that
- * with SSAA): -256 without SSAA (400x240: 1.6 and 2; 4:3, 320x240: 2 and 2), 0 with it. Never above 0 (a smaller
- * frame keeps the GPU's choice). 0 with mips=0 (no levels) or mipflat=0: then no batch changes at all. The target is
- * chosen at start (ssaa, aspect: Settings apply them at the next start), so the value is set at each post for the job
+ * PICA's 1/256 level (core/video/pvr_picflat.h pvr_pic_flat_bias): the Dreamcast picks it at the frame's size (w x h,
+ * 640x480), the GPU at the size of the target the picture is drawn on (g_top_w x 240 dots of sc.sx x sc.sy pixels):
+ * -256 on a plain target or eye (400x240: 1.6 and 2; 4:3, 320x240: 2 and 2) and at 800 dots (twice the columns, but the
+ * rows decide), 0 on the supersampled one. 0 with mips=0 (no levels) or mipflat=0: then no batch changes at all.
+ * sc: the scale of the target of this build's kind (s3d_plan.h s3d_scale). The value is set at each post for the job
  * (RjJob.flat_lod), never read by it from here. One log2f per post: no cache. */
-static s16 pic_flat_lod(u32 w, u32 h) {
+static s16 pic_flat_lod(u32 w, u32 h, S3dScale sc) {
     if (!g_cfg.mipflat || !g_cfg.mips || !w || !h) return 0;
-    const int s = g_ssaa ? 2 : 1;
-    const float rx = (float)w / (float)(g_top_w * s), ry = (float)h / (float)(240 * s);
-    const float ratio = rx > ry ? rx : ry;
-    return ratio > 1.0f ? (s16)-(s32)lroundf(256.0f * log2f(ratio)) : 0;
+    const int sx = sc.sx, sy = sc.sy;
+    return (s16)pvr_pic_flat_bias((float)w, (float)h, (float)(g_top_w * sx), (float)(240 * sy));
 }
 
-#ifdef SA_3D
+/* Config texsharp (0, the default: nothing is added): the level bias of every polygon that is no flat picture, `sharp`
+ * 256ths of the way from the GPU's choice at the target's size to the Dreamcast's at 640x480 (pvr_picflat.h
+ * pvr_sharp_bias): -1/256 level each at 400 and 800 dots and on an eye of 3D, always 0 on the supersampled target, which
+ * has the Dreamcast's rows, and with mips=0. Set at each post for the job (RjJob.sharp_lod), as pic_flat_lod.
+ * In force are the configured ones (SHARP_WANT) where the GPU has room for them, else less, down to none, gliding
+ * (pvr_picflat.h pvr_sharp_room): sharp_room, at each new picture, with the time since the one before, this thread's wait
+ * for the GPU (more than SHARP_LATE_TICKS is one) and the longest GPU time sampled since. */
+#define SHARP_LATE_TICKS (u64)(TICKS_PER_MS / 2)
+#define SHARP_WANT (g_cfg.texsharp * PVR_SHARP_STEP)
+static SharpRoom g_sharp;                  /* starts as configured (pvr_c3d_init) */
+static float g_sharp_ms;                   /* the longest GPU time since the last new picture (gpu_time_sample) */
+static u64 g_sharp_at;                     /* the last new picture's tick */
+static u32 g_sharp_late, g_sharp_full, g_sharp_less; /* for the log: waits, pictures with too little GPU time left, built with less */
+static void sharp_room(u64 wait) {
+    const u64 at = svcGetSystemTick();
+    if (g_cfg.texsharp_drill) { /* hw.h: a test. The GPU's time and the picture's are acted out, by the picture's number */
+        static int n;
+        g_sharp_ms = ++n >= g_cfg.texsharp_drill && (n - g_cfg.texsharp_drill) % 450 < 150 ? 60.0f : 5.0f;
+        g_sharp_at = at - (u64)(PVR_SHARP_PIC_MS * TICKS_PER_MS);
+        wait = 0;
+    }
+    const int lack = pvr_sharp_room(&g_sharp, SHARP_WANT, wait > SHARP_LATE_TICKS, g_sharp_ms, (float)((at - g_sharp_at) / TICKS_PER_MS));
+    g_sharp_at = at;
+    g_sharp_ms = 0.0f;
+    g_sharp_late += lack == 2;
+    g_sharp_full += lack == 1;
+}
+/* The log's line of a second (main's status line) in which texsharp gave way; quiet while all of it is in force. */
+void pvr_c3d_sharp_line(u64 frame) {
+    static u32 late, full, less;
+    if (g_cfg.texsharp && g_sharp_less != less)
+        hwlog_printf("c3d: frame %llu texsharp gave way, now %d of %d/256: %lu waits for the GPU, %lu pictures that left it under %.1f ms,"
+                     " %lu built with less\n", (unsigned long long)frame, g_sharp.now, SHARP_WANT, (unsigned long)(g_sharp_late - late),
+                     (unsigned long)(g_sharp_full - full), (double)PVR_SHARP_FULL_LEFT, (unsigned long)(g_sharp_less - less));
+    late = g_sharp_late;
+    full = g_sharp_full;
+    less = g_sharp_less;
+}
+static s16 pic_sharp_lod(u32 w, u32 h, S3dScale sc, int sharp) {
+    if (!sharp || !g_cfg.mips || !w || !h) return 0;
+    return (s16)pvr_sharp_bias(pvr_pic_flat_bias((float)w, (float)h, (float)(g_top_w * sc.sx), (float)(240 * sc.sy)), sharp);
+}
+
 /* ---- stereo 3D: the post (the emulation thread, at STARTRENDER: RAM reads allowed) -------------------------
  * The look (core/video/pvr_s3d_look.h) from the game's state read now (pvr_s3d_post.h), the scene classifier's results
  * latch (its own context, stepped once per post), the 3D rule's menus flag (the game's menus and the Game Instruction
  * pages), wall seconds since the last post, the app's Menu closed since; then the job's stereo inputs: the class rule's
- * (the configured P and Zc's zn, glow, the sun, the cursor, FRONT moving), the look's Zc and P (final), the cut's
- * (stereo_split, the Depth step's full strength, stereo_split_eps), the focus's (stereo_focus). The look's state is
- * cleared when stereo_look changes. Nothing here writes game memory. */
-static float s3d_full_px(void) { /* the Depth step's full strength in px (the slider at the top), or the forced one */
+ * (P = 0 and Zc's zn, glow, the sun, the cursor), the look's Zc ("by scene", the game's only look; final) and P (0),
+ * the cut's (stereo_split, the full strength PVR_S3D_S_MAX, stereo_split_eps), the focus's (stereo_focus). Nothing
+ * here writes game memory. */
+static float s3d_full_px(void) { /* the full strength in px (the slider at its top, 15), or the forced one */
     if (g_cfg.stereo_force > 0) return (float)(g_cfg.stereo_force < (int)PVR_S3D_S_MAX ? g_cfg.stereo_force : (int)PVR_S3D_S_MAX);
-    const int d = g_cfg.stereo_depth < 1 ? 1 : g_cfg.stereo_depth > 4 ? 4 : g_cfg.stereo_depth;
-    return 3.0f * (float)d;
+    return PVR_S3D_S_MAX;
 }
 
 static void s3d_post(RjJob *j) {
-    const float cpop = (float)g_cfg.stereo_pop / 100.0f, czc = (float)g_cfg.stereo_zc;
-    j->s3d_zn = pvr_s3d_zn(cpop, czc);
+    if (!g_s3d_armed) return;
+    S3X_ADD(post);
+    const float cpop = 0.0f, czc = (float)g_cfg.stereo_zc; /* the game's pop-out: none */
+    j->s3d_sfull = s3d_full_px();
+    j->s3d_zn = pvr_s3d_zn_eff(cpop, j->s3d_sfull, czc); /* the knee of the pop-out the cut and the shader share */
     j->s3d_glow = g_cfg.stereo_glow;
     j->s3d_cursor = g_cfg.stereo_cursor;
     j->s3d_split = g_cfg.stereo_split && g_s3d_split_ok;
     j->s3d_eps = (float)g_cfg.stereo_split_eps / 100.0f;
-    j->s3d_sfull = s3d_full_px();
     j->s3d_topw = (float)g_top_w;
     j->s3d_focus = g_cfg.stereo_focus;
     j->s3d_fst = g_s3p.fst;
     j->s3d_menus = 0;
     j->s3d_sun = 0;
     j->s3d_zc = czc;
-    j->s3d_pop = pvr_s3d_pop_max(cpop);
-    j->s3d_front = g_cfg.stereo_pop > 0 && g_cfg.stereo_flat > 0;
+    j->s3d_pop = pvr_s3d_pop_eff(cpop, j->s3d_sfull);
+    j->s3d_front = 0;
     j->s3d_fdyn = j->s3d_fhold = 0;
     j->s3d_fields = 1;
     memset(j->s3d_fkey, 0, sizeof j->s3d_fkey);
     if (!g_s3d_cls || g_s3d_state != S3D_OK || !(g_cfg.stereo || g_cfg.stereo_force)) return;
+    if (!j->s3d) {
+        /* Not a pair (the slider down, or no strength yet): nothing of the look, the focus or the game's view is read,
+         * as nothing of this post is used (the job, its result and the present use them only in a pair). The look is
+         * "by scene" (PVR_S3D_LOOK_K), which keeps no state from post to post, so the first pair after the slider rises
+         * gets the look it would have got anyway; the focus and the time step start afresh there (have 0). Only the
+         * scene classifier's results latch is stepped (a few bytes of game RAM, at every post as its rule asks), so
+         * that the first pair over a results screen is classified as one. This is the one piece of 3D work a start
+         * that can show 3D does at each picture with the slider down, beside the slider's reading (s3d_cull_xpad,
+         * s3d_sample) and this function's own stores above. */
+        if (!g_s3p.sc_init) { scene_ctx_init(&g_s3p.sc); g_s3p.sc_init = 1; }
+        SceneInfo si0;
+        scene_read(&g_s3p.sc, &si0);
+        g_s3p.have = 0;
+        return;
+    }
+    S3X_ADD(postrun);
     PvrS3dPost p;
     memset(&p, 0, sizeof p);
     pvr_s3d_post_read(&p, g_ram, RAM_SIZE);
@@ -2753,19 +3043,15 @@ static void s3d_post(RjJob *j) {
     p.resumed = g_s3d_resumed;
     g_s3d_resumed = 0;
     PvrS3dLookCfg cfg = g_cfg.stereo_lk;
-    cfg.look = g_cfg.stereo_look;
+    cfg.look = PVR_S3D_LOOK_K; /* "by scene", the game's only look */
     cfg.zc = czc;
-    cfg.pop = pvr_s3d_pop_max(cpop);
-    if (cfg.look != g_s3p.look) {
-        memset(&g_s3p.st, 0, sizeof g_s3p.st);
-        g_s3p.look = cfg.look;
-    }
+    cfg.pop = cpop;
     const PvrS3dLook lk = pvr_s3d_look(&cfg, &p, &g_s3p.st);
     j->s3d_menus = p.menus;
     j->s3d_sun = pvr_s3d_sun_at(p.lv, p.ev);
     j->s3d_zc = lk.zc;
-    j->s3d_pop = lk.pop;
-    j->s3d_front = lk.pop > 0.0f && g_cfg.stereo_flat > 0;
+    j->s3d_pop = pvr_s3d_pop_eff(lk.pop, j->s3d_sfull);
+    j->s3d_front = 0; /* no pop-out: FRONT polygons stay on the glass */
     j->s3d_fdyn = pvr_s3d_focus_dynamic(p.ev, p.results, p.menus, p.mode, p.ls, p.movie);
     j->s3d_fhold = p.ls == 0x10 || p.ls == 6 || p.ls == 8 || p.movie;
     j->s3d_fkey[0] = (u32)p.ev, j->s3d_fkey[1] = p.lv, j->s3d_fkey[2] = p.act, j->s3d_fkey[3] = p.mode;
@@ -2782,6 +3068,8 @@ static void s3d_post(RjJob *j) {
  * frame classified as a pair. stereo_cullpad 0, 3D not shown or a build that cannot classify: 0 (the order is the 2D
  * app's). w: the render area's width in frame pixels. */
 static f32 s3d_cull_xpad(f32 w) {
+    if (!g_s3d_armed) return 0.0f;
+    S3X_ADD(cull);
     g_s3d_post_px = s3d_sample();
     g_s3d_post_have = 1;
     g_s3d_cull_w = w;
@@ -2791,7 +3079,10 @@ static f32 s3d_cull_xpad(f32 w) {
 }
 
 /* main.c: the app's Menu closed (look E cuts at the next post) */
-void pvr_c3d_s3d_menu_closed(void) { g_s3d_resumed = 1; }
+void pvr_c3d_s3d_menu_closed(void) {
+    if (!g_s3d_armed) return;
+    g_s3d_resumed = 1;
+}
 
 /* The s3d2: line of the second (main.c, beside gpu3d:): posts with the look, pair builds, cut pictures and those whose
  * threshold was raised or given up, cut triangles (sum and max a picture), pieces, the largest split vertex count and
@@ -2807,7 +3098,7 @@ void pvr_c3d_s3d_line(unsigned long fr, double t) {
     hwlog_printf("s3d2: frame %lu t %.3f look %d posts %lu builds %lu cut %lu raised %lu gaveup %lu tris %lu max %lu pieces %lu "
                  "nv_max %lu nb_max %lu eps_max %.2f late %lu over %lu drop %lu splitb_max %lu job_us %.0f max %.0f kind %lu "
                  "zc %.1f %.1f %.1f d %.1f pulls %lu cullpad %.1f kept %lu mis %lu\n",
-                 fr, t, g_cfg.stereo_look, (unsigned long)g_s3s.posts, (unsigned long)g_s3s.builds, (unsigned long)g_s3s.cut,
+                 fr, t, PVR_S3D_LOOK_K, (unsigned long)g_s3s.posts, (unsigned long)g_s3s.builds, (unsigned long)g_s3s.cut,
                  (unsigned long)g_s3s.raised, (unsigned long)g_s3s.gaveup, (unsigned long)g_s3s.tris,
                  (unsigned long)g_s3s.tris_max, (unsigned long)g_s3s.pieces, (unsigned long)g_s3s.nv_max,
                  (unsigned long)g_s3s.nb_max, (double)(g_s3s.eps_max < 1e29f ? g_s3s.eps_max : -1.0f),
@@ -2821,7 +3112,6 @@ void pvr_c3d_s3d_line(unsigned long fr, double t) {
     memset(&g_s3s, 0, sizeof g_s3s);
 }
 
-#endif /* SA_3D */
 /* The render hook's second half (the emulation thread): everything that needs the game, the texture cache or the
  * pending-frame state, then the build, here or on the worker. The caller has joined the previous job and
  * presented the previous frame (rule 6: the lookups come after the flip). */
@@ -2838,7 +3128,6 @@ static void rj_render(const PvrFrame *f) {
     j->order_here = g_ta_job_deferred;
     j->verify = 0;
     j->text_filter = g_cfg.text_filter;
-    j->flat_lod = pic_flat_lod(j->frame_w, j->frame_h);
     j->tcut = g_cfg.tcut;
     j->e_tex_ticks = 0;
     j->ptex = NULL;
@@ -2848,19 +3137,24 @@ static void rj_render(const PvrFrame *f) {
     j->hud = 0;
     if (g_hud_mode != HUD_MODE_TOP && !(g_hud_mode == HUD_MODE_BOTTOM && !bottom_c3d_live()))
         j->hud = g_hud_mode == HUD_MODE_BOTTOM ? 2 : 1;
+    j->hud_top = !j->hud && g_cfg.hud_top_scale > 100 ? (float)g_cfg.hud_top_scale / 100.0f : 1.0f;
     memset(&j->snap, 0, sizeof j->snap);
-    /* the game's menu picture on the bottom screen too: any HUD mode, needs both HUD buffers (bottom_c3d_game_bg) */
-    const int under = g_hudv[0] && g_hudv[1] && bottom_c3d_game_bg();
+    /* any HUD mode, needs both HUD buffers: the bottom screen goes dark with the top one, and the game's menu picture is
+     * on the bottom screen too (bottom_c3d_game_bg) */
+    const int below = g_hudv[0] && g_hudv[1] && bottom_c3d_live(), under = below && bottom_c3d_game_bg();
     /* the game's share of the HUD, now: the guest does not run, the bottom pass's progress is as the flip left it */
-    if (j->hud || under)
+    if (j->hud || below || j->hud_top > 1.0f)
         pvr_hud_snapshot(&j->snap, f->frame_id, j->hud == 2 && g_cfg.bottom_rings, j->hud == 2);
     j->snap.menus = under && j->snap.menus;
+    j->dim = below && j->snap.in_level;
     j->under_dim = g_cfg.bottom_dim >= 10 && g_cfg.bottom_dim <= 100 ? g_cfg.bottom_dim : 100;
-#ifdef SA_3D
+    j->hud_dark = g_hud_dark;
     /* stereo 3D: classify when the strength is above 0 now (taken at this STARTRENDER's cull hook, the same reading
      * the draw order's margin was decided by); the present decides with its own reading. The look and the focus
      * (s3d_post) are stepped at every post while 3D can be shown, also with the slider down. */
-    {
+    j->s3d = 0;
+    j->s3d_cull_wb = 0;
+    if (g_s3d_armed) {
         const float px = g_s3d_post_have ? g_s3d_post_px : s3d_sample();
         const int margin = g_s3d_post_have && g_s3d_cull_last > 0.0f;
         g_s3d_post_have = 0;
@@ -2874,7 +3168,19 @@ static void rj_render(const PvrFrame *f) {
         }
         s3d_post(j);
     }
-#endif /* SA_3D */
+    /* the flat pictures' level bias for the target of this build's kind (s3d_plan.h s3d_scale: built for 3D a plain eye,
+     * else the flat target; j->s3d is 0 when not armed) */
+    j->flat_lod = pic_flat_lod(j->frame_w, j->frame_h, s3d_scale(g_ssaa, g_top800, j->s3d));
+    j->sharp_lod = pic_sharp_lod(j->frame_w, j->frame_h, s3d_scale(g_ssaa, g_top800, j->s3d), g_sharp.now); /* everything else's */
+    g_sharp_less += g_sharp.now < SHARP_WANT;
+    j->flat_tsp = g_cfg.mipflat && g_cfg.mips; /* on every target: a leftover level setting blurs it on each */
+    /* stripidx (ta.h): drawn by index when the TA kept this picture's strips for it and nothing here needs the vertices
+     * of whole opaque triangles: not in a picture built for 3D (its classes, focus and cut read every one) nor one whose
+     * menu picture goes to the bottom screen too (pvr_hud.c looks for it among them), nor in a run of the A/B knobs. One
+     * rule a picture; the TA is told it for the next capture, and what it kept in vain ta_frame_order makes triangles of */
+    g_ta_index_ok = PVR_RAW_CMDS && g_ta_job_deferred && !j->s3d && !j->snap.menus && !g_cfg.gpu_ab;
+    g_frame_strips = g_ta_index_ok ? (const u32 *)ta_frame_by_index(f) : NULL;
+    j->by_index = g_frame_strips != NULL;
     int async = g_rj_async;
     if (async && !rj_lookup_all(j)) { /* no memory for the per-polygon array: this frame is built here */
         g_rjc.no_array++;
@@ -2890,11 +3196,9 @@ static void rj_render(const PvrFrame *f) {
     j->tgt.hudb = g_hudb[j->hud_build];
     j->tgt.hud_flags = g_hud_flags;
     j->tgt.hud_info = &g_hud_info;
-#ifdef SA_3D
     j->tgt.s3d_cls = g_s3d_cls;
     j->tgt.s3d_work = g_s3d_work;
     j->tgt.s3d_splitv = g_s3d_split_ok ? S3D_SPLITV(g_gb[j->build]) : NULL;
-#endif /* SA_3D */
     j->tgt.pic_memo = g_pic_memo;
     j->tgt.flush = 1;
     j->res.async = async;
@@ -2902,12 +3206,19 @@ static void rj_render(const PvrFrame *f) {
     g_render_use = g_use_counter; /* textures this frame samples (see tex_in_flight) */
     g_pend_verts = f->verts;
     g_frame_verts = f->verts;
+    g_pend_strips = g_frame_strips;
     g_pending = 1;
 #if HWTEST
     if (g_rj_verify && g_rj_shadow && g_ta_job_deferred) {
         j->verify = 1;
         rj_shadow_run(j);
     }
+#endif
+#if HWTEST
+    j->timed = async && g_cfg.keymix;
+    j->extra = j->timed ? keymix_extra() : 0; /* the finished picture's: the mixer sets the next one's after this hook */
+    j->field = (u32)dc_stats()->frames + 1u;  /* as frames.csv counts the field that is running */
+    j->extra_ticks = j->job_ticks = 0;
 #endif
     if (async) {
         g_rj_open = 1;
@@ -2943,6 +3254,10 @@ static void rj_init(void) {
 #ifdef HW_CFG_TA_DEFER /* hw.h: config ta_defer, the TA's DMA parse without the vertex decode (ta.h); needs the worker */
         g_ta_defer = g_cfg.ta_defer > 0;
 #endif
+        g_ta_stripjob = g_cfg.stripjob > 0; /* the TA's strips made into triangles by the job (ta.h); needs the worker too */
+        g_ta_stripidx = PVR_RAW_CMDS && g_cfg.stripidx > 0; /* ... the opaque ones drawn from where they are (ta.h) */
+        g_arena_word0 = g_cfg.stripidx == 2;
+        g_ta_index_ok = 0; /* the first post says */
     }
 #if HWTEST
     if (g_rj_verify && !rj_shadow_init()) {
@@ -2950,8 +3265,9 @@ static void rj_init(void) {
         g_rj_verify = 0;
     }
 #endif
-    dc_log("c3d: render job %s (config render_job %d%s), ta_defer %d\n", g_rj_async ? "ON: worker started" : "worker not started: inline",
-           g_cfg.render_job, g_rj_verify ? ", verify" : "", g_ta_defer);
+    dc_log("c3d: render job %s (config render_job %d%s), ta_defer %d, stripjob %d, stripidx %d\n",
+           g_rj_async ? "ON: worker started" : "worker not started: inline", g_cfg.render_job, g_rj_verify ? ", verify" : "",
+           g_ta_defer, g_ta_stripjob, stripidx_now());
 }
 
 /* The APT hook (main.c, suspend and sleep) and the exits: no job in flight, its result applied. */
@@ -2967,16 +3283,15 @@ static void rj_exit(void) {
     g_ta_job_deferred = 0;
     g_ta_job_wait = NULL;
     g_ta_defer = 0;
+    g_ta_stripjob = 0;
+    g_ta_stripidx = 0;
 #if HWTEST
+    extrawork_close(); /* no job is left that could use its buffers */
     if (g_rj_shadow) {
         free(g_rj_shadow->tgt.batches); free(g_rj_shadow->tgt.gb); free(g_rj_shadow->tgt.hudv);
-#ifndef SA_3D
-        free(g_rj_shadow->tgt.hud_flags); free(g_rj_shadow->tgt.pic_memo); free(g_rj_shadow);
-#else /* SA_3D */
         free(g_rj_shadow->tgt.hud_flags); free(g_rj_shadow->tgt.pic_memo);
         free(g_rj_shadow->tgt.s3d_cls); free(g_rj_shadow->tgt.s3d_work); free(g_rj_shadow->tgt.s3d_splitv);
         free(g_rj_shadow);
-#endif /* SA_3D */
         g_rj_shadow = NULL;
     }
 #endif
@@ -2999,7 +3314,7 @@ static void rj_exit(void) {
 enum {
     AB_BASE,         /* no knob */
     AB_NOMIP,        /* every texture bound with maxLevel 0: the top level only (against config mips 1) */
-    AB_SSAA_OFF,     /* 240x400 target instead of 480x800 (the SSAA comparison) */
+    AB_SSAA_OFF,     /* 240x400 (at 800 dots: 240x800) target instead of 480x800 (the SSAA comparison) */
     AB_FOG_OFF,      /* TexEnv stage 2 (fog) neutral */
     AB_OFS_OFF,      /* TexEnv stage 1 (offset colour) neutral */
     AB_RAMP_OFF,     /* stages 1 and 2 neutral and texture unit 1 disabled: the ramp costs nothing */
@@ -3052,14 +3367,18 @@ static struct {
 } g_abw;
 static Tex g_ab_t8;     /* the knob "tex8" */
 static int g_ab_t8_ok;
-static C3D_RenderTarget *g_cur_target;
 
 static void ab_init(void) {
     memset(&g_ab, 0, sizeof g_ab);
     g_ab.scene = -1;
     if (!g_cfg.gpu_ab) return;
+    /* the knob's target is the flat one without supersampling: at 400 dots, armed, the plain eye is that target already
+     * (the knob's run has no 3D: s3d_sample is 0 while g_ab.on); at 800 dots it has the 800 columns (240x800, plain
+     * transfer). Beside the 480x800 target and two eyes a 240x800 one does not fit into the video memory: the knob is
+     * then unavailable (the line below names it), and stereo=0 leaves it the room. */
     if (g_ssaa)
-        g_target_lo = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+        g_target_lo = g_target_eye && !g_top800 ? g_target_eye
+                                   : C3D_RenderTargetCreate(240, g_top800 ? 800 : 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     memset(&g_ab_t8, 0, sizeof g_ab_t8);
     g_ab_t8_ok = C3D_TexInit(&g_ab_t8.tex, 8, 8, GPU_RGBA8);
     if (g_ab_t8_ok) {
@@ -3083,16 +3402,15 @@ static void ab_init(void) {
         else mn += snprintf(miss + mn, sizeof miss - (size_t)mn, " %s", k_ab_name[k]);
     }
     g_ab.on = g_ab.nlist > 0;
-    g_cur_target = g_target;
     char sc[96];
     int sn = 0;
     sc[0] = 0;
     for (int i = 0; i < AB_NSCENES; i++)
         sn += snprintf(sc + sn, sizeof sc - (size_t)sn, " %s fields %lu-%lu", k_ab_scene[i].name,
                        (unsigned long)k_ab_scene[i].f0, (unsigned long)k_ab_scene[i].f1);
-    dc_log("c3d: gpu_ab %s: %d knobs, windows of %d renders in%s; unavailable:%s (240x400 target %s, vram free %luK)\n",
-           g_ab.on ? "on" : "OFF", g_ab.nlist, AB_WIN, sc, mn ? miss : " none", g_target_lo ? "ok" : "none",
-           (unsigned long)(vramSpaceFree() >> 10));
+    dc_log("c3d: gpu_ab %s: %d knobs, windows of %d renders in%s; unavailable:%s (240x%d target %s, vram free %luK)\n",
+           g_ab.on ? "on" : "OFF", g_ab.nlist, AB_WIN, sc, mn ? miss : " none", g_top800 ? 800 : 400,
+           g_target_lo ? "ok" : "none", (unsigned long)(vramSpaceFree() >> 10));
 }
 
 /* Called for every top frame about to be drawn (after C3D_FrameBegin): decides its knob. fresh_top: the frame is
@@ -3194,7 +3512,7 @@ static void ab_exit(void) {
     g_ab.on = 0;
     if (g_ab_t8_ok) C3D_TexDelete(&g_ab_t8.tex);
     g_ab_t8_ok = 0;
-    if (g_target_lo) C3D_RenderTargetDelete(g_target_lo);
+    if (g_target_lo && g_target_lo != g_target_eye) C3D_RenderTargetDelete(g_target_lo);
     g_target_lo = NULL;
 }
 #else
@@ -3203,12 +3521,26 @@ const char *pvr_c3d_ab_state(void) { return "ab:n/a"; } /* no knob table in this
 #endif
 #endif /* PVR_GPU_AB */
 
-#ifdef SA_3D
 /* ---- stereo 3D: the strength --------------------------------------------------------------------------------
- * 0 when unavailable or during an A/B run; the forced strength (stereo_force, the test builds: in an emulator
- * always, on a console while the slider reads above 0.1); 0 with stereo off; else the slider times the Depth step,
- * filtered (pvr_s3d_filter: a dead band of 0.2 px, on from 0.5 px, off below 0.4 px). The emulation thread's. */
+ * 0 when unavailable or during an A/B run, and in a level that is never shown in 3D (Sky Chase: s3d_flat_here); with
+ * the test key top_switch=N on and off by itself every N renders, at the full strength; the forced strength
+ * (stereo_force, the test builds: in an emulator always, on a console while the slider reads above 0.1); 0 with stereo
+ * off; else the slider's own strength (pvr_s3d_slider_px: 0 at the bottom, 4.5 px just above it to 15 px at the top),
+ * filtered (pvr_s3d_filter: a dead band of 0.2 px, on from 0.5 px, off below 0.4 px). At 800 dots the screen changes its mode where the slider leaves its bottom end, so there the strength comes
+ * back only half a second after it last went (s3d_plan.h s3d_dwell). The emulation thread's. */
+static float s3d_held(float px) {
+    if (!g_top800) return px;
+    if (s3d_dwell(&g_s3d_dwell, px > 0.0f, (unsigned)(u64)(svcGetSystemTick() / TICKS_PER_MS))) return px;
+    if (px > 0.0f) S3X_ADD(dwell);
+    return 0.0f;
+}
+
+/* The game is in a level that is never shown in 3D (core/video/pvr_s3d.h pvr_s3d_flat_place). Reads main RAM. */
+static int s3d_flat_here(void) { return pvr_s3d_flat_place(sa_rd32(SA_V_GAMEMODE), sa_rd16(SA_V_LEVEL)); }
+
 static float s3d_sample(void) {
+    if (!g_s3d_armed) return 0.0f;
+    S3X_ADD(sample);
     float sl = osGet3DSliderState();
     if (!(sl >= 0.0f)) sl = 0.0f; /* NaN */
     if (sl > 1.0f) sl = 1.0f;     /* Azahar reports up to 2.55 */
@@ -3217,21 +3549,42 @@ static float s3d_sample(void) {
 #if PVR_GPU_AB
     if (g_ab.on) return 0.0f; /* its knob owns the left output and its windows assume one eye */
 #endif
-    if (g_cfg.stereo_force > 0 && (g_is_emu || sl > 0.1f))
-        return (float)(g_cfg.stereo_force < (int)PVR_S3D_S_MAX ? g_cfg.stereo_force : (int)PVR_S3D_S_MAX);
+    if (s3d_flat_here()) return s3d_held(pvr_s3d_filter(&g_s3d_filter, 0.0f)); /* Sky Chase: as with the slider down */
+    if (g_cfg.top_switch > 0) return (g_renders / (u32)g_cfg.top_switch) & 1u ? s3d_full_px() : 0.0f;
+    if (g_cfg.stereo_force > 0 && (g_is_emu || sl > 0.1f)) return s3d_held(s3d_full_px());
     float raw = 0.0f;
     if (g_cfg.stereo) {
-        int d = g_cfg.stereo_depth < 1 ? 1 : g_cfg.stereo_depth > 4 ? 4 : g_cfg.stereo_depth;
-        raw = sl * 3.0f * (float)d;
+        /* the slider alone: never above s3d_full_px's PVR_S3D_S_MAX, the strength every picture is cut for */
+        raw = pvr_s3d_slider_px(sl, &g_s3d_slider_on);
     }
-    return pvr_s3d_filter(&g_s3d_filter, raw);
+    return s3d_held(pvr_s3d_filter(&g_s3d_filter, raw));
 }
 
-/* The s3d: lines: one at each change of the LCD mode, at most 40 a run. */
+/* The s3d: lines of the strength: one when it comes on and one when it goes, at most 40 a run (the screen's mode has
+ * lines of its own: top_pic_mode); and while it is on, one whenever it has moved by S3D_LOG_STEP px since the last
+ * line, at most once a second (60 fields) and 200 lines a run, so that a console log shows the slider's whole range. */
+#define S3D_LOG_STEP 1.0f
 static void s3d_log_state(float px) {
+    static float logged_px;
+    static unsigned long logged_fr, px_lines;
     int on = px > 0.0f;
+    if (on && on == g_s3d_lcd) {
+        float d = px - logged_px;
+        if ((d >= S3D_LOG_STEP || d <= -S3D_LOG_STEP) && g_hw_frame - logged_fr >= 60 && px_lines < 200) {
+            px_lines++;
+            logged_px = px;
+            logged_fr = g_hw_frame;
+            hwlog_printf("s3d: frame %lu px %.2f slider %.2f\n", (unsigned long)g_hw_frame, (double)px,
+                         (double)g_s3d_slider);
+        }
+        return;
+    }
     if (on == g_s3d_lcd) return;
     g_s3d_lcd = on;
+    if (on) {
+        logged_px = px;
+        logged_fr = g_hw_frame;
+    }
     if (g_s3d_lines >= 40) return;
     g_s3d_lines++;
     if (on)
@@ -3240,7 +3593,6 @@ static void s3d_log_state(float px) {
         hwlog_printf("s3d: frame %lu off\n", (unsigned long)g_hw_frame);
 }
 
-#endif /* SA_3D */
 /* ---- GPU vertex path: present -----------------------------------------------------------
  * Raw command writing (PVR_RAW_CMDS): the same register writes citro3d makes
  * for these state changes and for C3D_DrawElements, without its per-draw
@@ -3275,7 +3627,9 @@ static inline void cmd_w5(u32 reg, const void *vals) {
     g_cmd += 6;
 }
 
-/* C3D_DrawElements(GPU_TRIANGLES, count, C3D_UNSIGNED_SHORT, ...), citro3d 1.7.1 */
+/* C3D_DrawElements(GPU_TRIANGLES, count, C3D_UNSIGNED_SHORT, ...), citro3d 1.7.1. All 30 words are needed: with the first
+ * two, the fifth and the last two of these writes made once a list instead of in every call, a New 3DS XL drew some
+ * calls wrong (docs/PERFORMANCE.md "What didn't work"). An emulator draws them right. */
 static const u32 k_draw_elements[30] = {
     0x300, GPUCMD_HEADER(0, 0x2, GPUREG_PRIMITIVE_CONFIG),   /* geometry primitive */
     1,     GPUCMD_HEADER(0, 0xF, GPUREG_RESTART_PRIMITIVE),
@@ -3311,7 +3665,6 @@ static inline void cmd_draw(u32 idx_off, u32 count) {
     g_cmd = c + 30;
 }
 
-#ifdef SA_3D
 /* One vertex-shader float uniform vector, as C3D_UpdateUniforms writes it: the register in float32 mode, then the
  * four words in citro3d's memory order (w, z, y, x) and the padding to 8 bytes. 8 words. v = (x, y, z, w). */
 static inline void cmd_unif(int reg, const float *v) {
@@ -3328,7 +3681,6 @@ static inline void cmd_unif(int reg, const float *v) {
     g_cmd += 6;
 }
 
-#endif /* SA_3D */
 /* TEXUNIT0 parameters as bind_tex() sets them */
 static inline u32 tex_param(const Tex *t, u32 tsp) {
     int cu = (tsp >> 16) & 1, cv = (tsp >> 15) & 1, fu = (tsp >> 18) & 1, fv = (tsp >> 17) & 1;
@@ -3349,10 +3701,30 @@ static inline void cmd_tex0(const Tex *t, u32 param, u32 lod) {
     cmd_w(GPUREG_TEXUNIT_CONFIG, 0x4, 0x10000); /* clear the texture cache */
 }
 
+/* config tnear: the translucent list a hair nearer than it is, by the depth map's scale and offset. The game lays pictures
+ * such as Sky Deck's red arrows on a floor with a gap of a few millionths of their distance. The Dreamcast compares
+ * depths as 32-bit floats and shows them whole; the vertex program here has 17 bits for a number and rounds the corners
+ * of the two further apart than that: each triangle of such a picture came out before or behind the floor, another way in
+ * every picture, so it flickered. Depth * (1 + 2^-14) + 4 steps of the buffer is more than those errors; at Sonic's feet
+ * it is under a hundredth of a unit (docs/design/rendering.md, "Pictures on a surface"). Written once an eye, before the
+ * first translucent batch; citro3d sends its own depth map again with the next depth test it is given, as it does for the
+ * three registers the loops below leave changed. */
+#define TNEAR_SCALE (-1.0f - 1.0f / 16384.0f)
+#define TNEAR_OFFSET (4.0f / 16777216.0f)
+static u32 g_tnear_scale, g_tnear_offset; /* as the chip takes them (pvr_c3d_init) */
+static inline void cmd_tnear(void) { /* 4 words */
+    g_cmd[0] = g_tnear_scale;
+    g_cmd[1] = GPUCMD_HEADER(1, 0xF, GPUREG_DEPTHMAP_SCALE) | (1u << 20); /* and _OFFSET */
+    g_cmd[2] = g_tnear_offset;
+    g_cmd[3] = 0;
+    g_cmd += 4;
+}
+
 static void draw_batches_raw(u32 voff, u32 ioff) {
     struct { u32 depth, alpha, blend, k0, k1, k2, tparam, tlod, base; const Tex *tex; } s;
     memset(&s, 0xFF, sizeof(s)); /* unknown: the first batch sends everything */
     u32 fogc = 0xFF000000u | g_fog_color;
+    int near = !g_cfg.tnear;
     cmd_open();
     for (u32 i = 1; i < g_nbatches; i++) {
         const Batch *b = &g_batches[i];
@@ -3361,6 +3733,7 @@ static void draw_batches_raw(u32 voff, u32 ioff) {
             for (; i < g_nbatches; i++) g_st.dropped += g_batches[i].count / 3; /* see cmdbuf_kb */
             break;
         }
+        if (b->list == PVR_LIST_TRANS && !near) { cmd_tnear(); near = 1; }
         if (b->depth != s.depth) { cmd_w(GPUREG_DEPTH_COLOR_MASK, 0xF, b->depth); s.depth = b->depth; }
         if (b->alpha != s.alpha) { cmd_w(GPUREG_FRAGOP_ALPHA_TEST, 0xF, b->alpha); s.alpha = b->alpha; }
         if (b->blend != s.blend) { cmd_w(GPUREG_BLEND_FUNC, 0xF, b->blend); s.blend = b->blend; }
@@ -3397,7 +3770,79 @@ static void draw_batches_raw(u32 voff, u32 ioff) {
     cmd_close();
 }
 
-#ifdef SA_3D
+/* stripidx (ta.h): the vertex buffer the batches read, its three registers at once (4 words). The arena's vertices are the
+ * 32-byte vertex parameters as they came. The buffer starts at word 1 of the first: the 28 bytes of a PvrVert, then the
+ * next one's control word, which the chip skips as a component of four padding bytes (0xC). With stripidx=2 it starts at
+ * word 0 and the control word is skipped first: whatever the chip reads of a vertex is then one aligned block of 32 bytes,
+ * not the ends of two. The components have to add up to the stride: the chip hangs otherwise, and no emulator shows it. */
+#define SRC_CFG2(stride, comps) ((u32)(stride) << 16 | (u32)(comps) << 28)
+_Static_assert(offsetof(PvrVert, u) == 12 && offsetof(PvrVert, col) == 20 && offsetof(PvrVert, ofs) == 24 && sizeof(PvrVert) == 28,
+               "the four components of a vertex: 3 floats, 2 floats, 4 bytes, 4 bytes");
+_Static_assert(TA_ARENA_STRIDE == sizeof(PvrVert) + 4, "the components of an arena vertex do not add up to its stride");
+static inline void cmd_src(u32 off, int arena) {
+    g_cmd[0] = off;
+    g_cmd[1] = GPUCMD_HEADER(1, 0xF, GPUREG_ATTRIBBUFFER0_OFFSET) | (2u << 20); /* and _CONFIG1, _CONFIG2 */
+    g_cmd[2] = !arena ? 0x3210u : g_arena_word0 ? 0x3210Cu : 0xC3210u;
+    g_cmd[3] = arena ? SRC_CFG2(TA_ARENA_STRIDE, 5) : SRC_CFG2(sizeof(PvrVert), 4);
+    g_cmd += 4;
+}
+
+/* A frame drawn by index: draw_batches_raw with two vertex buffers, the arena (aoff: where it starts) for the batches with
+ * src 1. draw_batches_raw above stays what it is for every other frame. */
+static __attribute__((noinline)) void draw_batches_raw_idx(u32 voff, u32 aoff, u32 ioff) {
+    struct { u32 depth, alpha, blend, k0, k1, k2, tparam, tlod, base, src; const Tex *tex; } s;
+    memset(&s, 0xFF, sizeof(s)); /* unknown: the first batch sends everything */
+    u32 fogc = 0xFF000000u | g_fog_color;
+    int near = !g_cfg.tnear;
+    cmd_open();
+    for (u32 i = 1; i < g_nbatches; i++) {
+        const Batch *b = &g_batches[i];
+        if (!b->count) continue;
+        if (g_cmd + (cut_soft(b) ? 96 + 34 : 96) + 256 > g_cmd_end) { /* buffer full (room kept for C3D_FrameEnd) */
+            for (; i < g_nbatches; i++) g_st.dropped += g_batches[i].count / 3; /* see cmdbuf_kb */
+            break;
+        }
+        if (b->list == PVR_LIST_TRANS && !near) { cmd_tnear(); near = 1; }
+        if (b->depth != s.depth) { cmd_w(GPUREG_DEPTH_COLOR_MASK, 0xF, b->depth); s.depth = b->depth; }
+        if (b->alpha != s.alpha) { cmd_w(GPUREG_FRAGOP_ALPHA_TEST, 0xF, b->alpha); s.alpha = b->alpha; }
+        if (b->blend != s.blend) { cmd_w(GPUREG_BLEND_FUNC, 0xF, b->blend); s.blend = b->blend; }
+        u32 key = b->texenv;
+        u32 k0 = key & 0x4F, k1 = (key & 0x11) == 0x11, k2 = (key >> 5) & 1;
+        if (k0 != s.k0 || k1 != s.k1 || k2 != s.k2) {
+            const TexEnvSet *te = texenv_get(key);
+            if (k0 != s.k0) { cmd_w5(GPUREG_TEXENV0_SOURCE, &te->e[0]); s.k0 = k0; }
+            if (k1 != s.k1) { cmd_w5(GPUREG_TEXENV1_SOURCE, &te->e[1]); s.k1 = k1; }
+            if (k2 != s.k2) {
+                C3D_TexEnv e2 = te->e[2];
+                if (k2) e2.color = fogc;
+                cmd_w5(GPUREG_TEXENV2_SOURCE, &e2);
+                s.k2 = k2;
+            }
+        }
+        if (b->tex) {
+            u32 p = tex_param(b->tex, b->tsp), lod = tex_lod(b->tex, b->tsp, b->flat_lod);
+            if (b->tex != s.tex || p != s.tparam || lod != s.tlod) { cmd_tex0(b->tex, p, lod); s.tex = b->tex; s.tparam = p; s.tlod = lod; }
+        }
+        if (b->src != s.src) {
+            cmd_src((b->src ? aoff : voff) + b->base * 3 * (u32)sizeof(PvrVert), b->src); /* (the arena's base is 0) */
+            s.src = b->src;
+            s.base = b->base;
+        } else if (b->base != s.base) {
+            cmd_w(GPUREG_ATTRIBBUFFER0_OFFSET, 0xF, voff + b->base * 3 * (u32)sizeof(PvrVert));
+            s.base = b->base;
+        }
+        cmd_draw(ioff + b->first * 2, b->count);
+        if (cut_soft(b)) { /* the soft pass: two registers and a draw, 34 words (the room test above) */
+            s.depth = cut_soft_depth(b->depth);
+            s.alpha = CUT_SOFT_ALPHA;
+            cmd_w(GPUREG_DEPTH_COLOR_MASK, 0xF, s.depth);
+            cmd_w(GPUREG_FRAGOP_ALPHA_TEST, 0xF, s.alpha);
+            cmd_draw(ioff + b->first * 2, b->count);
+        }
+    }
+    cmd_close();
+}
+
 /* Stereo 3D: a pair build drawn with one eye (the slider went down between its post and its present, a pair refused by
  * the guard or the command list's room, the redraw at an unpair): draw_batches_raw with the cut's pieces left out, so
  * the cut triangles are drawn whole from the parents' batches (S3DV_PARENTS). Those of the translucent list and of
@@ -3409,6 +3854,7 @@ static void draw_batches_raw_parents(u32 voff, u32 ioff) {
     struct { u32 depth, alpha, blend, k0, k1, k2, tparam, tlod, base; const Tex *tex; } s;
     memset(&s, 0xFF, sizeof(s)); /* unknown: the first batch sends everything */
     u32 fogc = 0xFF000000u | g_fog_color;
+    int near = !g_cfg.tnear;
     cmd_open();
     for (u32 i = 1; i < g_nbatches; i++) {
         const Batch *b = &g_batches[i];
@@ -3418,6 +3864,7 @@ static void draw_batches_raw_parents(u32 voff, u32 ioff) {
                 if (g_batches[i].s3dv != S3DV_PIECES) g_st.dropped += g_batches[i].count / 3;
             break;
         }
+        if (b->list == PVR_LIST_TRANS && !near) { cmd_tnear(); near = 1; }
         if (b->depth != s.depth) { cmd_w(GPUREG_DEPTH_COLOR_MASK, 0xF, b->depth); s.depth = b->depth; }
         if (b->alpha != s.alpha) { cmd_w(GPUREG_FRAGOP_ALPHA_TEST, 0xF, b->alpha); s.alpha = b->alpha; }
         if (b->blend != s.blend) { cmd_w(GPUREG_BLEND_FUNC, 0xF, b->blend); s.blend = b->blend; }
@@ -3466,6 +3913,7 @@ static void draw_batches_raw_s3d(u32 voff, u32 ioff, u32 svoff) {
     struct { u32 depth, alpha, blend, k0, k1, k2, tparam, tlod, base; const Tex *tex; } s;
     memset(&s, 0xFF, sizeof(s)); /* unknown: the first batch sends everything */
     u32 fogc = 0xFF000000u | g_fog_color;
+    int near = !g_cfg.tnear;
     cmd_open();
     u32 *const s0 = g_cmd;
     const int eye = g_s3d_eye;
@@ -3487,6 +3935,7 @@ static void draw_batches_raw_s3d(u32 voff, u32 ioff, u32 svoff) {
             cls = b->s3d;
             cmd_unif(g_unif_stereo, g_s3d_vec[cls < PVR_S3D_NCLASS ? cls : PVR_S3D_SCREEN]);
         }
+        if (b->list == PVR_LIST_TRANS && !near) { cmd_tnear(); near = 1; }
         if (b->depth != s.depth) { cmd_w(GPUREG_DEPTH_COLOR_MASK, 0xF, b->depth); s.depth = b->depth; }
         if (b->alpha != s.alpha) { cmd_w(GPUREG_FRAGOP_ALPHA_TEST, 0xF, b->alpha); s.alpha = b->alpha; }
         if (b->blend != s.blend) { cmd_w(GPUREG_BLEND_FUNC, 0xF, b->blend); s.blend = b->blend; }
@@ -3551,6 +4000,8 @@ static void draw_batches_raw_s3d(u32 voff, u32 ioff, u32 svoff) {
  * always fits (s3d_pair.h); a copy that would not (a preamble past S3D_PRE_WORDS, never seen) is left out, counted
  * and logged once, and the right eye shows its background alone. */
 static void s3d_copy_left(void) {
+    if (!g_s3d_armed) return;
+    S3X_ADD(copy);
     cmd_open();
     u32 n = (u32)(g_s3e.s1 - g_s3e.s0);
     if (!g_s3e.s0 || !s3d_copy_fits((u32)(g_cmd_end - g_cmd), n, g_s3e.keep)) {
@@ -3565,7 +4016,6 @@ static void s3d_copy_left(void) {
     cmd_close();
 }
 
-#endif /* SA_3D */
 #if PVR_GPU_AB
 /* draw_batches_raw with the frame's knob (g_ab.knob, never AB_BASE or one handled elsewhere: ssaa_off, bottom_off,
  * the clears, empty). A copy, so the loop above is the same code with and without the table. */
@@ -3578,6 +4028,7 @@ static void draw_batches_raw_ab(u32 voff, u32 ioff) {
     else if (knob == AB_OFS_OFF) key_and = ~(1u << 4);
     else if (knob == AB_RAMP_OFF) key_and = ~((1u << 4) | (1u << 5));
     u32 fogc = 0xFF000000u | g_fog_color, nth = 0;
+    int near = !g_cfg.tnear;
     cmd_open();
     if (knob == AB_RAMP_OFF) cmd_w(GPUREG_TEXUNIT_CONFIG, 0x1, 0x1); /* low byte: only texture unit 0 enabled */
     for (u32 i = 1; i < g_nbatches; i++) {
@@ -3589,6 +4040,7 @@ static void draw_batches_raw_ab(u32 voff, u32 ioff) {
         if (g_cmd + (cut_soft(b) ? 96 + 34 : 96) + 256 > g_cmd_end) break;
         if (knob == AB_RESTATE) s.depth = s.alpha = s.blend = s.k0 = s.k1 = s.k2 = ~0u;
         if (knob == AB_RETEX) { s.tex = NULL; s.tparam = s.tlod = ~0u; }
+        if (b->list == PVR_LIST_TRANS && !near) { cmd_tnear(); near = 1; }
         if (b->depth != s.depth) { cmd_w(GPUREG_DEPTH_COLOR_MASK, 0xF, b->depth); s.depth = b->depth; }
         if (b->alpha != s.alpha) { cmd_w(GPUREG_FRAGOP_ALPHA_TEST, 0xF, b->alpha); s.alpha = b->alpha; }
         if (b->blend != s.blend) { cmd_w(GPUREG_BLEND_FUNC, 0xF, b->blend); s.blend = b->blend; }
@@ -3642,9 +4094,11 @@ static void draw_batches_c3d(GpuBufs *gb) {
     struct { u32 depth, alpha, blend, key, tparam, base; const Tex *tex; } s;
     memset(&s, 0xFF, sizeof(s));
     C3D_BufInfo bi;
+    int near = !g_cfg.tnear;
     for (u32 i = 1; i < g_nbatches; i++) {
         const Batch *b = &g_batches[i];
         if (!b->count) continue;
+        if (b->list == PVR_LIST_TRANS && !near) { C3D_DepthMap(true, TNEAR_SCALE, TNEAR_OFFSET); near = 1; }
         if (b->depth != s.depth) {
             C3D_DepthTest(true, (GPU_TESTFUNC)((b->depth >> 4) & 7), (GPU_WRITEMASK)((b->depth >> 8) & 0x1F));
             s.depth = b->depth;
@@ -3678,6 +4132,7 @@ static void draw_batches_c3d(GpuBufs *gb) {
             C3D_DrawElements(GPU_TRIANGLES, (int)b->count, C3D_UNSIGNED_SHORT, gb->idx + b->first);
         }
     }
+    C3D_DepthMap(true, -1.0f, 0.0f);
 }
 #endif
 
@@ -3712,7 +4167,6 @@ static void draw_frame_gpu(void) {
         return;
     }
 #endif
-#ifdef SA_3D
     if (UNLIKELY(g_s3d_eye)) { /* an eye of a 3D pair (never with a knob: s3d_sample is 0 during an A/B run) */
         if (g_s3d_eye == S3D_EYE_COPY) s3d_copy_left();
         else
@@ -3724,7 +4178,11 @@ static void draw_frame_gpu(void) {
         draw_batches_raw_parents(osConvertVirtToPhys(g_frame_verts) - base_pa, osConvertVirtToPhys(gb->idx) - base_pa);
         return;
     }
-#endif /* SA_3D */
+    if (g_frame_strips) { /* stripidx: a frame built by index */
+        draw_batches_raw_idx(osConvertVirtToPhys(g_frame_verts) - base_pa,
+                             osConvertVirtToPhys(g_frame_strips + !g_arena_word0) - base_pa, osConvertVirtToPhys(gb->idx) - base_pa);
+        return;
+    }
     draw_batches_raw(osConvertVirtToPhys(g_frame_verts) - base_pa, osConvertVirtToPhys(gb->idx) - base_pa);
 #else
     (void)base_pa;
@@ -3740,8 +4198,9 @@ static void draw_frame_gpu(void) {
  * and xform are put back as they were, so its uniform cache (g_xform_set)
  * stays true and the next citro3d draw re-sends them.
  * A boss name (g_hud_name) is drawn by bottom_c3d_label() after the HUD
- * batches and before the fade batches; the PVR program, layout and state
- * are bound again for the fades. */
+ * batches, and in a picture with fades bottom_c3d_over() draws the place's
+ * name, the status line and the fps text there too, before the fade batches;
+ * the PVR program, layout and state are bound again for the fades. */
 static void hud_pass_state(const PvrVert *v) {
     C3D_BufInfo *bi = C3D_GetBufInfo();
     BufInfo_Init(bi);
@@ -3790,24 +4249,25 @@ static void draw_hud(void) {
     int s = g_hud_draw;
     const PvrVert *v = g_hudv[s];
     const Batch *bs = g_hudb[s];
-    u32 nb = g_hud_nb[s], split = g_hud_name[s] ? g_hud_fade_b[s] : nb;
+    const C3D_FVec kp = C3D_FVUnif[GPU_VERTEX_SHADER][g_unif_kpos], xf = C3D_FVUnif[GPU_VERTEX_SHADER][g_unif_xform];
+    const u32 nb = g_hud_nb[s], split = g_hud_fade_b[s] < nb ? g_hud_fade_b[s] : nb;
     if (bottom_c3d_under_drawn()) { /* the picture or the progress bar went first, with the text program */
         C3D_BindProgram(&g_prog);
         C3D_SetAttrInfo(&g_bottom_ai);
     }
-    C3D_FVec kp = C3D_FVUnif[GPU_VERTEX_SHADER][g_unif_kpos], xf = C3D_FVUnif[GPU_VERTEX_SHADER][g_unif_xform];
     C3D_FVUnifSet(GPU_VERTEX_SHADER, g_unif_kpos, kp.x, 1.0f, kp.z, kp.w);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, g_unif_xform, -2.0f / (float)g_hud_w[s], -2.0f / (float)g_hud_h[s], xf.z, xf.w);
     hud_pass_state(v);
     hud_pass_batches(bs, 0, split, g_hud_under_nb[s]);
-    if (g_hud_name[s]) {
-        bottom_c3d_label(g_hud_name[s], g_hud_name_x[s], g_hud_name_y[s], g_hud_name_s[s]);
-        if (split < nb) {
-            C3D_BindProgram(&g_prog);
-            C3D_SetAttrInfo(&g_bottom_ai);
-            hud_pass_state(v);
-            hud_pass_batches(bs, split, nb, g_hud_under_nb[s]);
-        }
+    if (g_hud_name[s]) bottom_c3d_label(g_hud_name[s], g_hud_name_x[s], g_hud_name_y[s], g_hud_name_s[s]);
+    if (split < nb) {
+        bottom_c3d_over();
+        C3D_BindProgram(&g_prog);
+        C3D_SetAttrInfo(&g_bottom_ai);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_unif_kpos, kp.x, 1.0f, kp.z, kp.w);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_unif_xform, -2.0f / (float)g_hud_w[s], -2.0f / (float)g_hud_h[s], xf.z, xf.w);
+        hud_pass_state(v);
+        hud_pass_batches(bs, split, nb, g_hud_under_nb[s]);
     }
     *C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, g_unif_kpos, 1) = kp;
     *C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, g_unif_xform, 1) = xf;
@@ -3919,6 +4379,194 @@ static void flush_probe(void *lin, u32 size) {
            (unsigned long)rc, why);
 }
 
+/* The top framebuffer gfxGetFramebuffer gives now goes black, all the bytes libctru gave it (240 x 800 x bytes per
+ * pixel whatever the mode: gfxSetScreenFormat). Black is right in every mode of the screen. A buffer in video memory
+ * (fbvram.c) is for the chip alone to write: in an open frame (in_frame) it fills it first thing in the frame's queue,
+ * and at the start, before the first picture, such a buffer still is black as it was made. */
+static void top_fb_black(int in_frame) {
+    const u32 bytes = 240u * 800u * gspGetBytesPerPixel(gfxGetScreenFormat(GFX_TOP));
+    u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
+    if (fbvram_is(fb)) {
+        if (in_frame) C3D_SyncMemoryFill((u32 *)fb, 0, (u32 *)(fb + bytes), GX_FILL_TRIGGER | GX_FILL_32BIT_DEPTH, NULL, 0, NULL, 0);
+        return;
+    }
+    memset(fb, 0, bytes);
+    GSPGPU_FlushDataCache(fb, bytes);
+}
+
+/* The 800-dot mode on (at init, before the first picture; from then on each picture brings its own: top_pic_mode).
+ * Both top framebuffers first go black, as the bottom screen's release does (bottom_c3d.c bottom_fb_clear:
+ * gfxGetFramebuffer returns buffer cur ^ doublebuffered): anything that presents the top screen before the first
+ * picture of the run (a console swap, gfxSwapBuffers) then shows black, not a 400-dot picture read at 800. gfxSetWide
+ * only sets libctru's flag; the LCD takes it at the next present (gfxPresentFramebuffer: neither the 2D nor the 3D
+ * format bit). */
+static void top800_mode_on(void) {
+    for (int db = 1; db >= 0; db--) {
+        gfxSetDoubleBuffering(GFX_TOP, db);
+        top_fb_black(0);
+    }
+    gfxSetDoubleBuffering(GFX_TOP, true);
+    pvr_c3d_top_mode(TOP_MODE_WIDE);
+}
+
+/* The flat pictures' target, its display transfer and the 800-dot mode (config ssaa; s3d_plan.h s3d_top800 decides the
+ * dots, before anything is made). At 800 dots: 480x800 averaged 2x1 when supersampling is on, else (or when that
+ * target failed) 240x800; when that fails too, the 400-dot target. At 400: a 240x400 one, or a supersampled 480x800.
+ * The log says which rule or which failure decided. The two eyes of 3D are made after it (s3d_make). Returns the
+ * target's VRAM (colour + depth, 4 bytes each); g_target NULL: no target at all (logged). */
+static u32 top_target_create(void) {
+    int ssaa = g_cfg.ssaa >= 0 ? g_cfg.ssaa : g_is_new3ds;
+    const S3dTop800In in = {R_SUCCEEDED(g_sys_model_rc) && g_sys_model != 0xFF, g_sys_model, g_is_new3ds, g_is_emu,
+                            HWTEST, g_cfg.top800};
+    const int rule = s3d_top800(&in), want = s3d_top800_on(rule);
+    const char *why = s3d_top800_name(rule);
+    g_top800 = 0;
+    if (ssaa) {
+        g_target = C3D_RenderTargetCreate(480, 800, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+        if (!g_target)
+            dc_log("c3d: 480x800 render target failed (vram free %luK): no supersampling\n",
+                   (unsigned long)(vramSpaceFree() >> 10));
+    }
+    g_ssaa = g_target != NULL;
+    if (want && !g_target) {
+        g_target = C3D_RenderTargetCreate(240, 800, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+        if (!g_target) why = "the 240x800 target failed";
+    }
+    g_top800 = want && g_target != NULL;
+    if (!g_target) g_target = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    if (!g_target) {
+        dc_log("c3d: render target failed, vram free %luK\n", (unsigned long)(vramSpaceFree() >> 10));
+        return 0;
+    }
+    C3D_RenderTargetSetOutput(g_target, GFX_TOP, GFX_LEFT, top_transfer_flags()); /* its slot is empty: no wait */
+    g_left_out = g_target;
+    if (g_top800) top800_mode_on();
+    dc_log("c3d: top800 %s (config %d, cfg_model %u rc %08lX, %s): target %s, transfer %s, libctru wide %d\n",
+           g_top800 ? "on, 800 dots" : "off, 400 dots", g_cfg.top800, (unsigned)g_sys_model,
+           (unsigned long)g_sys_model_rc, why, g_ssaa ? "480x800" : g_top800 ? "240x800" : "240x400",
+           g_ssaa ? (g_top800 ? "2x1" : "2x2") : "plain", (int)gfxIsWide());
+    return (g_ssaa ? 480u * 800u : g_top800 ? 240u * 800u : 240u * 400u) * 8u;
+}
+
+/* The top screen's display mode, the one setter of libctru's mode byte (gfx.h: 2D, 3D or wide, one at a time;
+ * gfxSet3D(false) and gfxSetWide(false) both write 2D): plain, 3D (the 3D slider's barrier; only while armed) or 800
+ * dots across (top800). libctru reads the byte when it presents a buffer, so after the start it is set only inside the
+ * frame that draws a picture of that mode (top_pic_mode); the console and the exit are the other two callers. */
+void pvr_c3d_top_mode(int m) {
+    if (m == g_top_mode) return;
+    if (m == TOP_MODE_WIDE) gfxSetWide(true);
+    else if (m == TOP_MODE_3D) gfxSet3D(true);
+    else if (g_top_mode == TOP_MODE_WIDE) gfxSetWide(false);
+    else gfxSet3D(false);
+    g_top_mode = m;
+}
+
+/* What an armed start needs, taken back (a part that failed, or a decision that says no after it was made): at init,
+ * outside a frame, the GPU idle; the targets were never linked (s3d_arm links the right one only on yes) */
+static int g_prog3d_init; /* g_prog3d was set up (shaderProgramInit): freed with the rest */
+static void s3d_unmake(int state) {
+    if (g_target_r) C3D_RenderTargetDelete(g_target_r);
+    if (g_target_eye) C3D_RenderTargetDelete(g_target_eye);
+    g_target_r = g_target_eye = NULL;
+    if (g_prog3d_init) shaderProgramFree(&g_prog3d);
+    g_prog3d_init = 0;
+    if (g_dvlb3d) DVLB_Free(g_dvlb3d);
+    g_dvlb3d = NULL;
+    free(g_s3d_cls);
+    g_s3d_cls = NULL;
+    g_s3d_armed = 0;
+    g_s3d_state = state;
+}
+
+/* Everything an armed start needs, made before the guard's file is read, so that the file is read (and written) only
+ * for a start that arms unless the guard itself says no: the class buffer; the right eye's 240x400 target with its own
+ * depth (768,000 bytes of VRAM); where the flat target is not a plain 240x400 one (s3d_need_eye) the left eye's 240x400
+ * target too (another 768,000). VRAM, of 6,291,456 bytes: the flat target 1,536,000 at 800 dots (3,072,000 with
+ * supersampling), the eyes 1,536,000, the bottom target with Froggy 460,800 and 128 for the GPU kick buffer: 3,532,928
+ * at 800 dots, 5,068,928 with supersampling (1194K left). Nothing of it is made or deleted while the game runs. Then
+ * the 3D program, whose shared uniforms must sit where the 2D program's do (citro3d keeps one
+ * copy per register for both programs: gpu_uniforms_upload writes them once; `stereo` and `eye` are registers no
+ * uniform or constant of pvr_gpu.v.pica uses; nothing is set in citro3d's copies here: a frame with one eye sends
+ * exactly the 2D program's words; the pair's present sets both copies after binding it, s3d_draw_pair). NULL: all
+ * made; else why not (the caller takes back what was made, s3d_unmake). */
+static const char *s3d_make(void) {
+    if (!(g_s3d_cls = (u8 *)malloc(RJ_MAX_POLYS))) return "no memory for the class buffer";
+    if (!(g_target_r = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8)))
+        return "the right eye's target failed";
+    if (s3d_need_eye(g_ssaa, g_top800) &&
+        !(g_target_eye = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8)))
+        return "the plain left eye's target failed";
+    g_dvlb3d = DVLB_ParseFile((u32 *)pvr_gpu3d_shbin, pvr_gpu3d_shbin_size);
+    if (!g_dvlb3d || g_dvlb3d->numDVLE < 1) return "the 3D program: not parsed";
+    shaderProgramInit(&g_prog3d);
+    g_prog3d_init = 1;
+    shaderProgramSetVsh(&g_prog3d, &g_dvlb3d->DVLE[0]);
+    shaderInstance_s *v3 = g_prog3d.vertexShader;
+    g_unif_stereo = shaderInstanceGetUniformLocation(v3, "stereo");
+    g_unif_eye = shaderInstanceGetUniformLocation(v3, "eye");
+    if (shaderInstanceGetUniformLocation(v3, "xform") != g_unif_xform ||
+        shaderInstanceGetUniformLocation(v3, "kpos") != g_unif_kpos ||
+        shaderInstanceGetUniformLocation(v3, "fogp") != g_unif_fogp ||
+        shaderInstanceGetUniformLocation(v3, "octv") != g_unif_octv ||
+        shaderInstanceGetUniformLocation(v3, "fogt") != g_unif_fogt)
+        return "the 3D program: its uniforms are not where the 2D program's are";
+    if (g_unif_stereo < 0 || g_unif_eye < 0) return "the 3D program: stereo or eye not found";
+    return NULL;
+}
+
+/* this start's s3d_make failed (out of video memory): 3D is not made, and no help sentence speaks of the slider
+ * (pvr_c3d_console_3d) */
+static int g_s3d_make_failed;
+
+/* The start's decision (s3d_plan.h), once, after the flat target (its size and supersampling are known) and the 2D
+ * program (the 3D program's uniforms are checked against it): when everything but the guard says yes, what arming
+ * needs is made first (s3d_make), and only then is the guard's file read; on yes the right eye's target is linked to
+ * the right half of the top screen now, while its output slot is empty (no wait); on any no, nothing of 3D is left
+ * made, and the flat pictures stay as they are, at 800 dots where top800 is in use. */
+static void s3d_arm(void) {
+    S3dPlanIn in;
+    memset(&in, 0, sizeof in);
+    in.model_read = R_SUCCEEDED(g_sys_model_rc) && g_sys_model != 0xFF;
+    in.model = g_sys_model;
+    in.ssaa = g_ssaa;
+    in.ssaa3d = g_cfg.ssaa3d;
+    in.raw_cmds = PVR_RAW_CMDS;
+    in.stereo = g_cfg.stereo;
+    in.force = g_cfg.stereo_force > 0;
+    in.guard = S3D_GUARD_UNREAD;
+    int p = s3d_plan(&in);
+    const char *bad = NULL;
+    if (p == S3D_PLAN_ASK_GUARD) {
+        bad = s3d_make();
+        if (!bad) {
+            s3d_guard_start();
+            in.guard = g_s3e.guard.st == S3DG_STOPPED ? S3D_GUARD_STOPPED : S3D_GUARD_GO;
+            p = s3d_plan(&in);
+        }
+    }
+    static const int st[] = {S3D_OK, S3D_NO_TARGET, S3D_NO_SCREEN, S3D_OFF, S3D_SSAA, S3D_NO_TARGET, S3D_STOPPED,
+                             S3D_NO_SCREEN};
+    if (p == S3D_PLAN_YES) {
+        C3D_RenderTargetSetOutput(g_target_r, GFX_TOP, GFX_RIGHT, DISPLAY_TRANSFER_FLAGS);
+        g_s3d_state = S3D_OK;
+        g_s3d_armed = 1;
+        dc_log("c3d: stereo armed (right target 240x400%s, the slider down shows %d dots, vram free %luK)\n",
+               g_target_eye ? ", a plain left eye 240x400 beside the flat target" : "", g_top800 ? 800 : 400,
+               (unsigned long)(vramSpaceFree() >> 10));
+    } else {
+        if (bad) /* what was free when it failed, before the take-back */
+            dc_log("c3d: stereo not armed: %s (vram free %luK, linear free %luK)\n", bad,
+                   (unsigned long)(vramSpaceFree() >> 10), (unsigned long)(linearSpaceFree() >> 10));
+        s3d_unmake(bad ? S3D_NO_TARGET : st[p]);
+        g_s3d_make_failed = bad != NULL;
+        if (!bad)
+            dc_log("c3d: stereo not armed: %s (cfg_model %u rc %08lX)\n", s3d_plan_name(p), (unsigned)g_sys_model,
+                   (unsigned long)g_sys_model_rc);
+        if (p == S3D_PLAN_STOPPED)
+            dc_log("c3d: stereo stopped by the guard (3d_check.txt): a 3D picture never finished before\n");
+    }
+}
+
 int pvr_c3d_init(void) {
     memset(g_tex_head, 0xFF, sizeof(g_tex_head));
     g_top_x0 = g_cfg.aspect ? 0 : 40; /* config aspect: stretch over the whole 400x240, or 4:3 between side bars */
@@ -3937,55 +4585,8 @@ int pvr_c3d_init(void) {
         return 0;
     }
     gpu_queue_find();
-    /* Top target: 480x800 with supersampling (colour + depth 2 x 1.5 MB of
-     * the 6 MB of VRAM, which holds only render targets here: textures and
-     * the screen framebuffers are in linear memory), else 240x400. */
-    int ssaa = g_cfg.ssaa >= 0 ? g_cfg.ssaa : g_is_new3ds;
-    if (ssaa) {
-        g_target = C3D_RenderTargetCreate(480, 800, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-        if (!g_target)
-            dc_log("c3d: 480x800 render target failed (vram free %luK): no supersampling\n",
-                   (unsigned long)(vramSpaceFree() >> 10));
-    }
-    g_ssaa = g_target != NULL;
-    if (!g_target) g_target = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-    if (!g_target) { dc_log("c3d: render target failed, vram free %luK\n", (unsigned long)(vramSpaceFree() >> 10)); return 0; }
-    C3D_RenderTargetSetOutput(g_target, GFX_TOP, GFX_LEFT, g_ssaa ? DISPLAY_TRANSFER_FLAGS_SSAA : DISPLAY_TRANSFER_FLAGS);
-    /* colour + depth, 4 bytes each (libctru's VRAM heap only exists after the
-     * first allocation, so a free-space difference around it is meaningless) */
-    u32 vram_top = (g_ssaa ? 480u * 800u : 240u * 400u) * 8u;
-#ifdef SA_3D
-    /* Stereo 3D: the right eye's target, 240x400 with its own depth (768,000 bytes of VRAM), linked to
-     * the right half of the top screen now, while its output slot is empty (no wait); only with supersampling off
-     * (two 480x800 eyes do not fit), a 3D screen (the 2DS family: a successful model read of 3 or 5) and raw
-     * commands (the per-batch uniform writes). */
-    {
-        const char *why = NULL;
-        char whyb[48];
-#if PVR_RAW_CMDS
-        /* the model first: a console without a 3D screen says so whatever supersampling is */
-        if (R_SUCCEEDED(g_sys_model_rc) && (g_sys_model == 3 || g_sys_model == 5)) {
-            g_s3d_state = S3D_NO_SCREEN;
-            snprintf(whyb, sizeof whyb, "no 3D screen (cfg_model %u)", (unsigned)g_sys_model);
-            why = whyb;
-        } else if (g_ssaa) g_s3d_state = S3D_SSAA, why = "supersampling on";
-        else if (!(g_s3d_cls = (u8 *)malloc(RJ_MAX_POLYS)) ||
-                   !(g_target_r = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8))) {
-            free(g_s3d_cls);
-            g_s3d_cls = NULL;
-            g_s3d_state = S3D_NO_TARGET, why = "right target failed";
-        } else {
-            C3D_RenderTargetSetOutput(g_target_r, GFX_TOP, GFX_RIGHT, DISPLAY_TRANSFER_FLAGS);
-            g_s3d_state = S3D_OK;
-        }
-#else
-        g_s3d_state = S3D_NO_TARGET, why = "raw commands off";
-#endif
-        (void)whyb;
-        if (why) dc_log("c3d: stereo unavailable: %s\n", why);
-        else dc_log("c3d: stereo ready (right target 240x400, vram free %luK)\n", (unsigned long)(vramSpaceFree() >> 10));
-    }
-#endif /* SA_3D */
+    u32 vram_top = top_target_create();
+    if (!g_target) return 0;
 
     g_dvlb = DVLB_ParseFile((u32 *)PVR_SHBIN, PVR_SHBIN_SIZE);
     shaderProgramInit(&g_prog);
@@ -4008,54 +4609,15 @@ int pvr_c3d_init(void) {
         dc_log("c3d: vertex shader uniforms not found\n");
         return 0;
     }
+    s3d_arm(); /* stereo 3D: the start's decision (s3d_plan.h) and, on yes, its targets, class buffer and program */
     /* constants of the clip transform and the offset brightness that
      * float24 cannot hold; z >= 1e-6 (w <= 1e6) */
     C3D_FVUnifSet(GPU_VERTEX_SHADER, g_unif_kpos, 1.0f, 1.0f - (float)g_top_x0 / 200.0f, 1e-6f, 1.0f / 765.0f);
     for (int e = 0; e < 8; e++) /* fog octave e: 16 / 2^e, 16 e */
         C3D_FVUnifSet(GPU_VERTEX_SHADER, g_unif_octv + e, 16.0f / (float)(1 << e), 16.0f * (float)e, 0.0f, 0.0f);
-#ifndef SA_3D
-    for (int i = 0; i < 2; i++) {
-        g_gb[i] = (GpuBufs *)linearAlloc(GPUBUFS_BYTES);
-        if (!g_gb[i]) {
-            dc_log("c3d: index buffer %d (%lu bytes) failed, linear free %luK\n", i, (unsigned long)GPUBUFS_BYTES,
-                   (unsigned long)(linearSpaceFree() >> 10));
-            return 0;
-        }
-#else /* SA_3D */
-    /* Stereo 3D: the pair's program. Its shared uniforms must sit where pvr_gpu.v.pica's do (citro3d keeps one copy
-     * per register for both programs: gpu_uniforms_upload writes them once); `stereo` and `eye` are registers no
-     * uniform or constant of pvr_gpu.v.pica uses. Nothing is set in citro3d's copies here: a frame with one eye sends
-     * exactly the 2D app's words. The pair's present sets both copies after binding this program (s3d_draw_pair). */
-    if (g_s3d_state == S3D_OK) {
-        g_dvlb3d = DVLB_ParseFile((u32 *)pvr_gpu3d_shbin, pvr_gpu3d_shbin_size);
-        const char *bad = NULL;
-        if (!g_dvlb3d || g_dvlb3d->numDVLE < 1) bad = "program not parsed";
-        else {
-            shaderProgramInit(&g_prog3d);
-            shaderProgramSetVsh(&g_prog3d, &g_dvlb3d->DVLE[0]);
-            const shaderInstance_s *v3 = g_prog3d.vertexShader;
-            g_unif_stereo = shaderInstanceGetUniformLocation((shaderInstance_s *)v3, "stereo");
-            g_unif_eye = shaderInstanceGetUniformLocation((shaderInstance_s *)v3, "eye");
-            if (shaderInstanceGetUniformLocation((shaderInstance_s *)v3, "xform") != g_unif_xform ||
-                shaderInstanceGetUniformLocation((shaderInstance_s *)v3, "kpos") != g_unif_kpos ||
-                shaderInstanceGetUniformLocation((shaderInstance_s *)v3, "fogp") != g_unif_fogp ||
-                shaderInstanceGetUniformLocation((shaderInstance_s *)v3, "octv") != g_unif_octv ||
-                shaderInstanceGetUniformLocation((shaderInstance_s *)v3, "fogt") != g_unif_fogt)
-                bad = "its uniforms are not where the 2D program's are";
-            else if (g_unif_stereo < 0 || g_unif_eye < 0) bad = "stereo or eye not found";
-        }
-        if (bad) {
-            dc_log("c3d: stereo unavailable: the 3D program: %s\n", bad);
-            g_s3d_state = S3D_NO_TARGET;
-        } else if (s3d_guard_start(), g_s3e.guard.st == S3DG_STOPPED) {
-            g_s3d_state = S3D_STOPPED; /* the target stays: Settings' "try 3D again" works in this session */
-            dc_log("c3d: stereo stopped by the guard (3d_check.txt): a 3D picture never finished before\n");
-        }
-    }
-    /* Stereo 3D: the cut's split vertex buffers after the index buffers (S3D_SPLITV) and its working memory, whenever
-     * the right target exists (3D can be shown now, or after the guard's "try again"); without them no cut */
-    int split = g_target_r && (g_s3d_state == S3D_OK || g_s3d_state == S3D_STOPPED) &&
-                (g_s3d_work = (S3dWork *)malloc(sizeof(S3dWork))) != NULL;
+    /* Stereo 3D: the cut's split vertex buffers after the index buffers (S3D_SPLITV) and its working memory, while 3D
+     * is armed; without them no cut. Not armed: the index buffers of the 2D program's size, as ever */
+    int split = g_s3d_armed && (g_s3d_work = (S3dWork *)malloc(sizeof(S3dWork))) != NULL;
     for (;;) { /* with the split buffers if they fit; else again at the 2D size, without the cut */
         const u32 bytes = split ? S3D_SPLIT_OFS + S3D_SPLIT_BYTES : GPUBUFS_BYTES;
         int i;
@@ -4072,16 +4634,13 @@ int pvr_c3d_init(void) {
         split = 0;
         free(g_s3d_work);
         g_s3d_work = NULL;
-#endif /* SA_3D */
     }
     g_c3d_vbo_bytes = 2u * GPUBUFS_BYTES;
-#ifdef SA_3D
     g_s3d_split_ok = split;
-    if (g_s3d_cls) g_ta_cull_xpad = s3d_cull_xpad; /* the draw order's margin in pair frames (stereo_cullpad) */
+    if (g_s3d_armed) g_ta_cull_xpad = s3d_cull_xpad; /* the draw order's margin in pair frames (stereo_cullpad) */
     if (g_target_r)
         dc_log("c3d: stereo: the cut %s (split buffers 2 x %lu bytes, working memory %lu bytes)\n",
                split ? "ready" : "unavailable (no memory)", (unsigned long)S3D_SPLIT_BYTES, (unsigned long)sizeof(S3dWork));
-#endif /* SA_3D */
     {
         TaVertHooks h = {vert_alloc, vert_release, vert_busy};
         ta_set_vert_hooks(&h);
@@ -4143,6 +4702,8 @@ int pvr_c3d_init(void) {
            (unsigned)(DECODE_BYTES >> 10), g_c3d_frameend_flush, (unsigned long)(linearSpaceFree() >> 10));
     C3D_CullFace(GPU_CULL_NONE);
     C3D_DepthMap(true, -1.0f, 0.0f);
+    g_tnear_scale = f32tof24(TNEAR_SCALE);
+    g_tnear_offset = f32tof24(TNEAR_OFFSET);
     /* Bottom screen target (300 KB of VRAM, font and text buffer in linear
      * memory). Optional: without it the bottom screen stays the console. */
     u32 vram1 = vramSpaceFree();
@@ -4153,15 +4714,28 @@ int pvr_c3d_init(void) {
     g_pvr_hud_boss_name = g_cfg.hud_name > 0;
     g_pvr_hud_gauge_center = g_cfg.hud_gauge > 0;
     dc_log("c3d: top target %s (%luK vram) ssaa %d (config %d) picture x %d w %d (%s) bottom target %s (%luK vram) hud %d vram free %luK\n",
-           g_ssaa ? "480x800" : "240x400", (unsigned long)(vram_top >> 10), g_ssaa, g_cfg.ssaa, g_top_x0, g_top_w,
+           g_ssaa ? "480x800" : g_top800 ? "240x800" : "240x400", (unsigned long)(vram_top >> 10), g_ssaa, g_cfg.ssaa,
+           g_top_x0, g_top_w,
            g_cfg.aspect ? "stretch" : "4:3",
            bottom_ok ? "240x320" : "FAILED", (unsigned long)((vram1 - vramSpaceFree()) >> 10), g_hud_mode,
            (unsigned long)(vramSpaceFree() >> 10));
     dc_log("c3d: mips %d (%s)\n", g_cfg.mips,
            g_cfg.mips ? "the game's mip levels of 8x8 and up" : "top level only");
-    dc_log("c3d: mipflat %d (flat pictures' level bias %d/256 at 640x480), tcut %d (cut-out cards %s)\n", g_cfg.mipflat,
-           (int)pic_flat_lod(640, 480), g_cfg.tcut,
-           g_cfg.tcut == 2 ? "on, without the soft pass" : g_cfg.tcut ? "on" : "off");
+    dc_log("c3d: mipflat %d (flat pictures' level bias %d/256 at 640x480), tcut %d (cut-out cards %s), tnear %d (%06lX %06lX)\n",
+           g_cfg.mipflat, (int)pic_flat_lod(640, 480, s3d_scale(g_ssaa, g_top800, 0)), g_cfg.tcut,
+           g_cfg.tcut == 2 ? "on, without the soft pass" : g_cfg.tcut ? "on" : "off", g_cfg.tnear,
+           (unsigned long)g_tnear_scale, (unsigned long)g_tnear_offset);
+    if (g_c3dq) gxq_watch(g_c3dq);
+    g_early_mode = g_c3dq && g_cfg.present && !g_cfg.gpu_ab ? g_cfg.present_early : 0;
+    g_ta_poly_hook = early_poly;
+    dc_log("c3d: present_early %d (%s)\n", g_early_mode, !g_early_mode ? "a held picture is drawn at the game's flip"
+           : g_early_mode == 1 ? "a held picture is drawn from the end of a field on, shown at the game's flip"
+           : g_early_mode == 2 ? "a held picture is drawn from the game's step wait on, shown at the game's flip"
+                               : "a held picture is drawn from the game's next polygon on, shown at the game's flip");
+    g_sharp.now = SHARP_WANT;
+    dc_log("c3d: texsharp %d (every other polygon's level bias %d/256 at 640x480, %d/256 in 3D), drill %d\n", g_cfg.texsharp,
+           (int)pic_sharp_lod(640, 480, s3d_scale(g_ssaa, g_top800, 0), SHARP_WANT),
+           (int)pic_sharp_lod(640, 480, s3d_scale(g_ssaa, g_top800, 1), SHARP_WANT), g_cfg.texsharp_drill);
     g_gpu_kick_buf = (u32 *)vramAlloc(128); /* the GPU wait's recovery (gpu_kick_queue) */
     dc_log("c3d: gx queue %s, recovery buffer %s (GPU wait: log after %u ms, recovery after %u ms)\n",
            g_c3dq ? "found" : "NOT FOUND (no recovery)", g_gpu_kick_buf ? "ok" : "NONE", GPU_WAIT_LOG_MS, GPU_WAIT_KICK_MS);
@@ -4181,12 +4755,15 @@ int pvr_c3d_init(void) {
 
 void pvr_c3d_exit(void) {
     rj_exit(); /* before anything a job reads is freed */
-#ifdef SA_3D
-    pvr_c3d_stereo_off(); /* the LCD in 2D mode */
+    /* the last picture may still be on its way to the screen: a pair arrives in 2D mode (its left eye: the same columns),
+     * an 800-dot picture in its own mode, which goes only after C3D_Fini has waited for it (below) */
+    if (g_top_mode == TOP_MODE_3D) pvr_c3d_top_mode(TOP_MODE_PLAIN);
     pvr_c3d_stereo_withdraw(); /* a normal exit: a "trying" of the guard is taken back (or made "ok") */
-#endif /* SA_3D */
     dc_log("c3d: mips %d: %lu mip-mapped decodes with %llu lower-level texels, %lu decodes in all\n", g_cfg.mips,
            (unsigned long)g_tex_mip_decodes, (unsigned long long)g_tex_mip_texels, (unsigned long)g_tex_decodes);
+    if (g_cfg.texsharp)
+        dc_log("c3d: texsharp %d: %lu waits for the GPU, %lu pictures that left it under %.1f ms, %lu built with less\n", g_cfg.texsharp,
+               (unsigned long)g_sharp_late, (unsigned long)g_sharp_full, (double)PVR_SHARP_FULL_LEFT, (unsigned long)g_sharp_less);
     for (int i = 0; i < TEX_N; i++) if (g_tex[i].valid) C3D_TexDelete(&g_tex[i].tex);
     for (int i = 0; i < g_ndefer; i++) C3D_TexDelete(&g_tex_defer[i]);
     g_ndefer = 0;
@@ -4205,20 +4782,19 @@ void pvr_c3d_exit(void) {
     bottom_c3d_exit();
     shaderProgramFree(&g_prog);
     DVLB_Free(g_dvlb);
-#ifdef SA_3D
     if (g_dvlb3d) {
         shaderProgramFree(&g_prog3d);
         DVLB_Free(g_dvlb3d);
     }
-#endif /* SA_3D */
     C3D_Fini();
+    /* libctru's mode back to 2D (gfxExit does not reset it); the HOME Menu sets its own mode */
+    pvr_c3d_top_mode(TOP_MODE_PLAIN);
+    g_top800 = 0;
 }
 
 u32 pvr_c3d_renders(void) { return g_renders; }
 int pvr_c3d_ssaa(void) { return g_ssaa; }
-#ifdef SA_3D
 int pvr_c3d_stereo_state(void) { return g_s3d_state; }
-#endif /* SA_3D */
 
 /* ---- bottom screen: HUD and text --------------------------------------------------- */
 
@@ -4238,6 +4814,7 @@ static const char *hud_mode_name(void) {
     return names[g_hud_mode];
 }
 const char *pvr_c3d_hud_mode(void) { return hud_mode_name(); }
+int pvr_c3d_hud_on_bottom(void) { return g_hud_mode == HUD_MODE_BOTTOM && bottom_c3d_live(); }
 /* 1 while the game's race display is the progress bar (Tails' races), so the bottom screen's own stands aside.
  * hud=bottom: the renders decide, the same ones that move the display to the bottom screen (g_race_hold), so the
  * bottom has exactly one bar, the game's, or its own when the display is not drawn or not recognised. hud=top: the
@@ -4307,150 +4884,192 @@ void pvr_c3d_stats(C3dStats *s, int reset) {
     g_st.vert_kb = g_vert_lin >> 10;
     g_st.vert_kb_max = g_vert_lin_max >> 10;
     g_st.vert_leaks = g_vert_leaks;
+    static u32 swap_n0, swap_us0; /* the GSP thread's counts (early_pic.h) are running totals */
+    const u32 swap_n = g_swap_n, swap_us = g_swap_us;
+    g_st.swap_n = swap_n - swap_n0;
+    g_st.swap_ms_sum = (float)(swap_us - swap_us0) / 1000.0f;
     *s = g_st;
     if (reset) {
+        swap_n0 = swap_n;
+        swap_us0 = swap_us;
+        g_st.early = g_st.early_ready = g_st.early_nojob = g_st.early_nochip = 0;
         g_st.verts_max = g_st.batches_max = g_st.dropped = 0;
         g_st.presents = g_st.fb_frames = g_st.frames_held = 0;
         g_st.flips = g_st.flip_drops = g_st.flip_late = g_st.lat_sum = g_st.lat_n = 0;
         g_st.cmdbuf_max = g_st.draw_ms_max = g_st.draw_ms_sum = 0.0f;
-#ifdef SA_3D
         g_st.s3d_presents = 0;
         g_st.s3d_ms_sum = g_st.s3d_ms_max = g_st.s3d_px = 0.0f;
         g_st.s3d_pairs = 0;
         g_st.s3d_us_left = g_st.s3d_us_right = 0.0f;
-#endif /* SA_3D */
     }
 }
 
 /* The top framebuffer that C3D_FrameEnd transferred the last frame into; it
- * is on screen, and complete, once the next C3D_FrameBegin has returned. */
-static u8 *g_shown_fb;
-#ifdef SA_3D
-static u8 *g_shown_fb_r;        /* the right eye's buffer of a pair frame, else NULL */
-#endif /* SA_3D */
+ * is on screen, and complete, once the next C3D_FrameBegin has returned.
+ * Read only: it may lie in video memory (fbvram.c, "THE RULE"). */
+static const u8 *g_shown_fb;
+static const u8 *g_shown_fb_r;  /* the right eye's buffer of a pair frame, else NULL */
+static int g_shown_dots = 1;    /* screen dots per column of the 400-dot picture in that frame: 2 at 800 dots (its own mode) */
 static int g_shown_fb_path;
-#ifndef SA_3D
-static int g_shot_req, g_shot_ready, g_shot_fb_path;
-#else /* SA_3D */
 static int g_shot_req, g_shot_ready, g_shot_fb_path, g_shot_ready_r;
-#endif /* SA_3D */
 u64 g_c3d_shot_ticks;
 /* The shot is the top picture: g_top_w x 240 (400 wide with aspect=stretch, 320 at x 40..359 with aspect=4:3). */
-#define SHOT_W_MAX 400
+/* A picture shown at 800 dots keeps every dot in its shot: twice the columns, and the file says the dots are half as
+ * wide as they are tall (its horizontal resolution doubled), so a viewer that honours it shows the shape. Which it is
+ * goes with each picture (g_shown_dots); a pair's eyes, and so the right eye's shot, are always 400 dots. */
+#define SHOT_W_MAX 800
 #define SHOT_H 240
 #define SHOT_BYTES_MAX (54 + SHOT_W_MAX * SHOT_H * 3)
-#define SHOT_BYTES ((u32)(54 + g_top_w * SHOT_H * 3))
+#define SHOT_R_BYTES_MAX (54 + 400 * SHOT_H * 3)
+static inline u32 shot_bytes(int dots) { return (u32)(54 + g_top_w * dots * SHOT_H * 3); }
+static int g_shot_dots = 1;     /* the captured shot's (g_shown_dots when it was taken) */
 
 /* The BMP: its own buffer from the first request on (a present inside the render hook, present=flip, can
  * capture, and that render's texture decodes then use the scratch), else after the 640x480 framebuffer view
  * in the decode scratch (both used in present). */
-#ifndef SA_3D
-static u8 *g_shot_buf;
-#else /* SA_3D */
 static u8 *g_shot_buf, *g_shot_buf_r;
-#endif /* SA_3D */
 void pvr_c3d_request_shot(void) {
-    if (!g_shot_buf) g_shot_buf = (u8 *)malloc(SHOT_BYTES);
-#ifdef SA_3D
-    if (!g_shot_buf_r && g_s3d_state == S3D_OK) g_shot_buf_r = (u8 *)malloc(SHOT_BYTES); /* the right eye's */
-#endif /* SA_3D */
+    if (!g_shot_buf) g_shot_buf = (u8 *)malloc(shot_bytes(g_top800 ? 2 : 1)); /* the largest of this start */
+    if (!g_shot_buf_r && g_s3d_armed) g_shot_buf_r = (u8 *)malloc(shot_bytes(1)); /* the right eye's */
     g_shot_req = 1;
 }
 
 #define SHOT_OFFSET (640u * 480u * 4u)
-#ifndef SA_3D
-_Static_assert(SHOT_OFFSET + SHOT_BYTES_MAX <= DECODE_BYTES, "screenshot staging must fit in the decode scratch");
-#else /* SA_3D */
-_Static_assert(SHOT_OFFSET + 2u * SHOT_BYTES_MAX <= DECODE_BYTES, "screenshot staging must fit in the decode scratch");
-#endif /* SA_3D */
+_Static_assert(SHOT_OFFSET + SHOT_BYTES_MAX + SHOT_R_BYTES_MAX <= DECODE_BYTES, "screenshot staging must fit in the decode scratch");
 static u8 *shot_bmp(void) { return g_shot_buf ? g_shot_buf : (u8 *)g_decode + SHOT_OFFSET; }
-#ifdef SA_3D
 static u8 *shot_bmp_r(void) { return g_shot_buf_r ? g_shot_buf_r : (u8 *)g_decode + SHOT_OFFSET + SHOT_BYTES_MAX; }
-#endif /* SA_3D */
 
-#ifdef SA_3D
-static void shot_write(const u8 *fb, u8 *bmp);
-#endif /* SA_3D */
+static void shot_write(const u8 *fb, u8 *bmp, int dots);
 static void shot_capture(void) {
     const u8 *fb = g_shown_fb;
     u8 *bmp = shot_bmp();
     g_shot_req = 0;
-#ifdef SA_3D
     g_shot_ready_r = 0;
-#endif /* SA_3D */
     if (!fb || !bmp || gfxGetScreenFormat(GFX_TOP) != GSP_BGR8_OES) return;
-#ifdef SA_3D
-    shot_write(fb, bmp);
+    g_shot_dots = g_shown_dots;
+    shot_write(fb, bmp, g_shot_dots);
     g_shot_fb_path = g_shown_fb_path;
     g_shot_ready = 1;
     if (g_shown_fb_r && shot_bmp_r()) { /* a pair frame: the right eye too, same size and layout */
-        shot_write(g_shown_fb_r, shot_bmp_r());
+        shot_write(g_shown_fb_r, shot_bmp_r(), 1);
         g_shot_ready_r = 1;
     }
 }
 
-static void shot_write(const u8 *fb, u8 *bmp) {
-#endif /* SA_3D */
-    GSPGPU_InvalidateDataCache(fb, 240 * 400 * 3);
+/* dots: screen dots per column of the 400-dot picture (1, or 2 for a picture shown at 800 dots) */
+static void shot_write(const u8 *fb, u8 *bmp, int dots) {
+    GSPGPU_InvalidateDataCache(fb, 240u * 400u * 3u * (u32)dots); /* also in video memory: cached there or not, it is the chip's */
     memset(bmp, 0, 54);
-    const u32 shot_w = (u32)g_top_w, x0 = (u32)g_top_x0;
-    u32 img = shot_w * SHOT_H * 3, size = SHOT_BYTES;
+    const u32 shot_w = (u32)(g_top_w * dots), x0 = (u32)(g_top_x0 * dots);
+    u32 img = shot_w * SHOT_H * 3, size = shot_bytes(dots);
     bmp[0] = 'B'; bmp[1] = 'M';
 #define P32(o, v) (bmp[o] = (u8)(v), bmp[(o) + 1] = (u8)((v) >> 8), bmp[(o) + 2] = (u8)((v) >> 16), bmp[(o) + 3] = (u8)((v) >> 24))
     P32(2, size); P32(10, 54); P32(14, 40); P32(18, shot_w); P32(22, SHOT_H);
-    bmp[26] = 1; bmp[28] = 24; P32(34, img); P32(38, 2835); P32(42, 2835);
+    bmp[26] = 1; bmp[28] = 24; P32(34, img); P32(38, 2835 * dots); P32(42, 2835);
 #undef P32
     /* The framebuffer is the 400x240 screen stored column by column, bottom
      * to top, bytes B,G,R: BMP row r (bottom-up), column x is at
-     * ((x + x0) * 240 + r) * 3 for the picture at x0 .. x0 + w - 1 (0..399 stretched, 40..359 in 4:3). */
-    u8 *d = bmp + 54;
-    for (u32 r = 0; r < SHOT_H; r++)
-        for (u32 x = 0; x < shot_w; x++, d += 3) {
-            const u8 *s = fb + ((x + x0) * 240 + r) * 3;
-            d[0] = s[0]; d[1] = s[1]; d[2] = s[2];
-        }
-#ifndef SA_3D
-    g_shot_fb_path = g_shown_fb_path;
-    g_shot_ready = 1;
-#endif /* ! SA_3D */
+     * ((x + x0) * 240 + r) * 3 for the picture at x0 .. x0 + w - 1 (0..399 stretched, 40..359 in 4:3).
+     * A column at a time, by words: each read of a picture in video memory (fbvram.c) goes out to it. */
+    for (u32 x = 0; x < shot_w; x++) {
+        u32 col[SHOT_H * 3 / 4];
+        const volatile u32 *s = (const volatile u32 *)(const void *)(fb + (x + x0) * SHOT_H * 3);
+        for (u32 i = 0; i < SHOT_H * 3 / 4; i++) col[i] = s[i];
+        const u8 *p = (const u8 *)col;
+        u8 *d = bmp + 54 + x * 3;
+        for (u32 r = 0; r < SHOT_H; r++, p += 3, d += shot_w * 3) { d[0] = p[0]; d[1] = p[1]; d[2] = p[2]; }
+    }
 }
 
 int pvr_c3d_take_shot(const u8 **bmp, u32 *size, int *fb_path) {
     if (!g_shot_ready) return 0;
     g_shot_ready = 0;
     *bmp = shot_bmp();
-    *size = SHOT_BYTES;
+    *size = shot_bytes(g_shot_dots);
     *fb_path = g_shot_fb_path;
     return 1;
 }
 
-#ifdef SA_3D
 /* The right eye of the shot pvr_c3d_take_shot just gave, when its frame was a pair. */
 int pvr_c3d_take_shot_right(const u8 **bmp, u32 *size) {
+    if (!g_s3d_armed) return 0;
     if (!g_shot_ready_r) return 0;
     g_shot_ready_r = 0;
     *bmp = shot_bmp_r();
-    *size = SHOT_BYTES;
+    *size = shot_bytes(1);
     return 1;
 }
 
-/* The top screen back to 2D (console_restore, pvr_c3d_exit; outside a frame): the LCD mode, the pair flag, the
- * right-eye shot pointer. */
-void pvr_c3d_stereo_off(void) {
-    gfxSet3D(false);
-    g_s3e.lcd = 0;
-    g_s3d_pair_shown = 0;
-    g_shown_fb_r = NULL;
-    g_s3d_lcd = 0;
+/* ---- the screen's mode goes with each picture (s3d_plan.h s3d_show; tests/s3d_plan_check.c has a model of it) -------
+ * libctru reads its one mode byte when it presents a buffer: the address, the stride and the format with the 2D, 3D or
+ * wide bits leave as one entry, which the screen takes whole at its next vertical blank. citro3d presents the top
+ * buffer when a frame's work is done, the copy into the buffer included. So the byte is set between the
+ * C3D_FrameBegin and the C3D_FrameEnd of the frame that draws the picture, and nowhere else while the game runs:
+ * FrameBegin returns only after the picture before was presented (in its own mode), and this picture's present comes
+ * after FrameEnd. A picture drawn before its turn (config present_early) leaves the byte alone: it is set when the picture
+ * is shown, before its copies (early_show), and the picture before it was presented before its frame began. An 800-dot buffer is then never shown in 3D or 2D mode, nor a 400-dot one or a pair in the wide
+ * mode. A frame that only redraws the bottom screen presents no top buffer: buffer and mode stay as they are. */
+
+/* The mode of the picture last put into each of the two top framebuffers. A buffer without one yet is black since the
+ * start, which is right in every mode. */
+static struct {
+    const u8 *fb;
+    int mode;
+} g_fb_pic[2];
+static int *top_back_pic(void) { /* of the back buffer: the next picture goes into it */
+    const u8 *fb = (const u8 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL); /* the left one is the same in every mode */
+    const int i = !g_fb_pic[0].fb || g_fb_pic[0].fb == fb ? 0 : 1;
+    if (g_fb_pic[i].fb != fb) {
+        g_fb_pic[i].fb = fb;
+        g_fb_pic[i].mode = g_top800 ? TOP_MODE_WIDE : TOP_MODE_PLAIN;
+    }
+    return &g_fb_pic[i].mode;
 }
 
-/* The LCD's mode, given to libctru only when it changes (a frame with one eye and the slider down calls nothing the
- * 2D app does not call). */
-static void s3d_lcd_set(int on) {
-    on = on != 0;
-    if (on == g_s3e.lcd) return;
-    gfxSet3D(on);
-    g_s3e.lcd = on;
+/* a change of the screen's mode after the start: made, counted, and in the log (at most TOP_MODE_LINES a run) */
+#define TOP_MODE_LINES 400u
+static void top_mode_change(int mode, const char *why) {
+    static const char *const name[] = {"2D", "3D", "800 dots"};
+    static u32 n;
+    const int from = g_top_mode;
+    if (mode == from) return;
+    pvr_c3d_top_mode(mode);
+    S3X_ADD(mode);
+    if (mode == TOP_MODE_PLAIN) S3X_ADD(to2d);
+    else if (mode == TOP_MODE_3D) S3X_ADD(to3d);
+    else S3X_ADD(to800);
+    if (++n > TOP_MODE_LINES) return;
+    hwlog_printf("s3d: frame %lu screen %s to %s: %s%s (slider %.2f, change %lu%s)\n", (unsigned long)g_hw_frame, name[from],
+                 name[mode], why, s3d_flat_here() ? ", a level without 3D" : "", (double)g_s3d_slider, (unsigned long)n,
+                 n == TOP_MODE_LINES ? ", the last one logged" : "");
+}
+
+/* The mode of the top picture of the frame that is open (after its C3D_FrameBegin, before its C3D_FrameEnd). When the
+ * back buffer holds a picture of the other width and the screen still reads it (two pictures finished within one
+ * vertical blank), the copy into it would show for the rest of that blank in the wrong mode: wait until the screen has
+ * taken the buffer presented after it, at most one blank (17 ms). The bound is for a screen that takes nothing at all. */
+#define LCD_WAIT_MS 50.0
+static void top_pic_mode(int mode, const char *why) {
+    if (!g_s3d_armed) return;
+    int *const last = top_back_pic();
+    if (s3d_lcd_wait(*last, mode) && gspIsPresentPending(GSP_SCREEN_TOP)) {
+        const u64 t0 = svcGetSystemTick();
+        S3X_ADD(lcdwait);
+        while (gspIsPresentPending(GSP_SCREEN_TOP) && (svcGetSystemTick() - t0) / TICKS_PER_MS < LCD_WAIT_MS)
+            svcSleepThread(250000);
+        g_c3d_wait_ticks += svcGetSystemTick() - t0;
+    }
+    *last = mode;
+    top_mode_change(mode, why);
+}
+
+/* After the GPU wait's recovery (gpu_kick_queue) the given-up frame's buffer is still presented, by the next frame's end
+ * (citro3d keeps the swap it missed), also when that frame redraws only the bottom screen, and nobody knows whether the
+ * picture ever got into it: it may hold an older one of the other width. At 800 dots it goes black (inside the frame
+ * that has just begun: citro3d presents the buffer only when that frame's queue is done). */
+static void top_fb_lost(void) {
+    if (!g_s3d_armed) return;
+    if (g_top800) top_fb_black(1);
 }
 
 /* ---- stereo 3D: the guard's file on the SD card (s3d_guard.h has the rules) ------------------------------------
@@ -4468,6 +5087,7 @@ static int s3d_sd(void) {
 
 /* the file: its length, -1 none, -2 cannot be read or larger than the guard's text */
 static int s3d_sd_read(char *buf, int cap) {
+    S3X_ADD(gread);
     if (!s3d_sd()) return -2;
     Handle fh;
     Result rc = FSUSER_OpenFile(&fh, g_s3d_arch, fsMakePath(PATH_ASCII, S3D_GUARD_PATH), FS_OPEN_READ, 0);
@@ -4484,6 +5104,7 @@ static int s3d_sd_read(char *buf, int cap) {
 }
 
 static int s3d_sd_write(const char *t, int n) {
+    S3X_ADD(gwrite);
     if (!s3d_sd() || n <= 0) return 0;
     Handle fh;
     u32 w = 0;
@@ -4498,6 +5119,7 @@ static int s3d_sd_write(const char *t, int n) {
 }
 
 static int s3d_sd_delete(void) {
+    S3X_ADD(gwrite);
     if (!s3d_sd()) return 0;
     Result rc = FSUSER_DeleteFile(g_s3d_arch, fsMakePath(PATH_ASCII, S3D_GUARD_PATH));
     return R_SUCCEEDED(rc) || (R_MODULE(rc) == RM_FS && R_SUMMARY(rc) == RS_NOTFOUND);
@@ -4524,7 +5146,9 @@ static int s3d_guard_do(const S3dGuardAct *a, const char *why) {
 
 /* pvr_c3d_init, while 3D can be shown: the file as this start finds it, and what the guard makes of it */
 extern const char g_build_id[]; /* hwlog.c: build.sh's build id */
+static int g_s3d_guard_read; /* this start read the guard's file (s3d_guard_start): its session state is the answer */
 static void s3d_guard_start(void) {
+    g_s3d_guard_read = 1;
     char t[S3DG_TEXT_MAX + 1];
     S3dGuardFile f;
     int n = s3d_sd_read(t, sizeof t);
@@ -4542,11 +5166,13 @@ static void s3d_guard_start(void) {
 
 /* After a 3D picture finished on the GPU (its sample taken): "ok" after four. */
 static void s3d_guard_pair_finished(void) {
+    if (!g_s3d_armed) return;
     S3dGuardAct a;
     s3d_guard_pair_done(&g_s3e.guard, &a);
     s3d_guard_do(&a, "four 3D pictures finished");
 }
 
+int pvr_c3d_stereo_stop_lasts(void) { return s3d_guard_stop_lasts(&g_s3e.guard); }
 int pvr_c3d_stereo_notice_due(void) { return g_s3d_state == S3D_STOPPED && g_s3e.guard.notice; }
 
 void pvr_c3d_stereo_notice_seen(void) {
@@ -4555,33 +5181,55 @@ void pvr_c3d_stereo_notice_seen(void) {
     s3d_guard_do(&a, "notice seen");
 }
 
-/* Settings' "try 3D again": the file goes, and 3D may be shown at once, guarded as at a first start. */
-void pvr_c3d_stereo_retry(void) {
-    if ((g_s3d_state != S3D_STOPPED && g_s3d_state != S3D_NOWRITE) || !g_target_r || !g_dvlb3d) return;
-    S3dGuardAct a;
-    s3d_guard_retry(&g_s3e.guard, &a);
-    s3d_guard_do(&a, "try 3D again");
-    g_s3d_state = S3D_OK;
+/* Whether a start of this console can show 3D whatever the Picture rows say (s3d_plan.h s3d_can3d: the model read and
+ * not the 2DS family, the build, the test keys stereo and stereo_force, and a stop of the guard that lasts to the next
+ * start): what the Settings help may say about the 3D slider. Nothing a player of a 2DS, or of a console whose model
+ * could not be read, sees mentions 3D or the slider. */
+/* A start that did not read the guard's file (the decision said no before it: supersampling with ssaa3d=0, a target
+ * that failed) looks at it once, read only, when the help asks (only on a console the rest of the rule lets show 3D:
+ * never on a 2DS or an unread model): whether the next start that reads it stops 3D (s3d_guard_boot_stops). Nothing is
+ * written. */
+static int s3d_guard_peek_stops(void) {
+    static int done, stops;
+    if (done) return stops;
+    done = 1;
+    char t[S3DG_TEXT_MAX + 1];
+    S3dGuardFile f;
+    int n = s3d_sd_read(t, sizeof t);
+    int found = n == -1 ? 0 : n >= 0 && s3d_guard_parse(t, n, &f) ? 1 : -1;
+    stops = s3d_guard_boot_stops(g_build_id, found, found == 1 ? &f : NULL, g_cfg.stereo_retry, g_cfg.stereo_drill);
+    dc_log("c3d: stereo guard file read for the help (%s, not armed at this start): the next start %s\n",
+           found == 1 ? s3d_guard_file_name(f.state) : found ? "damaged or unreadable" : "none",
+           stops ? "stops 3D" : "may show 3D");
+    return stops;
 }
+int pvr_c3d_console_3d(void) {
+    const int mr = R_SUCCEEDED(g_sys_model_rc) && g_sys_model != 0xFF;
+    if (g_s3d_make_failed || !s3d_can3d(mr, g_sys_model, PVR_RAW_CMDS, g_cfg.stereo, g_cfg.stereo_force > 0, 0))
+        return 0;
+    const int stop = g_s3d_guard_read ? g_s3d_state == S3D_STOPPED && s3d_guard_stop_lasts(&g_s3e.guard)
+                                      : s3d_guard_peek_stops();
+    return s3d_can3d(mr, g_sys_model, PVR_RAW_CMDS, g_cfg.stereo, g_cfg.stereo_force > 0, stop);
+}
+int pvr_c3d_ssaa3d(void) { return g_cfg.ssaa3d; }
 
 /* The run's end (main.c, before end:): the state, the guard, the pair's way and its counters. */
 void pvr_c3d_stereo_end_line(void) {
-    static const char *const st[] = {"ok", "no_screen", "ssaa", "unavailable", "stopped", "nowrite"};
+    static const char *const st[] = {"ok", "no_screen", "ssaa", "unavailable", "stopped", "nowrite", "off"};
     hwlog_printf("s3d: end state %s guard %s list %d cmp %lu of %lu differ copy_short %lu redraws %lu\n",
-                 (unsigned)g_s3d_state < 6u ? st[g_s3d_state] : "?", s3d_guard_state_name(g_s3e.guard.st),
+                 (unsigned)g_s3d_state < 7u ? st[g_s3d_state] : "?", s3d_guard_state_name(g_s3e.guard.st),
                  g_cfg.stereo_list, (unsigned long)g_s3e.cmp_bad, (unsigned long)g_s3e.cmp_pairs,
                  (unsigned long)g_s3e.copy_short, (unsigned long)g_s3e.redraws);
 }
 
 /* HOME, sleep (main.c apt_cb) and the exit (pvr_c3d_exit): "trying" taken back, or "ok" when four finished. */
 void pvr_c3d_stereo_withdraw(void) {
-    if (!g_dvlb3d) return;
+    if (!g_s3d_armed) return;
     S3dGuardAct a;
     s3d_guard_withdraw(&g_s3e.guard, &a);
     s3d_guard_do(&a, "withdrawn (HOME, sleep or exit)");
 }
 
-#endif /* SA_3D */
 /* Draw the latest frame to the top screen. Returns 1 if something new was shown (here, or since the last
  * call by the render hook at a flip). */
 int pvr_c3d_present(int force) {
@@ -4601,7 +5249,7 @@ static void gpu_idle(void) {
     g_gpu_busy = 0;
     for (int i = 0; i < g_ndefer; i++) C3D_TexDelete(&g_tex_defer[i]); /* nothing reads them any more */
     g_ndefer = 0;
-    g_flight_verts = NULL;
+    g_flight_verts = g_flight_strips = NULL;
     vert_recycle();
     if (g_shot_req) {
         u64 ts = svcGetSystemTick();
@@ -4621,6 +5269,7 @@ static float gpu_time_sample(void) {
     g_c3d_gpu_frames++;
     g_c3d_gpu_us_total += (u64)(d * 1000.0f + 0.5f);
     g_c3d_gpu_samples++;
+    if (d > g_sharp_ms) g_sharp_ms = d;
 #if PVR_GPU_AB
     ab_sample(d);
 #endif
@@ -4708,14 +5357,14 @@ void pvr_c3d_gpu_dump(void) {
 }
 
 /* GPU registers (GSPGPU_ReadHWRegs, offsets from 0x1EB00000): the memory fills (PSC0/1), the transfer engine
- * (PPF), the PICA's interrupt registers (0x0000-0x000F) and command list registers (0x0238-0x023D), raw, as
- * one line "gpu regs @400000: ... @400C00: ...\n" (a failed read: "rc" and its result). An IPC to GSP: it
- * may block while the GPU is stuck, so the GPU wait reads them only once the recovery was tried, and the
- * watchdog only after its report is on the card. */
+ * (PPF), the PICA's interrupt registers (0x0000-0x000F), its command list registers (0x0238-0x023D) and 0x022D (how many
+ * finished vertices it keeps), raw, as one line "gpu regs @400000: ... @400C00: ...\n" (a failed read: "rc" and its
+ * result). An IPC to GSP: it may block while the GPU is stuck, so the GPU wait reads them only once the recovery was
+ * tried, and the watchdog only after its report is on the card. */
 void pvr_c3d_gpu_regs(char *buf, u32 cap) {
-    static const struct { u32 off, words; } k[4] = {{0x400000, 16}, {0x400C00, 12}, {0x401000, 16}, {0x4018E0, 6}};
+    static const struct { u32 off, words; } k[5] = {{0x400000, 16}, {0x400C00, 12}, {0x401000, 16}, {0x4018E0, 6}, {0x4018B4, 1}};
     int n = snprintf(buf, cap, "gpu regs");
-    for (int i = 0; i < 4 && n > 0 && (u32)n < cap; i++) {
+    for (int i = 0; i < 5 && n > 0 && (u32)n < cap; i++) {
         u32 v[16];
         memset(v, 0, sizeof v);
         Result rc = GSPGPU_ReadHWRegs(k[i].off, v, (u8)(k[i].words * 4));
@@ -4808,11 +5457,9 @@ static void gpu_frame_begin(void) {
         }
         if (!kicked && ms >= GPU_WAIT_KICK_MS) {
             kicked = 1;
-#ifdef SA_3D
             /* stereo 3D: a pair that has not finished (HOME and sleep run only in aptMainLoop, never inside this
              * wait; g_hw_paused is checked all the same): the guard writes "failed" before the recovery */
             if (g_s3d_prev_pair && !g_hw_paused) s3d_guard_stuck(ms);
-#endif /* SA_3D */
             gpu_kick_queue();
             hwlog_flush();
         }
@@ -4827,48 +5474,74 @@ static void gpu_frame_begin(void) {
         if (kicked) g_gpu_kicks_ok++;
         gpu_log_wait(kicked ? "frame begun after the recovery" : "frame begun", ms);
     }
+    if (kicked) top_fb_lost();
+    if (kicked) {
+        g_eswap.at = 0; /* the copies of a picture drawn early went with the queue that was given up */
+        g_frame_t0 = 0;
+    }
     g_gpu_wait_t0 = 0;
     g_emu_where = where;
 }
 
-/* Bottom screen inside a C3D frame. src = HUD buffer to draw (-1 = none).
- * Skipped (and redrawn at the next present) when the command buffer is
+/* The top screen ready for the text console (main.c console_restore; outside a frame). consoleInit presents the top
+ * screen's back buffer once, so the mode must be that of the picture in it (s3d_plan.h s3d_still_mode: 800 dots, or 2D
+ * for a picture of 400 and for a pair's left eye), and the last picture must have been presented in its own mode before
+ * that: an empty frame waits for it, with the watch above, and presents nothing itself. Then the pair flag and the
+ * right eye's shot. A start that is not armed has one mode for good. */
+void pvr_c3d_stereo_off(void) {
+    if (!g_s3d_armed) return;
+    gpu_frame_begin();
+    gpu_idle();
+    top_mode_change(s3d_still_mode(*top_back_pic()), "the console");
+    gpu_frame_end(g_c3d_frameend_flush ? GX_CMDLIST_FLUSH : 0);
+    g_s3d_pair_shown = 0;
+    g_shown_fb_r = NULL;
+    g_s3d_lcd = 0;
+}
+
+/* Bottom screen inside a C3D frame. src = HUD buffer to draw (-1 = none); dark: g_hud_dark or g_dark_front, of the
+ * picture it goes with. Skipped (and redrawn at the next present) when the command buffer is
  * nearly full. Afterwards the PVR program and vertex layout are bound
  * again, so the top pass never sees the text pass's pipeline. */
-static void bottom_pass_body(int src, int hud);
-static void bottom_pass(int src, int hud) {
+static void bottom_pass_body(int src, int hud, u32 dark);
+static void bottom_pass(int src, int hud, u32 dark) {
     u32 w = emu_where_set(EW_C3D_BOTTOM);
-    bottom_pass_body(src, hud);
+    bottom_pass_body(src, hud, dark);
     g_emu_where = w;
 }
 
-static void bottom_pass_body(int src, int hud) {
+static void bottom_pass_body(int src, int hud, u32 dark) {
     if (gpuCmdBufSize - gpuCmdBufOffset < BOTTOM_CMD_WORDS + bottom_c3d_extra_words()) { /* keep C3D_FrameEnd's room */
         bottom_c3d_invalidate();
         return;
     }
     u64 t0 = svcGetSystemTick();
     C3D_AttrInfo ai = *C3D_GetAttrInfo();
-    g_bottom_ai = ai; /* draw_hud binds it again after a boss name */
+    g_bottom_ai = ai; /* draw_hud binds it again after the names */
     g_hud_draw = src;
-    bottom_c3d_draw(hud ? draw_hud : NULL, hud);
+    /* No HUD buffer while the picture's render left this screen black: a movie between two places, and the moment after it. */
+    bottom_c3d_draw(hud ? draw_hud : NULL, hud, !hud && dark);
     C3D_BindProgram(&g_prog);
     C3D_SetAttrInfo(&ai);
     g_c3d_bottom_frames++;
     g_c3d_bottom_ticks += svcGetSystemTick() - t0;
 }
 
-#ifdef SA_3D
 /* ---- stereo 3D: a pair --------------------------------------------------------------------------------------------
  * Before a pair (present): the guard's "trying" on the card before the run's first 3D picture with these test keys
  * (s3d_guard.h). 0: no pair (3D stopped or the file could not be written; g_s3d_state says which from now on). */
 static int s3d_guard_before_pair(void) {
+    if (!g_s3d_armed) return 0;
     S3dGuardAct a;
     /* the keys that change a pair's words: also the look and the cut (more batches, a second vertex buffer); the frame
      * in front is a scissor as the fixed bars are */
-    unsigned combo = s3d_guard_combo(g_cfg.stereo_pop, g_cfg.stereo_flat, g_cfg.stereo_glow,
-                                     g_cfg.stereo_edge + (g_cfg.stereo_pop > 0 && g_cfg.stereo_window ? 1 : 0),
-                                     g_cfg.stereo_list, g_cfg.stereo_look, g_cfg.stereo_split && g_s3d_split_ok);
+    /* the game's pop-out (0), front plane (100) and look (by scene) are fixed now: the same numbers as the earlier
+     * keys' defaults, so that a guard file of an earlier build with its own defaults stays "ok" */
+    /* the eye bit: beside supersampling the pair is drawn on the plain eye, relinked inside frames, a GPU path plain 3D
+     * never takes, so an "ok" of 3D with supersampling off is not taken for it (and the reverse); the wide bit: the same
+     * for 3D beside the 800 dots, where the screen's mode changes with the pictures too */
+    unsigned combo = s3d_guard_combo(0, 100, g_cfg.stereo_glow, g_cfg.stereo_edge, g_cfg.stereo_list, PVR_S3D_LOOK_K,
+                                     g_cfg.stereo_split && g_s3d_split_ok, g_ssaa, g_top800);
     if (!s3d_guard_pair_next(&g_s3e.guard, combo, g_hw_frame, &a)) return 0;
     if (a.op == S3DG_ACT_NONE) return 1;
     s3d_guard_do(&a, "before a 3D picture");
@@ -4887,6 +5560,7 @@ static int s3d_guard_before_pair(void) {
 /* gpu_frame_begin, at its recovery point: the frame on the GPU is a pair and has not finished in GPU_WAIT_KICK_MS of
  * the app's own time (no HOME visit or sleep in it). "failed" with a notice; 3D off from now on. */
 static void s3d_guard_stuck(u32 ms) {
+    if (!g_s3d_armed) return;
     S3dGuardAct a;
     s3d_guard_gpu_stuck(&g_s3e.guard, g_hw_frame, &a);
     if (a.op == S3DG_ACT_NONE) return;
@@ -4902,10 +5576,12 @@ static void s3d_guard_stuck(u32 ms) {
  * state the raw batches changed before the background quad. The batch words: the left eye's loop (the class vectors,
  * the right eye's for both eyes, sent when the class changes; `stereo` back to zero at the end), then for the right
  * eye a copy of them (stereo_list 1) or its own loop (0; 2 compares the two). What differs between the eyes is only in
- * the preambles: the target (colour and depth buffers), the clear, `eye`, and the scissor (the same for both but for
- * the frame in front with Pop-out on, which narrows each eye on its own side). Then the 2D program again for
- * everything after the pair (the bottom pass, the next frame). share: the left eye's words (s3d_left_share). */
+ * the preambles: the target (colour and depth buffers), the clear, `eye`, and the scissor (the same for both). Then
+ * the 2D program again for everything after the pair (the bottom pass, the next frame). share: the left eye's words
+ * (s3d_left_share). */
 static void s3d_draw_pair(float px, u32 share) {
+    if (!g_s3d_armed) return;
+    S3X_ADD(pair);
     const u64 t0 = svcGetSystemTick();
     u64 t1 = t0;
     g_s3e.list = g_cfg.stereo_list;
@@ -4913,25 +5589,28 @@ static void s3d_draw_pair(float px, u32 share) {
     g_s3e.s0 = g_s3e.s1 = NULL;
     g_s3d_left_lim = gpuCmdBuf + gpuCmdBufOffset + share;
     g_s3d_stop = g_nbatches;
-    /* the job's Zc and P (the look's, or the focus's: final, so menus 0), the ones its classes and cut were made for */
-    pvr_s3d_vectors(px, +1, g_s3d_zc_job, g_s3d_pop_job, (float)g_cfg.stereo_flat / 100.0f, 0, g_s3d_vec);
-    /* the frame in front with Pop-out on (pvr_s3d_win_px; stereo_window), on top of the fixed bars (stereo_edge) */
-    const int win = pvr_s3d_win_px(px, g_s3d_pop_job, g_cfg.stereo_window);
+    /* never above the full strength the job was cut for (PVR_S3D_S_MAX, or a forced test strength) */
+    px = pvr_s3d_present_px(px, g_s3d_sfull_job);
+    /* the job's Zc and P (the look's, or the focus's: final, so menus 0), the ones its classes and cut were made for;
+     * P is 0 in the game (nothing in front of the screen), so the front plane's factor F does not matter */
+    pvr_s3d_vectors(px, +1, g_s3d_zc_job, g_s3d_pop_job, 1.0f, 0, g_s3d_vec);
+    /* the left eye: the plain 240x400 target (s3d_left: its own eye target where there is one, which the present has
+     * linked to the left output, top_left_link), so a pair sends the same words whatever the flat target is */
+    C3D_RenderTarget *const left = s3d_left();
     C3D_BindProgram(&g_prog3d);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, g_unif_stereo, 0.0f, 0.0f, 0.0f, 0.0f); /* citro3d's copy: zero, always */
     for (int eye = 0; eye < 2; eye++) {
-        C3D_RenderTarget *tg = eye ? g_target_r : g_target;
+        C3D_RenderTarget *tg = eye ? g_target_r : left;
         g_s3d_eye = !eye ? -1 : g_s3e.list == 1 ? S3D_EYE_COPY : 1;
         C3D_FVUnifSet(GPU_VERTEX_SHADER, g_unif_eye, s3d_eye_sign(eye), 0.0f, 0.0f, 0.0f);
         /* colour only (see PVR_CLEAR_BITS): the background quad of draw_frame_gpu rewrites the depth */
         C3D_RenderTargetClear(tg, (C3D_ClearBits)PVR_CLEAR_BITS, 0x000000FFu, 0);
         C3D_FrameDrawOn(tg); /* viewport = the whole target */
-        {   /* the picture (supersampling is off with 3D): config stereo_edge pixels narrower on each side, and the
-             * frame in front: the left eye's left side, the right eye's right side. The target's long axis runs
-             * right to left (the shader's ndc_y = 1 - sx / 200): screen columns [x0, x1) are the scissor's
-             * [400 - x1, 400 - x0) */
+        {   /* the picture (both eyes are plain 240x400 targets): the whole width, or config stereo_edge pixels narrower on
+             * each side (a test key). The target's long axis runs right to left (the shader's ndc_y = 1 - sx / 200):
+             * screen columns [x0, x1) are the scissor's [400 - x1, 400 - x0) */
             int x0, x1;
-            pvr_s3d_window(g_top_w, eye ? +1 : -1, g_cfg.stereo_edge, win, g_cfg.stereo_window < 0, &x0, &x1);
+            pvr_s3d_window(g_top_w, eye ? +1 : -1, g_cfg.stereo_edge, 0, 0, &x0, &x1);
             C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 400 - (g_top_x0 + x1), 240, 400 - (g_top_x0 + x0));
         }
         draw_frame_gpu();
@@ -4945,29 +5624,92 @@ static void s3d_draw_pair(float px, u32 share) {
     g_st.s3d_us_right += (float)((double)(t2 - t1) * 1000.0 / (double)TICKS_PER_MS);
 }
 
-#endif /* SA_3D */
+#if HWTEST
+/* The top screen's command words of each field (frames.csv's topcmd and topw; topcmd_hash.h says what is left out):
+ * the words a top frame put into the command list between topcmd_begin (before its clear and draw) and topcmd_end
+ * (before the bottom pass), both eyes of a pair. A field with several top frames hashes them one after another. They
+ * count for the field that shows the picture (topcmd_shown), so a run reads the same with present_early on and off. The
+ * hash's time is left out of the field's work (g_hw_excl) and summed for the run's end line. */
+static u32 g_tc_o0, g_tc_hash = TOPCMD_FNV_BASIS, g_tc_words, g_tc_frames;
+static u32 g_tc_pic_h, g_tc_pic_n;     /* the last top frame's hash and words */
+static struct { u32 frames, hash; u64 words, ticks; } g_tc_run = {0, TOPCMD_FNV_BASIS, 0, 0};
+static inline void topcmd_begin(void) { g_tc_o0 = gpuCmdBufOffset; }
+static void topcmd_end(void) {
+    const u64 t0 = svcGetSystemTick();
+    const u32 o1 = gpuCmdBufOffset;
+    const u32 n = o1 > g_tc_o0 ? o1 - g_tc_o0 : 0u;
+    g_tc_pic_h = topcmd_hash(TOPCMD_FNV_BASIS, gpuCmdBuf + g_tc_o0, n);
+    g_tc_pic_n = n;
+    const u64 dt = svcGetSystemTick() - t0;
+    g_tc_run.ticks += dt;
+    g_hw_excl += dt;
+}
+static void topcmd_shown(void) {
+    const u32 h = g_tc_pic_h, n = g_tc_pic_n;
+    g_tc_hash = topcmd_mix(g_tc_hash, h);
+    g_tc_words += n;
+    g_tc_frames++;
+    g_tc_run.hash = topcmd_mix(g_tc_run.hash, h);
+    g_tc_run.words += n;
+    g_tc_run.frames++;
+}
+/* main.c, at each field's frames.csv row: this field's hash (0 with no top frame) and words; the field's count resets */
+void pvr_c3d_topcmd_take(u32 *hash, u32 *words) {
+    *hash = g_tc_frames ? g_tc_hash : 0u;
+    *words = g_tc_words;
+    g_tc_hash = TOPCMD_FNV_BASIS;
+    g_tc_words = g_tc_frames = 0;
+}
+#define TOPCMD_BEGIN() topcmd_begin()
+#define TOPCMD_END() topcmd_end()
+#define TOPCMD_SHOWN() topcmd_shown()
+
+/* The run's end (main.c, before end:): the 3D entry points' counts (g_s3x) and what of 3D was made at the start (1 made:
+ * the right eye's target, the class buffer, the 3D program, the cut's working memory, the cull hook installed; at the
+ * line's end the plain left eye beside the flat target, the left output's relinks to or from it, the changes of the
+ * screen's mode by the mode they went to, those that waited for the screen, and the strength's samples held at the
+ * slider's bottom end), then the top command words' summary over the run. Every build prints both lines, a build
+ * without 3D code with code 0 and every count 0, so that runs of either kind compare field for field
+ * (tools/reports/hwlog.py). */
+void pvr_c3d_s3d_entries_line(void) {
+    const int code = 1, right = g_target_r != NULL, cls = g_s3d_cls != NULL, prog = g_dvlb3d != NULL,
+              work = g_s3d_work != NULL, hook = g_ta_cull_xpad == s3d_cull_xpad;
+    hwlog_printf("s3d: entries code %d made right %d cls %d prog %d work %d hook %d post %lu postrun %lu cull %lu sample %lu"
+                 " classify %lu focus %lu cut %lu pair %lu copy %lu unpair %lu mode %lu gread %lu gwrite %lu eye %d"
+                 " relink %lu to2d %lu to3d %lu to800 %lu lcdwait %lu dwell %lu\n",
+                 code, right, cls, prog, work, hook, (unsigned long)g_s3x.post, (unsigned long)g_s3x.postrun,
+                 (unsigned long)g_s3x.cull, (unsigned long)g_s3x.sample, (unsigned long)g_s3x.classify,
+                 (unsigned long)g_s3x.focus, (unsigned long)g_s3x.cut, (unsigned long)g_s3x.pair, (unsigned long)g_s3x.copy,
+                 (unsigned long)g_s3x.unpair, (unsigned long)g_s3x.mode, (unsigned long)g_s3x.gread,
+                 (unsigned long)g_s3x.gwrite, g_target_eye != NULL, (unsigned long)g_left_relinks,
+                 (unsigned long)g_s3x.to2d, (unsigned long)g_s3x.to3d, (unsigned long)g_s3x.to800,
+                 (unsigned long)g_s3x.lcdwait, (unsigned long)g_s3x.dwell);
+    hwlog_printf("topcmd: end frames %lu words %llu hash %08lX ms %.1f\n", (unsigned long)g_tc_run.frames,
+                 (unsigned long long)g_tc_run.words, (unsigned long)g_tc_run.hash,
+                 (double)g_tc_run.ticks / (double)TICKS_PER_MS);
+}
+#else
+#define TOPCMD_BEGIN() ((void)0)
+#define TOPCMD_END() ((void)0)
+#define TOPCMD_SHOWN() ((void)0)
+#endif /* HWTEST */
 /* No new top frame: redraw the bottom screen alone if it needs it (fps
- * text, HOME menu), and, when a shown pair is taken back to 2D (the slider
- * pulled down), present the left top target again. Never waits for the GPU:
+ * text, HOME menu), and, when a picture in 3D is taken back (the slider
+ * pulled down), present the top once more. Never waits for the GPU:
  * if it is busy, the next present tries again. capture (a screenshot is
  * pending): waits for the GPU and captures what is on screen (gpu_idle), the
  * top keeping its picture. Returns 0 (nothing new on the top screen). */
 static int present_bottom_only(int capture) {
     int src = g_hud_shown, hud = src >= 0 && g_hud_nb[src] > 0;
     int want = bottom_c3d_wants_frame(0, hud, hud ? g_hud_key[src] : 0, hud ? g_hud_key_tex[src] : 0);
-#ifdef SA_3D
-    /* the top shows a pair and the strength is 0 now (the slider pulled down while nothing new is rendered):
-     * the left target is presented again alone, in 2D mode (two pictures with the barrier off would show double) */
-    const int unpair = g_s3d_pair_shown && !(s3d_sample() > 0.0f);
-#endif /* SA_3D */
+    /* the top shows a picture in 3D and the strength is 0 now (the slider pulled down while nothing new is rendered):
+     * it is presented again, flat (two pictures with the barrier off would show double); not from a target that a picture
+     * drawn early and dropped has been drawn over: then the next picture brings the change */
+    const int unpair = g_s3d_pair_shown && !g_early.over && !(s3d_sample() > 0.0f);
     if (capture) {
         u64 tw = svcGetSystemTick();
         gpu_frame_begin();
         g_c3d_wait_ticks += svcGetSystemTick() - tw;
-#ifndef SA_3D
-    } else if (!want || !C3D_FrameBegin(C3D_FRAME_NONBLOCK)) return 0;
-    gpu_time_sample();
-#else /* SA_3D */
     } else if ((!want && !unpair) || !C3D_FrameBegin(C3D_FRAME_NONBLOCK)) return 0;
     {
         float d = gpu_time_sample();
@@ -4980,38 +5722,47 @@ static int present_bottom_only(int capture) {
         }
         g_s3d_prev_pair = 0; /* that sample was taken */
     }
-#endif /* SA_3D */
     gpu_idle();
-#ifdef SA_3D
     int redrawn = 0;
     if (unpair) {
-        /* The pair's frame drawn again with one eye, exactly as a 2D frame (draw_frame_gpu, g_s3d_eye 0), when
+        S3X_ADD(unpair);
+        /* The frame drawn again with one eye, exactly as a 2D frame (draw_frame_gpu, g_s3d_eye 0), when
          * nothing since its present can have changed what it draws: no render posted (its batches, index buffer,
          * uniforms and the textures it samples are as they were: every batch build and texture decode comes from a
          * render), and the TA has not captured since (g_s3d_touched: no vertex array allocated, so no texture
          * evicted for one either, and the pair's array never asked about, so its context was not captured into).
          * The case it is for: the slider pulled down with the Menu open (no field runs) under present=now, or in the
          * present-now mode after missed flips; with present=flip a render is held then, and pvr_c3d_present_inner
-         * shows that one with one eye instead (unpair_held), and this redraw is for when none is held. Else (or with
-         * stereo_redraw 0) no clear, no draw: the left target keeps the left eye's picture, a few pixels aside, and
-         * C3D_FrameEnd transfers it again. */
-        if (g_cfg.stereo_redraw && g_renders == g_s3e.shown_renders && !g_pending && !g_rj_open &&
-            g_frame_verts == g_s3d_shown_verts && !g_s3d_touched && g_nbatches > 1) {
-            C3D_RenderTargetClear(g_target, (C3D_ClearBits)PVR_CLEAR_BITS, 0x000000FFu, 0);
-            C3D_FrameDrawOn(g_target);
-            C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, g_top_x0, 240, g_top_x0 + g_top_w);
+         * shows that one with one eye instead (unpair_held), and this redraw is for when none is held. It is drawn
+         * where s3d_show says for a render built for 3D with the strength at 0: at 800 dots on the flat target, shown
+         * at 800 dots. Else (or with stereo_redraw 0) no clear, no draw: the left eye's target keeps its picture, a few
+         * pixels aside, and C3D_FrameEnd transfers it again, shown at 400 dots (s3d_show_left). */
+        const S3dTop top = top_kinds();
+        const int again = g_cfg.stereo_redraw && g_renders == g_s3e.shown_renders && !g_pending && !g_rj_open &&
+                          g_frame_verts == g_s3d_shown_verts && !g_s3d_touched && g_nbatches > 1;
+        const S3dShow w = again ? s3d_show(&top, 0, 1, 0) : s3d_show_left(&top);
+        C3D_RenderTarget *const target = w.on_eye ? g_target_eye : g_target;
+        top_left_link(target);
+        top_pic_mode(w.mode, again ? "slider down, drawn again" : "slider down, the left eye's picture");
+        if (again) {
+            TOPCMD_BEGIN();
+            C3D_RenderTargetClear(target, (C3D_ClearBits)PVR_CLEAR_BITS, 0x000000FFu, 0);
+            C3D_FrameDrawOn(target);
+            C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, g_top_x0 * w.sc.sx, 240 * w.sc.sy, (g_top_x0 + g_top_w) * w.sc.sx);
             g_build ^= 1; /* the present flipped it after drawing this frame: its buffers are the other set */
             draw_frame_gpu();
+            TOPCMD_END();
             g_build ^= 1;
             g_flight_verts = g_frame_verts; /* the GPU reads them again (gpu_idle cleared it) */
+            g_flight_strips = g_frame_strips;
+            TOPCMD_SHOWN();
             g_s3e.redraws++;
             redrawn = 1;
-        } else C3D_FrameDrawOn(g_target);
+        } else C3D_FrameDrawOn(target);
         g_s3d_shown_verts = NULL;
-        s3d_lcd_set(0);
-        g_shown_fb = (u8 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
+        g_shown_fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
+        g_shown_dots = w.mode == TOP_MODE_WIDE ? 2 : 1;
     }
-#endif /* SA_3D */
     /* The HUD drawn is that of the frame on the top screen (g_hud_shown), with the fog uniforms its top present
      * left in citro3d. Its textures are the cache's slots as they are now: with present=flip a render may be
      * held (rendered, not yet shown), and its get_tex calls may already have re-decoded a slot the shown HUD
@@ -5020,20 +5771,18 @@ static int present_bottom_only(int capture) {
      * a HUD texture between two renders and a text or HOME redraw in that window, for one bottom frame; and a
      * render can stay held for a long time (the game stopped rendering), which would freeze the fps text and
      * the HOME menu redraw for as long. */
-    if (want) bottom_pass(src, hud);
-#ifndef SA_3D
-    gpu_frame_end(g_c3d_frameend_flush ? GX_CMDLIST_FLUSH : 0); /* only the bottom target (if any) is transferred */
     if (want) {
-#else /* SA_3D */
+        bottom_pass(src, hud, g_dark_front);
+        g_early.lost = 1; /* a picture drawn early has its bottom picture on the same target (early_show) */
+    }
     gpu_frame_end(g_c3d_frameend_flush ? GX_CMDLIST_FLUSH : 0); /* the bottom target (if drawn) is transferred, and the
-                                                                 * left top target when a shown pair goes back to 2D */
+                                                                 * top one when a picture in 3D is taken back */
     if (unpair) {
         g_s3d_pair_shown = 0;
         g_shown_fb_r = NULL;
         s3d_log_state(0.0f);
     }
     if (want || redrawn) { /* a redraw samples the frame's textures again: in flight as at its present */
-#endif /* SA_3D */
         g_gpu_busy = 1;
 #if PVR_GPU_AB
         memset(&g_ab.sub, 0, sizeof g_ab.sub); /* a bottom-only frame belongs to no window */
@@ -5062,12 +5811,207 @@ static void flush_log(void) {
 }
 #endif
 
+/* The GPU time of the picture drawn before, once the chip is done with it (just after a C3D_FrameBegin) */
+static void top_time_sample(void) {
+    float d = gpu_time_sample();
+    g_st.draw_ms_sum += d;
+    if (d > g_st.draw_ms_max) g_st.draw_ms_max = d;
+    if (g_s3d_prev_pair && d > 0.0f) { /* the sample of the pair submitted before (both eyes) */
+        g_st.s3d_presents++;
+        g_st.s3d_ms_sum += d;
+        if (d > g_st.s3d_ms_max) g_st.s3d_ms_max = d;
+        g_st.s3d_px = g_s3d_prev_px;
+        s3d_guard_pair_finished(); /* "ok" after four */
+    }
+}
+
+/* The top picture p is on its way to the screens: its mode is set (top_pic_mode), and its copy into the back buffer comes
+ * after this, in C3D_FrameEnd or in early_copy. From here on it is the picture the screens show. */
+static void top_shown(const TopPic *p) {
+    g_shown_fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
+    g_shown_dots = p->mode == TOP_MODE_WIDE ? 2 : 1;
+    /* the right eye's buffer only in a pair frame, after gfxSet3D(true) (in 2D mode libctru gives the left one) */
+    g_shown_fb_r = p->pair ? gfxGetFramebuffer(GFX_TOP, GFX_RIGHT, NULL, NULL) : NULL;
+    TOPCMD_SHOWN();
+    g_shown_fb_path = p->use_fb;
+    g_last_fb_path = p->use_fb;
+    g_s3d_pair_shown = p->in3d;
+    g_early.over = 0;
+    g_dark_front = g_hud_dark;
+    g_hud_shown = p->hud ? g_hud_build : -1; /* the GPU reads it now; the next render fills the other */
+    g_hud_build ^= 1;
+    g_st.presents++;
+    if (!p->use_fb) { /* STARTRENDER to here; the end of the render's own field counts 0 */
+        const u32 now = (u32)dc_stats()->frames;
+        g_st.lat_sum += (g_in_flip ? now : now - 1) - g_pend_field;
+        g_st.lat_n++;
+    }
+}
+
+/* ---- drawn early, shown in turn (config present_early) ---------------------------------------------------------------
+ * A Dreamcast draws a picture from its STARTRENDER on and has it ready long before the game flips to it, at its next
+ * STARTRENDER. Here the chip used to begin only at that flip, so the picture came to the screen later by the whole time
+ * of its drawing (the commands' and the chip's). Now a held render is drawn before its flip, as soon as its build is
+ * done and the chip has finished the picture before: at the game's step wait (pvr_c3d_step_wait: between the two logic
+ * steps of a picture), at the end of a field, or with 3 before every eighth polygon of the next picture (early_poly: they
+ * are all in the first step), whichever finds both first. Drawn, not shown: the C3D frame ends without a copy
+ * (early_hold), and the picture stays on its drawing targets until the game's flip comes by the rules of flip_at_render.
+ * Then only its copies are left to do, behind the drawing if the chip is still at it (early_pic.h), and the screens
+ * change to it. So nothing is shown that a Dreamcast does not show, and nothing sooner; a picture that the game never
+ * flips to is dropped unseen (at the start of a scene the game holds one for half a second).
+ * One picture at a time is drawn ahead, and nobody waits for the chip on its account. What a present does goes with
+ * either half: with the drawing the buffers, the textures, the vertices and the clock of the chip; with the show what the
+ * screens show (top_shown), with the mode of the top screen.
+ * The bottom screen's picture is drawn with it and shown with it. While it waits, the bottom screen may want a frame of
+ * its own (the Menu, a line of text after a while: bottom_c3d_wants_frame): that is drawn as ever, with the HUD of the
+ * picture on the screen, over the same target. The picture drawn early then gets its bottom screen anew when it is shown
+ * (lost: early_show makes a frame of it, and waits for the chip as every flip did before). */
+static void early_drop(void) {
+    if (!g_early.on) return;
+    g_early.on = 0;
+    g_early.over = 1;
+    if (g_early.bottom) bottom_c3d_hold_end(0);
+}
+/* It is a held render again, as if it had not been drawn: 1. 0: it stays as it is, as its vertices may be the TA's again (a
+ * frame has begun since, and the chip no longer counts as reading them). */
+static int early_undo(void) {
+    if (!g_flight_verts || g_flight_verts != g_frame_verts) return 0;
+    early_drop();
+    g_pend_verts = g_flight_verts;
+    g_pend_strips = g_flight_strips;
+    g_build ^= 1; /* the drawing flipped it: its buffers are the other set */
+    g_pending = g_held = 1;
+    g_ta_poly_ask = g_early_mode >= 3;
+    return 1;
+}
+/* The HOME Menu, sleep and the console at the end (main.c, between two fields): the targets lie in video memory, which the
+ * system uses then. The picture is drawn again after it, or given up: then the one on the screen stays until the next. */
+void pvr_c3d_early_undo(void) {
+    if (g_early.on && !early_undo()) early_drop();
+    g_early.over = 1; /* a picture in 3D on the screen is not taken from them again either (present_bottom_only) */
+}
+
+/* May the held picture be drawn now, before its turn? Its build is done and the chip is free: then the frame it is drawn
+ * in has begun. Never waits. */
+static int early_ready(void) {
+    if (!g_early_mode || !g_pending || !g_held || bottom_c3d_wants_now()) return 0;
+    /* a picture in 3D is on the screen and the slider is down: the present at the field's end shows the held one flat */
+    if (UNLIKELY(g_s3d_pair_shown) && !(s3d_sample() > 0.0f)) return 0;
+    if (g_rj_open) {
+        if (render_job_busy()) {
+            g_early_no = EARLY_NO_JOB;
+            return 0;
+        }
+        rj_join();
+        if (!g_pending) return 0; /* the job could not build it */
+    }
+    if (C3D_FrameBegin(C3D_FRAME_NONBLOCK)) return 1;
+    g_early_no = EARLY_NO_CHIP;
+    return 0;
+}
+
+/* Before the C3D_FrameEnd of the frame that drew it: citro3d copies the targets that were drawn on in the frame and swaps
+ * their screens, so none of them may count as drawn on. */
+static void early_hold(C3D_RenderTarget *target, const TopPic *p) {
+    g_early.pic = *p;
+    g_early.left = target;
+    g_early.right = p->pair ? g_target_r : NULL;
+    target->used = false;
+    if (g_early.right) g_early.right->used = false;
+    g_early.bottom = bottom_c3d_hold();
+    g_early.lost = 0;
+    g_early.on = 1;
+}
+
+/* Its turn has come. */
+static void early_show(void) {
+    const TopPic *const p = &g_early.pic;
+    const u64 t0 = g_in_flip ? g_flip_t0 : 0;
+    g_early.on = 0;
+    g_st.early++;
+    g_st.early_ready += (u32)gxq_idle(g_c3dq);
+    const int own = g_early.lost || (u32)g_c3dq->numEntries + EARLY_COPIES > g_c3dq->maxEntries;
+    if (UNLIKELY(own)) { /* a frame of its own, without anything drawn for the top screen */
+        const u64 tw = svcGetSystemTick();
+        gpu_frame_begin(); /* waits until the GPU has finished it */
+        g_c3d_wait_ticks += svcGetSystemTick() - tw;
+        top_time_sample();
+        gpu_idle();
+        g_s3d_prev_pair = 0; /* that sample was taken */
+        if (g_early.bottom) bottom_c3d_hold_end(0); /* its pass anew */
+    } else if (g_shot_req) { /* of the picture before it, which is whole: this one's drawing began after its copies */
+        const u64 ts = svcGetSystemTick();
+        shot_capture();
+        g_c3d_shot_ticks += svcGetSystemTick() - ts;
+    }
+    top_pic_mode(p->mode, p->why);
+    if (LIKELY(!own)) {
+        top_shown(p);
+        early_copy(g_c3dq, g_early.left, g_early.right, g_early.bottom, t0);
+        if (g_early.bottom) bottom_c3d_hold_end(1);
+        return;
+    }
+    C3D_FrameDrawOn(g_early.left); /* C3D_FrameEnd copies the targets named in the frame */
+    if (g_early.right) C3D_FrameDrawOn(g_early.right);
+    if (bottom_c3d_wants_frame(1, p->hud, p->hud ? g_hud_key[g_hud_build] : 0, p->hud ? g_hud_key_tex[g_hud_build] : 0))
+        bottom_pass(g_hud_build, p->hud, g_hud_dark);
+    top_shown(p);
+    g_frame_t0 = t0;
+    gpu_frame_end(g_c3d_frameend_flush ? GX_CMDLIST_FLUSH : 0);
+    g_gpu_busy = 1;
+}
+
+/* A top picture drawn, and shown unless early (below) */
+static int present_draw(int use_fb, int fresh, int unpair_held, int early);
+
+/* The game waits for its second logic step (fast.h g_fast_step_hook; inside sh4_run): the first one is done, with all of
+ * the next picture's drawing work, and the chip has had the time of it for the picture on the screen. */
+void pvr_c3d_step_wait(void) {
+    if (!g_pending || !g_held) return;
+    const int fpu = sh4_fpu_host_begin(); /* as ta_start_render */
+    hw_pmuph_mark(PP_EMU);
+    const u64 t0 = svcGetSystemTick();
+    const u32 where = emu_where_set(EW_C3D_FLIP);
+    if (early_ready()) present_draw(0, 1, 0, 1);
+    g_emu_where = where;
+    const u64 dt = svcGetSystemTick() - t0;
+    g_c3d_flip_ticks += dt;    /* a present inside sh4_run, as a flip's */
+    g_c3d_present_ticks += dt;
+    g_prof_exact += dt;
+    hw_pmuph_mark(PP_REN);
+    sh4_fpu_host_end(fpu);
+}
+/* The game begins a polygon of the next picture (core ta.h g_ta_poly_hook, present_early 3; every eighth of the 400 to 900
+ * in its first step), and a held picture waits undrawn. A question costs a look at the job and at the chip's queue. The
+ * first that finds both done draws the picture, or something else is in the way (the Menu, the slider): the step wait asks
+ * again. */
+static void early_poly(void) {
+    if (g_pending && g_held) {
+        if ((g_rj_open && render_job_busy()) || !gxq_idle(g_c3dq)) return;
+        pvr_c3d_step_wait();
+    }
+    g_ta_poly_ask = 0;
+}
+int pvr_c3d_early_mode(void) { return g_early_mode; }
+
 static int pvr_c3d_present_inner(int force) {
     u32 now = (u32)dc_stats()->frames;
     /* the VRAM framebuffer when the game has not rendered for a while (boot screens, pictures the CPU
      * draws), never at a flip, and with present=flip not while FB_R_SOF1 shows one of our renders */
     int use_fb = !g_in_flip && (g_renders == 0 || now - g_last_render_frame > 30);
     if (use_fb && g_renders && g_cfg.present && fb_is_render()) use_fb = 0;
+    if (g_early.on) { /* the held render is drawn already: shown at its flip, or here by the rules below for a held one */
+        const int named = !g_in_flip && (*holly_reg_ptr(0x005F8050u) & 0x00FFFFFCu) == g_pend_w1;
+        const int flat = (UNLIKELY(g_s3d_pair_shown) || UNLIKELY(g_early.pic.in3d)) && !(s3d_sample() > 0.0f);
+        if (use_fb) early_drop();
+        else if (UNLIKELY(flat) && g_early.pic.in3d && early_undo()) {
+            /* the slider went down since: held as before, and drawn again with one eye */
+        } else if (g_in_flip || named || (flat && g_s3d_pair_shown)) {
+            g_st.flips += named;
+            early_show();
+            return 1;
+        }
+    }
     /* a render to show now: one not held for the game's flip, or the held one at its flip */
     int fresh = g_pending && (!g_held || g_in_flip);
     /* A held render whose buffer the live FB_R_SOF1 names is on the TV already (the game pointed the display at
@@ -5080,21 +6024,20 @@ static int pvr_c3d_present_inner(int force) {
         fresh = 1;
         g_st.flips++;
     }
-#ifdef SA_3D
-    /* Stereo 3D: the top shows a pair and the strength is 0 now (the slider pulled down, or 3D turned off in the
-     * Menu) while a render is held for the game's flip. With present=flip that is the usual state: the pair was
-     * presented at the next render's STARTRENDER (flip_at_render), and that next render is held from then on, so
-     * the top would keep the pair's left eye, a few pixels aside, for as long as no render comes (the Menu open).
-     * The held render is shown now instead, with one eye (main's 2D draw: px is 0 below), one render earlier than
-     * the Dreamcast's flip; the next STARTRENDER then finds nothing pending. s3d_sample() is idempotent for the same
-     * slider (the filter moves only on a change of 0.2 px or more), so sampling here and again below is safe.
+    /* Stereo 3D: the top shows a picture in 3D and the strength is 0 now (the slider pulled down) while a render is
+     * held for the game's flip. With present=flip that is the usual state: the pair was presented at the next render's
+     * STARTRENDER (flip_at_render), and that next render is held from then on, so the top would keep the pair's left
+     * eye, a few pixels aside, for as long as no render comes (the Menu open). The held render is shown now instead,
+     * with one eye (main's 2D draw: px is 0 below), one render earlier than the Dreamcast's flip; the next STARTRENDER
+     * then finds nothing pending. Sampling here and again below is safe: the strength is the same for the same slider
+     * (the filter moves only on a change of 0.2 px or more), or it comes back between the two when the hold at the
+     * slider's bottom end runs out (s3d_held), and then the held render is shown as the second reading says.
      * Counted in g_s3e.redraws. stereo_redraw 0: the old way (present_bottom_only keeps the left eye). */
     int unpair_held = 0;
     if (UNLIKELY(g_s3d_pair_shown) && g_pending && !fresh && !use_fb && g_cfg.stereo_redraw && !(s3d_sample() > 0.0f)) {
         fresh = 1;
         unpair_held = 1;
     }
-#endif /* SA_3D */
     /* A frame about to be drawn (or the framebuffer view, which writes the index buffer's background quad) needs the
      * render job done and its result applied (rule 12); a job that could not build dropped its frame. A bottom-only
      * redraw reads the shown HUD buffer only and does not wait. */
@@ -5107,35 +6050,39 @@ static int pvr_c3d_present_inner(int force) {
      * hardware-test run): wait for the GPU and capture what is on screen,
      * submitting no top frame, so the screen keeps its picture. */
     (void)force;
-    if (!use_fb && !fresh) return present_bottom_only(g_shot_req);
+    if (use_fb || fresh) return present_draw(use_fb, fresh, unpair_held, 0);
+    if (early_ready()) return present_draw(0, 1, 0, 1); /* the held one, before its turn */
+    return present_bottom_only(g_shot_req);
+}
+
+/* The top picture is drawn, a render's (fresh) or the framebuffer view (use_fb), and the bottom screen's with it; returns
+ * 1 when it is shown too. early: the held render before its turn, in the frame that early_ready began: drawn, and kept
+ * for early_show (returns 0). */
+static int present_draw(int use_fb, int fresh, int unpair_held, int early) {
     int hud = !use_fb && g_hud_nb[g_hud_build] > 0; /* HUD of the frame drawn now */
 
     /* No SYNCDRAW: at emulation speed far below 60 fps the vsync wait is pure
      * loss; vertex/index buffers are double-buffered. */
-    u64 tw = svcGetSystemTick();
-    gpu_frame_begin(); /* waits until the GPU has finished the previous frame */
-    g_c3d_wait_ticks += svcGetSystemTick() - tw;
-    g_emu_where = EW_C3D_DRAW; /* the callers put it back */
-    {
-        float d = gpu_time_sample();
-        g_st.draw_ms_sum += d;
-        if (d > g_st.draw_ms_max) g_st.draw_ms_max = d;
-#ifdef SA_3D
-        if (g_s3d_prev_pair && d > 0.0f) { /* the sample of the pair submitted before (both eyes) */
-            g_st.s3d_presents++;
-            g_st.s3d_ms_sum += d;
-            if (d > g_st.s3d_ms_max) g_st.s3d_ms_max = d;
-            g_st.s3d_px = g_s3d_prev_px;
-            s3d_guard_pair_finished(); /* "ok" after four */
+    u64 tw = 0; /* a picture drawn before its turn has waited for nobody */
+    if (!early) {
+        tw = svcGetSystemTick();
+        gpu_frame_begin(); /* waits until the GPU has finished the previous frame */
+        tw = svcGetSystemTick() - tw;
+        g_c3d_wait_ticks += tw;
+        if (g_in_flip && g_early_mode) { /* why this one was not drawn early */
+            g_st.early_nojob += g_early_no == EARLY_NO_JOB;
+            g_st.early_nochip += g_early_no == EARLY_NO_CHIP;
         }
-#endif /* SA_3D */
     }
+    g_emu_where = EW_C3D_DRAW; /* the callers put it back */
+    top_time_sample();
+    sharp_room(tw); /* config texsharp: never at the game's expense */
     gpu_idle();
-#ifdef SA_3D
     /* Stereo 3D: the strength now; a pair when the frame is a render that was classified at its post
-     * and has a batch that moves. The LCD mode follows the strength, not the frame: one-eye frames are shown to both
-     * eyes by libctru (the right target is not used). Strength 0: 2D mode and main's one-eye frame. */
-    const float px = s3d_sample();
+     * and has a batch that moves. A classified render in which nothing moves (a menu, a fade) is drawn with one eye and
+     * shown in 3D mode all the same: libctru gives both eyes that picture (the right target is not used), and the
+     * screen does not switch at a fade. Strength 0: main's one-eye frame. */
+    float px = s3d_sample();
     int pair = !use_fb && fresh && g_s3d_job && g_s3d_moved > 0 && px > 0.0f;
     u32 share = 0;
     if (UNLIKELY(pair)) {
@@ -5143,6 +6090,9 @@ static int pvr_c3d_present_inner(int force) {
         share = s3d_left_share(gpuCmdBufSize - gpuCmdBufOffset, BOTTOM_CMD_WORDS + bottom_c3d_extra_words());
         pair = share > 0 && s3d_guard_before_pair(); /* the guard: "trying" on the card before the first one */
     }
+    /* a pair is shown never above the full strength its job was cut for (s3d_draw_pair takes the same clamp): from
+     * here on px is that shown strength, so the log lines and g_st.s3d_px name what the picture really had */
+    if (pair) px = pvr_s3d_present_px(px, g_s3d_sfull_job);
     if (UNLIKELY(unpair_held) && !pair) g_s3e.redraws++; /* the held render shown with one eye at an unpair (above) */
     if (UNLIKELY(pair && !g_s3d_first_pair)) {
         /* The run's first two-eye picture is the first time the raw uniform writes reach the GPU: the log is on the
@@ -5152,46 +6102,62 @@ static int pvr_c3d_present_inner(int force) {
                      (unsigned long)g_hw_frame, (double)px, (double)g_s3d_slider, g_cfg.stereo_list);
         hwlog_flush_all();
     }
-    s3d_lcd_set(px > 0.0f);
     s3d_log_state(px);
-#endif /* SA_3D */
-    C3D_RenderTarget *target = g_target;
-    int ssaa = g_ssaa;
+    if (g_frame_strips && UNLIKELY(!g_idx_first) && !use_fb) {
+        /* stripidx: with this picture the chip is told for the first time of the arena's vertices (cmd_src). One that does
+         * not take their layout stops at it, so the log is on the card before it, as before the first 3D picture */
+        g_idx_first = 1;
+        hwlog_printf("c3d: frame %lu first picture drawn by index next (stripidx %d): log flushed before it\n",
+                     (unsigned long)g_hw_frame, stripidx_now());
+        hwlog_flush_all();
+    }
+    /* Where this picture goes (s3d_plan.h s3d_show): its target, that target's scale and the screen's mode, asked once.
+     * A render whose build was made for 3D (classified at its post: the slider up; a pair always is one) goes to the
+     * plain eye, as a pair or with one eye, in 3D mode; every other picture (a render built with the slider down, the
+     * framebuffer view) to g_target exactly as without 3D, at 800 dots in the wide mode. Without the eye target
+     * (top800 0 without supersampling, or not armed) everything is on g_target, as ever. */
+    const S3dTop top = top_kinds();
+    const S3dShow w = s3d_show(&top, use_fb, g_s3d_job, px > 0.0f);
+    /* at 800 dots a picture in 3D mode, with one eye too, is taken back like a pair when the slider goes down while
+     * nothing new is rendered (present_bottom_only) */
+    const int in3d = pair || (g_top800 && w.mode == TOP_MODE_3D);
+    C3D_RenderTarget *target = w.on_eye ? g_target_eye : g_target;
+    S3dScale sc = w.sc;
     u32 clear_bits = PVR_CLEAR_BITS;
 #if PVR_GPU_AB
-    ab_begin_frame(now, !use_fb && fresh);
-    if (g_ab.knob == AB_SSAA_OFF) { /* the 240x400 target, plain transfer */
+    ab_begin_frame((u32)dc_stats()->frames, !use_fb && fresh);
+    if (g_ab.knob == AB_SSAA_OFF && target == g_target) { /* the flat target without supersampling, plain transfer */
         target = g_target_lo;
-        ssaa = 0;
-    }
-    if (target != g_cur_target) { /* inside a frame: no wait for the GX queue (citro3d's inFrame) */
-        C3D_RenderTargetSetOutput(target, GFX_TOP, GFX_LEFT, target == g_target && g_ssaa ? DISPLAY_TRANSFER_FLAGS_SSAA : DISPLAY_TRANSFER_FLAGS);
-        g_cur_target = target;
+        sc = s3d_scale(0, g_top800, 0);
     }
     if (g_ab.knob == AB_CLEAR_ALL) clear_bits = C3D_CLEAR_ALL;
 #endif
-#ifdef SA_3D
-    if (UNLIKELY(pair)) {
-        s3d_draw_pair(px, share); /* both eyes; never the framebuffer view (use_fb is 0) */
-        g_inflight_use = g_render_use ? g_render_use : 1;
-        g_s3e.shown_renders = g_renders; /* for a redraw with one eye at an unpair (present_bottom_only) */
+    const TopPic pic = {w.mode, pair ? "a pair" : use_fb ? "the framebuffer view" : !g_s3d_job ? "flat"
+                                : w.mode == TOP_MODE_3D ? "one picture for both eyes" : "slider down",
+                        (u8)pair, (u8)in3d, (u8)hud, (u8)use_fb};
+    top_left_link(target); /* inside the frame: no wait for the GX queue (citro3d's inFrame) */
+    if (!early) top_pic_mode(pic.mode, pic.why);
+    TOPCMD_BEGIN(); /* the hardware test's hash of the top frame's command words (from here to the bottom pass) */
+    if (UNLIKELY(in3d)) { /* for the redraw when it is taken back (present_bottom_only) */
+        g_s3e.shown_renders = g_renders;
         g_s3d_shown_verts = g_frame_verts;
-        /* a release of the pair's own array asked between its post and now (a capture into its context while it
+        /* a release of the frame's own array asked between its post and now (a capture into its context while it
          * was pending) was deferred and is recycled at the next C3D_FrameBegin: no redraw from it then */
         g_s3d_touched = vert_deferred(g_frame_verts);
+    }
+    if (UNLIKELY(pair)) {
+        s3d_draw_pair(px, share); /* both eyes, the left on target; never the framebuffer view */
+        g_inflight_use = g_render_use ? g_render_use : 1;
     } else {
     /* One eye: the 2D app's calls, as they are in main (the lines below are main's) */
-#endif /* SA_3D */
     /* colour only (see PVR_CLEAR_BITS): the background quad of draw_frame_gpu rewrites the depth */
 #if PVR_GPU_AB
     if (g_ab.knob != AB_CLEAR_NONE)
 #endif
         C3D_RenderTargetClear(target, (C3D_ClearBits)clear_bits, 0x000000FFu, 0);
     C3D_FrameDrawOn(target); /* viewport = the whole target: clip space is the same at either size */
-    {   /* the picture: 320x240 at x 40 (4:3) or the whole screen (stretch); twice that in the supersampled target */
-        int s = ssaa ? 2 : 1;
-        C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, g_top_x0 * s, 240 * s, (g_top_x0 + g_top_w) * s);
-    }
+    /* the picture: 320x240 at x 40 (4:3) or the whole screen (stretch), in this target's pixels */
+    C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, g_top_x0 * sc.sx, 240 * sc.sy, (g_top_x0 + g_top_w) * sc.sx);
 
     if (use_fb) {
         draw_framebuffer();
@@ -5201,56 +6167,45 @@ static int pvr_c3d_present_inner(int force) {
         draw_frame_gpu();
         g_inflight_use = g_render_use ? g_render_use : 1;
     }
-#ifdef SA_3D
     }
-#endif /* SA_3D */
-    g_shown_fb = (u8 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
-#ifdef SA_3D
-    /* the right eye's buffer only in a pair frame, after gfxSet3D(true) (in 2D mode libctru gives the left one) */
-    g_shown_fb_r = pair ? (u8 *)gfxGetFramebuffer(GFX_TOP, GFX_RIGHT, NULL, NULL) : NULL;
-#endif /* SA_3D */
-    g_shown_fb_path = use_fb;
-    g_last_fb_path = use_fb;
+    TOPCMD_END();
     /* Bottom screen in the same frame: when the HUD changed, appeared or vanished (a change of its textures alone,
      * the timer's hundredths, only every config bottom_redraw-th picture), or when the text changed. */
+    if (g_dark_front && !g_hud_dark && !hud) bottom_c3d_invalidate(); /* bright at once, without a fade-in */
 #if PVR_GPU_AB
-    if (bottom_c3d_wants_frame(1, hud, hud ? g_hud_key[g_hud_build] : 0, hud ? g_hud_key_tex[g_hud_build] : 0) && g_ab.knob != AB_BOTTOM_OFF) bottom_pass(g_hud_build, hud);
+    if (bottom_c3d_wants_frame(1, hud, hud ? g_hud_key[g_hud_build] : 0, hud ? g_hud_key_tex[g_hud_build] : 0) && g_ab.knob != AB_BOTTOM_OFF) bottom_pass(g_hud_build, hud, g_hud_dark);
 #else
-    if (bottom_c3d_wants_frame(1, hud, hud ? g_hud_key[g_hud_build] : 0, hud ? g_hud_key_tex[g_hud_build] : 0)) bottom_pass(g_hud_build, hud);
+    if (bottom_c3d_wants_frame(1, hud, hud ? g_hud_key[g_hud_build] : 0, hud ? g_hud_key_tex[g_hud_build] : 0)) bottom_pass(g_hud_build, hud, g_hud_dark);
 #endif
+    if (early) early_hold(target, &pic);
+    else {
+        top_shown(&pic);
+        g_frame_t0 = g_in_flip ? g_flip_t0 : 0;
+    }
     /* GX_CMDLIST_FLUSH (config frameend_flush 1, the default): only the
      * command list is flushed; vertices, indices and textures are flushed
      * when they are written. 0: citro3d flushes the whole linear heap from
      * the CPU cache every frame (costly on hardware). */
     gpu_frame_end(g_c3d_frameend_flush ? GX_CMDLIST_FLUSH : 0);
     g_gpu_busy = 1;
-#ifdef SA_3D
     g_s3d_prev_pair = pair;
     g_s3d_prev_px = px;
-    g_s3d_pair_shown = pair;
-    if (!pair) g_s3d_shown_verts = NULL; /* no pair on the top screen: nothing to redraw at an unpair */
-#endif /* SA_3D */
+    if (!in3d) g_s3d_shown_verts = NULL; /* nothing in 3D on the top screen: nothing to take back */
 #if PVR_GPU_AB
     g_ab.sub = g_ab.cur; /* the frame on the GPU: its GPU time (the next C3D_FrameBegin) belongs to this window */
 #endif
     g_flight_verts = use_fb ? NULL : g_frame_verts;
-    g_pend_verts = NULL;
+    g_flight_strips = use_fb ? NULL : g_frame_strips;
+    g_pend_verts = g_pend_strips = NULL;
     g_build ^= 1;
-    g_hud_shown = hud ? g_hud_build : -1; /* the GPU reads it now; the next render fills the other */
-    g_hud_build ^= 1;
     {
         float u = C3D_GetCmdBufUsage();
         if (u > g_st.cmdbuf_max) g_st.cmdbuf_max = u;
-    }
-    g_st.presents++;
-    if (!use_fb && fresh) { /* STARTRENDER to here; the end of the render's own field counts 0 */
-        g_st.lat_sum += (g_in_flip ? now : now - 1) - g_pend_field;
-        g_st.lat_n++;
     }
 #if HWTEST
     flush_log();
 #endif
     g_pending = 0; /* a held render the framebuffer view replaced is dropped with it */
     g_held = 0;
-    return 1;
+    return !early;
 }

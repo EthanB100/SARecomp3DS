@@ -64,7 +64,7 @@ enum {
     /* game_native2.c (family WH_LM), from WH_F_G20 */
     WH_F_G20 = WH_F_MX0 + 24,
     WH_F_G2_MESH = WH_F_G20, WH_F_G2_WALK, WH_F_G2_MODEL, WH_F_G2_KCTX, WH_F_G2_ATAN,
-    WH_F_G2_SCALBN, WH_F_G2_ASIN, WH_F_G2_ATAN2, WH_F_G2_ATAN2W,
+    WH_F_G2_SCALBN, WH_F_G2_ASIN, WH_F_G2_ATAN2, WH_F_G2_ATAN2W, WH_F_G2_NORMALS,
     WH_F_END
 };
 #define WH_F_N (WH_F_END - WH_F_BASE)  /* counters from WH_F_BASE (some indices between the groups stay unused) */
@@ -74,7 +74,8 @@ enum {
     "mx_push", "mx_pop", "mx_get", "mx_load", "mx_calcpt", "mx_calcvec", "mx_trans", "mx_transv", "mx_scale",        \
     "mx_rotzxy", "mx_rotx", "mx_roty", "mx_rotz", "mx_norm", "mx_len", "mx_ssqrt", "mx_sincos", "mx_cos", "mx_det",  \
     "mx_inv", "", "", "", "",                                                                                        \
-    "g2_mesh", "g2_walk", "g2_model", "g2_kctx", "g2_atan", "g2_scalbn", "g2_asin", "g2_atan2", "g2_atan2w"
+    "g2_mesh", "g2_walk", "g2_model", "g2_kctx", "g2_atan", "g2_scalbn", "g2_asin", "g2_atan2", "g2_atan2w",         \
+    "g2_normals"
 static inline int wh_is_fine(u32 k) { return k >= WH_F_BASE && k < WH_F_END; }
 static inline u32 wh_fine_family(u32 k) { return k >= WH_F_G20 ? WH_LM : k >= WH_F_MX0 ? WH_MX : WH_NJ; }
 
@@ -135,6 +136,7 @@ typedef struct StampField {
     u32 n_run, n_adv;                /* sh4_run and dc_fast_advance calls */
     u32 run_t, adv_t, fix_t;         /* ticks inside sh4_run, inside dc_fast_advance, in the runtime's per-field work */
     u32 pass_f, pass_s, pass_k, pass_o; /* spin passes at the frame, step, render and other waits (arrivals that did not stop) */
+    u32 n_lvl, lvl_t;                /* the level's task (game_native.c gn_level_in): calls that ended here, ticks inside them */
     u32 n_ev, n_drop;                /* events kept, dropped (the list is full) */
     u32 ev_t[SE_EV_MAX];             /* tick offsets */
     u32 ev_n[SE_EV_MAX];             /* guest instructions the run that this event ends executed (0 for the other events) */

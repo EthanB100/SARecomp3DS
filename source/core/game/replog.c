@@ -183,6 +183,14 @@ int replog_line(RepLog *r, const char *line) {
         if ((on || off) && !r->have_proven) { r->have_proven = 1; r->proven = on; }
         return REPLOG_NONE;
     }
+    if (!strncmp(line, "fast: trifar o", 14)) { /* the sphere query's far triangles (core/natives/trifar_guest.h) */
+        if (!r->have_trifar) { r->have_trifar = 1; r->trifar = line[14] == 'n'; }
+        return REPLOG_NONE;
+    }
+    if (!strncmp(line, "fast: hidden o", 14)) { /* the work of the step that is not drawn (core/natives/hidden.h) */
+        if (!r->have_hidden) { r->have_hidden = 1; r->hidden = line[14] == 'n'; }
+        return REPLOG_NONE;
+    }
     if (!strncmp(line, "lag: ", 5)) { /* the lag step (core/fast/lagstep.h) */
         int m;
         unsigned w, tot;

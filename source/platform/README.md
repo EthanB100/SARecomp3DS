@@ -36,6 +36,8 @@ that the gates and the research tools drive. Both compile the same `source/core`
 | `render_job_host.c`, `rjcheck.c`, `rtsim.c` | the render job, its equality check, and the real-time sound clock simulated on the PC |
 | `hud_split.c`, `texstats.c`, `movielog.c` | checks of the HUD split, the texture cache and movie pacing |
 | `stepx.c`, `writers.c`, `census.c` | research: the gameplay check's page hashes, the writer census, the census of where the interpreter spends its time |
-| `walkcheck.c/h` | the collision list walks in closed form: their counters, the oracle (`SA_WALK_ORACLE`), the forged test (`SA_WALK_FUZZ`, the gate `walk-fuzz`) and the planted faults |
+| `walkcheck.c/h` | the searches in closed form: their counters, the oracle (`SA_WALK_ORACLE`), the forged test (`SA_WALK_FUZZ`, the gate `walk-fuzz`) and the planted faults |
+| `paircheck.c/h` | the pass over all pairs of objects as a whole, on forged rows of the running game's objects, native against interpreter (`SA_PAIRS_FORGE`, the gate `pairs-forge`) |
 | `dnstats.c/h` | the draw natives' and the list walks' counters per act (`SA_DN_STATS`) |
 | `njcheck.c/h` | the draw natives' second pass: its host switch (`SA_NJ_DRAW`) and its self-check against the interpreter (`SA_NJ_CHECK`) |
+| `keymix_host.c` | the switch mixer and its extra work on the PC (`SA_KEYMIX`), the check that a switch never changes inside a display list, and the fences round the extra work's buffers |

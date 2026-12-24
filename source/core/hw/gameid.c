@@ -104,20 +104,23 @@ static const char *anyway(int mode) {
     return h;
 }
 
-int gameid_snapshot(void) {
+u32 gameid_file_fnv(void) { return g_id.file; }
+int gameid_known_image(u32 fnv) { return fnv == GAMEID_COLD_FNV || fnv == GAMEID_SNAP_FNV; }
+
+int gameid_snapshot(const u32 *file_fnv) {
     int mode = gameid_check_mode();
     memset(&g_id, 0, sizeof g_id);
     g_line[0] = 0;
     g_replog_game_now = NULL;
     const u8 *text = g_ram + (GAMEID_TEXT_BASE & (RAM_SIZE - 1));
     g_id.text = fnv_bytes(FNV0, text, GAMEID_TEXT_END - GAMEID_TEXT_BASE);
-    g_id.file = fnv_bytes(FNV0, g_ram, RAM_SIZE); /* logged only: installs may differ in data */
+    g_id.file = file_fnv ? *file_fnv : fnv_bytes(FNV0, g_ram, RAM_SIZE); /* logged only: installs may differ in data */
     g_id.text_ok = g_id.text == GAMEID_TEXT_FNV;
     if (!g_id.text_ok) {
-        dc_log("boot: postpal-main-ram.bin is not the Sonic Adventure PAL v1.003 snapshot (program id %08X, want %08X)%s\n",
+        dc_log("boot: postpal-main-ram.bin is not the European release's snapshot (program id %08X, want %08X)%s\n",
                (unsigned)g_id.text, (unsigned)GAMEID_TEXT_FNV, anyway(mode));
         if (mode) return 0;
-    } else if (g_id.file != GAMEID_COLD_FNV && g_id.file != GAMEID_SNAP_FNV) {
+    } else if (!gameid_known_image(g_id.file)) {
         /* not refused: a mod or another install's snapshot may be meant */
         dc_log("boot: postpal-main-ram.bin (fnv %08X) is neither the image prepared from the disc nor the PC installer's "
                "snapshot (fine for a mod or another install's snapshot); if the game misbehaves, delete it and the next "
@@ -133,10 +136,12 @@ static void ip_field(char *out, const u8 *p, int n) {
     out[n] = 0;
 }
 
+/* No key to skip this check here, unlike the snapshot's refusal: most who see it have another release's disc, which
+ * does not run with the check off either. The author of a mod that rewrites IP.BIN finds the key in docs/MODS.md. */
 static void disc_wrong(int mode) {
-    dc_log("disc is \"%s\" \"%s\" area \"%s\": this app runs only the European Sonic Adventure, PAL v1.003 (MK-5100050);"
+    dc_log("disc is \"%s\" \"%s\" area \"%s\": this app runs only the European Sonic Adventure (PAL, MK-5100050);"
            " other releases are different programs%s\n",
-           g_id.product, g_id.version, g_id.area, anyway(mode));
+           g_id.product, g_id.version, g_id.area, mode ? ". A modified European disc: docs/MODS.md" : anyway(0));
 }
 
 static int disc_ipbin(int mode) {
@@ -155,7 +160,7 @@ static int disc_ipbin(int mode) {
         if (mode) return 0; /* gameid_disc says why, as the boot's last line */
         disc_wrong(mode);
     } else if (other)
-        dc_log("disc: warning: IP.BIN hardware id or area differs from PAL v1.003's (\"%s\", \"%s\")\n", GAMEID_IP_HW,
+        dc_log("disc: warning: IP.BIN hardware id or area differs from the European release's (\"%s\", \"%s\")\n", GAMEID_IP_HW,
                GAMEID_IP_AREA);
     return 1;
 }
@@ -424,8 +429,8 @@ static void disc_first_read(int mode) {
         /* the directory record only */
         g_id.first = rec_ok ? "stock" : "record-differs";
         if (!rec_ok)
-            dc_log("disc: 1ST_READ.BIN's record differs from PAL v1.003's (lba %u size %u; content not checked, %s=2 "
-                   "checks it): main-program changes are NOT applied (the program comes from postpal-main-ram.bin)\n",
+            dc_log("disc: 1ST_READ.BIN's record differs from the European release's (lba %u size %u; content not "
+                   "checked, %s=2 checks it): main-program changes are NOT applied (the program comes from postpal-main-ram.bin)\n",
                    (unsigned)lba, (unsigned)size, g_key);
         return;
     }
@@ -447,11 +452,11 @@ static void disc_first_read(int mode) {
         if (h == GAMEID_1ST_FNV) g_id.first = rec_ok ? "stock" : "moved";
     }
     if (!strcmp(g_id.first, "moved"))
-        dc_log("disc: 1ST_READ.BIN is PAL v1.003's, moved to lba %u (stock %u)\n", (unsigned)lba,
+        dc_log("disc: 1ST_READ.BIN is the European release's, moved to lba %u (stock %u)\n", (unsigned)lba,
                (unsigned)GAMEID_1ST_LBA);
     else if (strcmp(g_id.first, "stock"))
-        dc_log("disc: 1ST_READ.BIN differs from PAL v1.003 (%s): main-program changes are NOT applied (the program "
-               "comes from postpal-main-ram.bin); data and overlay files on the disc are used\n",
+        dc_log("disc: 1ST_READ.BIN differs from the European release's (%s): main-program changes are NOT applied "
+               "(the program comes from postpal-main-ram.bin); data and overlay files on the disc are used\n",
                size == GAMEID_1ST_SIZE ? "content" : "size");
 }
 

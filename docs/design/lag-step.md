@@ -18,8 +18,9 @@ function) and reaching -1; the TMU1 check then sees enough time and the game run
 fields with 3 steps and one zero crossing. A static walk of the game's code shows r4 is dead after the spin and nothing
 but the waits reads C. Writing C instead would skip the crossing and silence sound effects.
 
-Off, nothing is written and the two E points are not even heads (`fast_epoints_on` adds them only when armed), so every
-gate line is unchanged.
+Off, nothing is written. The two E points are heads only when something asks for them (`fast_epoints_on`): this mode, the
+stamps, the step hash, and in the 3DS apps `present_early` 2 and 3, which draw at the first of them and write nothing
+either. In the PC checks they are not even heads, so every gate line is unchanged.
 
 ## Modes and policy
 

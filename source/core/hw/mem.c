@@ -15,7 +15,9 @@
  * last 1-3 bytes of RAM (only crafted guest code does that) touches the
  * padding, not the host data that follows the array, and reads what the 3DS
  * reads from its guard gap there (mem.h). */
+#if !MEM_RAM_AT_GUEST
 _Alignas(64) u8 g_ram_arr[RAM_SIZE + RAM_PAD];
+#endif
 
 int mem_pad_check(void) {
     for (u32 i = 0; i < RAM_PAD; i++)
@@ -41,6 +43,9 @@ int mem_init(void) { return mem_init_keep(0); }
 /* keep_ram: main RAM is not cleared (dc_boot_ram: it holds the prepared image) */
 int mem_init_keep(int keep_ram) {
     g_ram = g_ram_arr;
+#if MEM_RAM_AT_GUEST && !defined(__3DS__)
+    if (!mem_host_map()) return 0;
+#endif
     if (!keep_ram) memset(g_ram_arr, 0, RAM_SIZE);
 #ifndef __3DS__
     memset(g_ram_arr + RAM_SIZE, RAM_PAD_FILL, RAM_PAD); /* the 3DS: its guard gap's fill (hwsys.c) */
@@ -65,9 +70,9 @@ int mem_init_keep(int keep_ram) {
     int bad = mem_fixed_tables_check();
     for (u32 i = 0; i < MEM_TOP_BYTES; i++)
         if (g_ram_top[i] != (u8)MEM_TOP_RAM(i)) bad++;
-    dc_log("mem: fixed tables %s: code_line %08X (%u KiB), front %08X (%u KiB), ram_top %08X (%u bytes)\n", bad ? "FAILED" : "ok",
+    dc_log("mem: fixed tables %s: code_line %08X (%u KiB), front %08X (%u KiB), ram_top %08X (%u bytes), main RAM %08X\n", bad ? "FAILED" : "ok",
            (unsigned)MEM_CODE_LINE_ADDR_3DS, (unsigned)(MEM_CODE_LINE_BYTES >> 10), (unsigned)MEM_FRONT_ADDR_3DS,
-           (unsigned)(MEM_FRONT_BYTES >> 10), (unsigned)MEM_TOP_ADDR_3DS, (unsigned)MEM_TOP_BYTES);
+           (unsigned)(MEM_FRONT_BYTES >> 10), (unsigned)MEM_TOP_ADDR_3DS, (unsigned)MEM_TOP_BYTES, (unsigned)MEM_RAM_ADDR_3DS);
     if (bad) return 0;
 #endif
     return 1;
@@ -139,7 +144,9 @@ static void log_unmapped(const char *what, u32 a, u32 v) {
  *
  * Only for addresses outside main RAM: mem_readN_slow, mem_writeN_slow and
  * their callers (mem.h, idle_skip.c) take every main-RAM access inline
- * (MEM_RAM covers area 3 in every segment below P4). */
+ * (MEM_RAM covers area 3 in every segment below P4). One exception: where
+ * main RAM lies at its guest address (mem.h MEM_RAM_AT_GUEST), a read
+ * through one of its rarer mirrors comes here too. */
 
 static u32 area_read_dev(u32 a, int size);
 #ifndef __3DS__
@@ -163,6 +170,9 @@ static u32 area_read(u32 a, int size) {
 }
 
 static u32 area_read_dev(u32 a, int size) {
+#if MEM_RAM_AT_GUEST
+    if (UNLIKELY(MEM_RAM(a))) { u32 v = 0; memcpy(&v, MEM_RAM_PTR(a), (size_t)size); return v; }
+#endif
     if (a >= 0xE0000000u) {
         if (a < 0xE4000000u) {
             return g_sq[(a >> 2) & 15];

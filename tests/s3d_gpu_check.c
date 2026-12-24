@@ -1,4 +1,4 @@
-/* Check of the 3D build's GPU side that needs no GPU (host only, no game data). Standalone:
+/* Check of 3D's GPU side that needs no GPU (host only, no game data). Standalone:
  *   clang -O2 -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/s3d_gpu_check.c \
  *       source/platform/3ds/s3d_guard.c -o build/tests/s3d_gpu.exe
  *   build/tests/s3d_gpu.exe source/platform/3ds/pvr_gpu.v.pica source/platform/3ds/pvr_gpu3d.v.pica
@@ -57,7 +57,7 @@ static float shift_new(const float vr[4], float e, float z) {
 }
 
 static void check_eye(void) {
-    static const float ss[] = {0.0f, 0.4f, 0.5f, 1.0f, 2.99f, 3.0f, 6.0f, 7.3f, 9.0f, 11.99f, 12.0f};
+    static const float ss[] = {0.0f, 0.4f, 0.5f, 1.0f, 2.99f, 3.0f, 6.0f, 7.3f, 9.0f, 11.99f, 12.0f, 17.99f, 18.0f, 23.99f, 24.0f};
     static const float zcs[] = {5.0f, 30.0f, 40.0f, 50.0f, 200.0f};
     static const float pops[] = {0.0f, 0.25f, 0.5f, 1.0f};
     static const float flats[] = {0.0f, 0.37f, 1.0f};
@@ -203,18 +203,34 @@ static void check_text(void) {
     CHECK(!strcmp(w, ""), "empty build word");
     s3d_guard_build_word(NULL, w);
     CHECK(!strcmp(w, ""), "NULL build word");
-    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1) != s3d_guard_combo(25, 100, 0, 0, 1, 1, 1), "combo: pop");
-    CHECK(s3d_guard_combo(25, 100, 0, 0, 1, 1, 1) != s3d_guard_combo(25, 0, 0, 0, 1, 1, 1), "combo: flat");
-    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1) != s3d_guard_combo(0, 100, 2, 0, 1, 1, 1), "combo: glow");
-    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1) != s3d_guard_combo(0, 100, 0, 6, 1, 1, 1), "combo: edge");
-    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1) != s3d_guard_combo(0, 100, 0, 0, 0, 1, 1), "combo: list");
-    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1) != s3d_guard_combo(0, 100, 0, 0, 1, 0, 1) &&
-              s3d_guard_combo(0, 100, 0, 0, 1, 1, 1) != s3d_guard_combo(0, 100, 0, 0, 1, 2, 1) &&
-              s3d_guard_combo(0, 100, 0, 0, 1, 0, 1) != s3d_guard_combo(0, 100, 0, 0, 1, 2, 1), "combo: look");
-    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1) != s3d_guard_combo(0, 100, 0, 0, 1, 1, 0), "combo: split");
-    CHECK(s3d_guard_combo(50, 100, 3, 16, 3, 3, 1) <= 0xFFFFu, "combo fits the file's limit");
-    { /* every field reaches its own bits: the 2^14 combinations of the arguments' ranges give distinct numbers */
-        static unsigned char seen[0x10000];
+    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, 0, 0) != s3d_guard_combo(25, 100, 0, 0, 1, 1, 1, 0, 0), "combo: pop");
+    CHECK(s3d_guard_combo(25, 100, 0, 0, 1, 1, 1, 0, 0) != s3d_guard_combo(25, 0, 0, 0, 1, 1, 1, 0, 0), "combo: flat");
+    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, 0, 0) != s3d_guard_combo(0, 100, 2, 0, 1, 1, 1, 0, 0), "combo: glow");
+    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, 0, 0) != s3d_guard_combo(0, 100, 0, 6, 1, 1, 1, 0, 0), "combo: edge");
+    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, 0, 0) != s3d_guard_combo(0, 100, 0, 0, 0, 1, 1, 0, 0), "combo: list");
+    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, 0, 0) != s3d_guard_combo(0, 100, 0, 0, 1, 0, 1, 0, 0) &&
+              s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, 0, 0) != s3d_guard_combo(0, 100, 0, 0, 1, 2, 1, 0, 0) &&
+              s3d_guard_combo(0, 100, 0, 0, 1, 0, 1, 0, 0) != s3d_guard_combo(0, 100, 0, 0, 1, 2, 1, 0, 0), "combo: look");
+    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, 0, 0) != s3d_guard_combo(0, 100, 0, 0, 1, 1, 0, 0, 0), "combo: split");
+    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, 0, 0) != s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, 1, 0), "combo: eye");
+    CHECK(s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, 0, 0) != s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, 0, 1), "combo: wide");
+    CHECK(s3d_guard_combo(50, 100, 3, 16, 3, 3, 1, 1, 1) <= S3DG_COMBO_MAX, "combo fits the file's limit");
+    /* a file written before the wide bit names the same path as now with top800=0, supersampling off and on */
+    CHECK(s3d_guard_combo(0, 100, 1, 0, 1, 1, 1, 0, 0) == 0xA980u && s3d_guard_combo(0, 100, 1, 0, 1, 1, 1, 1, 0) == 0x1A980u,
+          "combo: the numbers of the builds before (%X, %X)", s3d_guard_combo(0, 100, 1, 0, 1, 1, 1, 0, 0),
+          s3d_guard_combo(0, 100, 1, 0, 1, 1, 1, 1, 0));
+    { /* the file holds the largest combo and refuses one above it */
+        S3dGuardFile f, g;
+        char t[S3DG_TEXT_MAX];
+        mkfile(&f, S3DG_FILE_OK, "abc", S3DG_COMBO_MAX, 2, 0, 0);
+        int n = s3d_guard_format(&f, t, sizeof t);
+        CHECK(n > 0 && s3d_guard_parse(t, n, &g) && g.combo == S3DG_COMBO_MAX, "combo: the largest parses");
+        f.combo = S3DG_COMBO_MAX + 1;
+        n = s3d_guard_format(&f, t, sizeof t);
+        CHECK(n > 0 && !s3d_guard_parse(t, n, &g), "combo: one above the limit is damaged");
+    }
+    { /* every field reaches its own bits: the combinations of the arguments' ranges give distinct numbers */
+        static unsigned char seen[S3DG_COMBO_MAX + 1];
         int dup = 0;
         for (int pop = 0; pop <= 100; pop += 25)
             for (int fl = 0; fl < 2; fl++)
@@ -222,10 +238,11 @@ static void check_text(void) {
                     for (int ed = 0; ed < 2; ed++)
                         for (int li = 0; li < 4; li++)
                             for (int lk = 0; lk < 4; lk++)
-                                for (int sp = 0; sp < 2; sp++) {
-                                    unsigned c = s3d_guard_combo(pop, fl * 100, gl, ed * 6, li, lk, sp);
-                                    if (c > 0xFFFFu || seen[c]++) dup++;
-                                }
+                                for (int sp = 0; sp < 2; sp++)
+                                    for (int ey = 0; ey < 4; ey++) { /* eye, wide */
+                                        unsigned c = s3d_guard_combo(pop, fl * 100, gl, ed * 6, li, lk, sp, ey & 1, ey >> 1);
+                                        if (c > S3DG_COMBO_MAX || seen[c]++) dup++;
+                                    }
         CHECK(!dup, "combo: %d combinations collide or overflow", dup);
     }
 }
@@ -245,6 +262,47 @@ static int next(S3dGuard *g, unsigned combo, int wok, S3dGuardAct *a) {
     int r = s3d_guard_pair_next(g, combo, 100, a);
     if (a->op) s3d_guard_written(g, a, wok);
     return r && (g->st == S3DG_TRYING || g->st == S3DG_GOOD);
+}
+
+/* The notice page's promise (s3d_guard_stop_lasts, warpmenu.c): after a stop at this start, the player told and the
+ * file written as the session leaves it, the next start of the same build is stopped again exactly when the page
+ * said so. Every start that stops: trying of this build and of another (its "failed" write made or failed), failed
+ * with a notice of this build and of another, and a GPU wait in this session. */
+static void check_stop_lasts(void) {
+    S3dGuard g, n;
+    S3dGuardAct a;
+    S3dGuardFile f;
+    for (int kind = 0; kind < 5; kind++)
+        for (int other = 0; other < 2; other++)
+            for (int wok = 0; wok < 2; wok++) {
+                const char *b = other ? "0123abc" : BUILD;
+                if (kind == 0) mkfile(&f, S3DG_FILE_TRYING, b, COMBO, 7, 0, 0);
+                else if (kind == 1) mkfile(&f, S3DG_FILE_FAILED, b, COMBO, 7, S3DG_WHY_FIRST, 1);
+                else if (kind == 2) mkfile(&f, S3DG_FILE_FAILED, b, COMBO, 7, S3DG_WHY_GPU_WAIT, 1);
+                else if (kind == 3) mkfile(&f, S3DG_FILE_FAILED, b, COMBO, 7, S3DG_WHY_FIRST, 0);
+                else mkfile(&f, S3DG_FILE_OK, b, COMBO, 7, 0, 0);
+                s3d_guard_boot(&g, BID, 1, &f, 0, 0, &a);
+                if (a.op) s3d_guard_written(&g, &a, wok);
+                if (kind == 4) { /* a GPU wait in this session after the first picture */
+                    if (next(&g, COMBO, 1, &a)) {
+                        s3d_guard_gpu_stuck(&g, 50, &a);
+                        if (a.op) s3d_guard_written(&g, &a, wok);
+                    }
+                }
+                if (g.st != S3DG_STOPPED) continue;
+                const int lasts = s3d_guard_stop_lasts(&g);
+                if (g.notice) {
+                    s3d_guard_notice_seen(&g, &a);
+                    if (a.op) s3d_guard_written(&g, &a, 1);
+                }
+                s3d_guard_withdraw(&g, &a);
+                if (a.op) s3d_guard_written(&g, &a, 1);
+                /* the card now holds g.cur (the last write that was made) */
+                s3d_guard_boot(&n, BID, 1, &g.cur, 0, 0, &a);
+                CHECK((n.st == S3DG_STOPPED) == lasts,
+                      "stop lasts: kind %d other %d write %d: the page says %s, the next start is %s", kind, other, wok,
+                      lasts ? "it lasts" : "it tries again", s3d_guard_state_name(n.st));
+            }
 }
 
 static void check_rules(void) {
@@ -275,6 +333,22 @@ static void check_rules(void) {
     CHECK(next(&g, COMBO + 1, 1, &a) && a.op == S3DG_ACT_WRITE && a.f.state == S3DG_FILE_TRYING &&
               a.f.combo == COMBO + 1 && g.st == S3DG_TRYING,
           "new combo re-arms");
+    { /* an "ok" of plain 3D (supersampling off) does not cover 3D beside supersampling (the
+       * left eye on the plain target), nor the reverse, and the same for 3D beside the 800 dots, without and with
+       * supersampling: the first pair of another path writes "trying" first */
+        for (int k = 0; k < 4; k++)
+            for (int m = 0; m < 4; m++) { /* eye (supersampling), wide (800 dots) */
+                const unsigned was = s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, k & 1, k >> 1);
+                const unsigned now = s3d_guard_combo(0, 100, 0, 0, 1, 1, 1, m & 1, m >> 1);
+                mkfile(&f, S3DG_FILE_OK, BUILD, was, 5, 0, 0);
+                boot(&g, &f, 0, 0, &a);
+                const int r = next(&g, now, 1, &a);
+                if (k == m) CHECK(r && a.op == S3DG_ACT_NONE && g.st == S3DG_GOOD, "ok of path %d: the same path writes nothing", k);
+                else
+                    CHECK(r && a.op == S3DG_ACT_WRITE && a.f.state == S3DG_FILE_TRYING && g.st == S3DG_TRYING,
+                          "ok of path %d: the first pair of path %d writes trying", k, m);
+            }
+    }
 
     /* ok of this build: good, no write; ok of another build: untried */
     mkfile(&f, S3DG_FILE_OK, BUILD, COMBO, 5, 0, 0);
@@ -463,11 +537,46 @@ static void check_shaders(const char *p2d, const char *p3d) {
     free(b);
 }
 
+/* a start that did not read the file asks s3d_guard_boot_stops what the next reading start
+ * will do (the Settings help's promise about the slider): stopped exactly when that start's s3d_guard_boot stops, and
+ * nothing is written by the question */
+static void check_boot_stops(void) {
+    static const struct { int found, state, other, notice, retry, want; const char *what; } c[] = {
+        {0, 0, 0, 0, 0, 0, "no file"},
+        {-1, 0, 0, 0, 0, 0, "a damaged file"},
+        {1, S3DG_FILE_TRYING, 0, 0, 0, 1, "trying of this build (a hang)"},
+        {1, S3DG_FILE_TRYING, 1, 0, 0, 1, "trying of another build"},
+        {1, S3DG_FILE_FAILED, 0, 0, 0, 1, "failed of this build"},
+        {1, S3DG_FILE_FAILED, 0, 1, 0, 1, "failed of this build, notice due"},
+        {1, S3DG_FILE_FAILED, 1, 0, 0, 0, "failed of another build, told"},
+        {1, S3DG_FILE_FAILED, 1, 1, 0, 1, "failed of another build, notice due"},
+        {1, S3DG_FILE_OK, 0, 0, 0, 0, "ok of this build"},
+        {1, S3DG_FILE_OK, 1, 0, 0, 0, "ok of another build"},
+        {1, S3DG_FILE_TRYING, 0, 0, 1, 0, "trying, with stereo_retry"},
+        {1, S3DG_FILE_FAILED, 0, 0, 1, 0, "failed, with stereo_retry"},
+    };
+    for (size_t i = 0; i < sizeof c / sizeof *c; i++) {
+        S3dGuardFile f;
+        mkfile(&f, c[i].state, c[i].other ? "0000000" : BUILD, COMBO, 7, c[i].state == S3DG_FILE_FAILED ? S3DG_WHY_FIRST : 0,
+               c[i].notice);
+        const S3dGuardFile keep = f;
+        const int r = s3d_guard_boot_stops(BID, c[i].found, c[i].found == 1 ? &f : NULL, c[i].retry, 0);
+        S3dGuard g;
+        S3dGuardAct a;
+        s3d_guard_boot(&g, BID, c[i].found, c[i].found == 1 ? &f : NULL, c[i].retry, 0, &a);
+        CHECK(r == c[i].want && r == (g.st == S3DG_STOPPED) && same_file(&f, &keep),
+              "boot_stops: %s: %d, wanted %d (the next start's boot: %s)", c[i].what, r, c[i].want,
+              s3d_guard_state_name(g.st));
+    }
+}
+
 int main(int argc, char **argv) {
     check_eye();
     check_pair();
     check_text();
     check_rules();
+    check_boot_stops();
+    check_stop_lasts();
     if (argc >= 3) check_shaders(argv[1], argv[2]);
     printf("%s: %d checks, %d failed%s\n", g_fail ? "FAIL" : "OK", g_checks, g_fail,
            argc >= 3 ? "" : " (shader files not given: not compared)");

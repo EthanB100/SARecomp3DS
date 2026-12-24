@@ -1,15 +1,19 @@
 /* The warp targets (warp_targets.h). Evidence: the game's
  * start-position tables (one per character, pointers at 0x8C04FA6C and
  * 0x8C04FB80-0x8C04FB8C), the disc's SET files per character letter, and the
- * warp bot's probe runs (docs/COVERAGE.md; Perfect Chaos as Sonic is cutscenes only, Big's Chaos 6 and
- * Tails' Ice Cap 3 still need a probe, Ice Cap 3 only from other levels). Sonic's extras: a bot chain
+ * warp bot's probe runs (docs/COVERAGE.md; Big's Chaos 6 and
+ * Tails' Ice Cap 3 still need a probe, Ice Cap 3 only from other levels). Perfect Chaos: two scenes play first, EV00FD
+ * (8,774 fields) and, after a moment of control, EV00FF (5,272 fields): 3 minutes 54 seconds at full speed (counted on
+ * the PC, 2026-12-23), each ended by START; then the fight. (A bot's probe that gave up before their end once called it
+ * "cutscenes only".) Sonic's extras: a bot chain
  * (SA_WARP=0:s@300;12,0@2500;...;38,1@1500, blank card) played every one; Hot Shelter 2-4 and Final Egg 4 showed
  * Sonic in a black void (no level for him there): marked bad, never offered.
  * Sections per character: the trial tables' start acts and the SET files per character letter give each
  * character's sections (Tails' Sky Deck 2-3 sets are stubs of 58 and 7 objects: not his, not offered); Sonic's own
- * story logs show his Twinkle Park as two sections (the goal in act 2, then Station Square), so the third is Amy's and
- * offered to Sonic only outside the story; Tails' Ice Cap 3 (his snowboard race) was played by the bot on the PC
- * (3,000 fields in gameplay, no death). A section is numbered among the character's own (warp_section).
+ * story logs show his Twinkle Park as two sections (the goal in act 2, then Station Square), so the third is Amy's
+ * alone (as Sonic the picture stays black, he falls and is dead after 72 fields, every life: marked bad); Tails' Ice
+ * Cap 3 (his snowboard race) was played by the bot on the PC (3,000 fields in gameplay, no death). A section is
+ * numbered among the character's own (warp_section).
  *
  * direct_from: the same-level steps the probes ran (act k to k+1 in every
  * multi-act stage and field, Ice Cap 3 back to 2); Ice Cap 2 to 3 broke. The
@@ -41,7 +45,7 @@ static const WarpTarget k_t[] = {
     {2, 2, WT_ACTION, S | T, 0, 0, 0, D(1), "Windy Valley", NULL},
     {3, 0, WT_ACTION, S, 0, 0, 0, 0, "Twinkle Park", NULL},
     {3, 1, WT_ACTION, S | A | B, 0, 0, 0, D(0), "Twinkle Park", NULL},
-    {3, 2, WT_ACTION, A, S, 0, 0, D(1), "Twinkle Park", NULL},
+    {3, 2, WT_ACTION, A, 0, 0, S, D(1), "Twinkle Park", NULL},
     {4, 0, WT_ACTION, S | T, 0, 0, 0, 0, "Speed Highway", NULL},
     {4, 1, WT_ACTION, S, 0, 0, 0, D(0), "Speed Highway", NULL},
     {4, 2, WT_ACTION, S | K, 0, 0, 0, D(1), "Speed Highway", NULL},
@@ -60,8 +64,8 @@ static const WarpTarget k_t[] = {
     {8, 3, WT_ACTION, B, 0, 0, 0, 0, "Ice Cap", NULL},
     {9, 0, WT_ACTION, S | K, 0, 0, 0, 0, "Casinopolis", NULL},
     {9, 1, WT_ACTION, S | T, 0, 0, 0, D(0), "Casinopolis", NULL},
-    {9, 2, WT_ACTION, S, 0, 0, 0, D(1), "Casinopolis", "pinball table"},
-    {9, 3, WT_ACTION, S, 0, 0, 0, D(2), "Casinopolis", "pinball table"},
+    {9, 2, WT_ACTION, S, 0, 0, 0, D(1), "Casinopolis", "Pinball table"},
+    {9, 3, WT_ACTION, S, 0, 0, 0, D(2), "Casinopolis", "Pinball table"},
     {10, 0, WT_ACTION, S | A, 0, 0, 0, 0, "Final Egg", NULL},
     {10, 1, WT_ACTION, S, 0, 0, 0, D(0), "Final Egg", NULL},
     {10, 2, WT_ACTION, S | E, 0, 0, 0, D(1), "Final Egg", NULL},
@@ -76,7 +80,8 @@ static const WarpTarget k_t[] = {
     {17, 0, WT_BOSS, S | T | K, 0, 0, 0, 0, "Chaos 4", NULL},
     {18, 0, WT_BOSS, S, 0, B, 0, 0, "Chaos 6", NULL},
     {18, 1, WT_BOSS, K, 0, 0, 0, 0, "Chaos 6", NULL},
-    {19, 0, WT_BOSS, S, 0, 0, 0, 0, "Perfect Chaos", "cutscenes, no fight"},
+    {19, 0, WT_BOSS, S, 0, 0, 0, 0, "Perfect Chaos",
+     "Two cutscenes first (about 4 minutes; START skips them), then the fight"},
     {20, 0, WT_BOSS, S | T, 0, 0, 0, 0, "Egg Hornet", NULL},
     {21, 0, WT_BOSS, T, 0, 0, 0, 0, "Egg Walker", NULL},
     {22, 0, WT_BOSS, S, 0, 0, 0, 0, "Egg Viper", NULL},
@@ -123,10 +128,10 @@ static const WarpTarget k_t[] = {
     {0, 0, WT_SUBGAME, A, 0, 0, S, 0, "Hedgehog Hammer", NULL},
     {0, 1, WT_SUBGAME, 0, 0, 0, S, 0, "Hedgehog Hammer", NULL},
     /* Chao areas */
-    {39, 0, WT_CHAO, S | T | K | A, 0, E | B, 0, 0, "SS Chao Garden", "blank card: hatch an egg first"},
-    {40, 0, WT_CHAO, S | K | E, 0, T | A | B, 0, 0, "EC Chao Garden", "blank card: hatch an egg first"},
-    {41, 0, WT_CHAO, S | K | B, 0, T | A | E, 0, 0, "MR Chao Garden", "blank card: hatch an egg first"},
-    {42, 0, WT_CHAO, S | T, 0, K | A | E | B, 0, 0, "Chao Race", "needs a Chao from the SS garden"},
+    {39, 0, WT_CHAO, S | T | K | A, 0, E | B, 0, 0, "SS Chao Garden", "Blank card: hatch an egg first"},
+    {40, 0, WT_CHAO, S | K | E, 0, T | A | B, 0, 0, "EC Chao Garden", "Blank card: hatch an egg first"},
+    {41, 0, WT_CHAO, S | K | B, 0, T | A | E, 0, 0, "MR Chao Garden", "Blank card: hatch an egg first"},
+    {42, 0, WT_CHAO, S | T, 0, K | A | E | B, 0, 0, "Chao Race", "Needs a Chao from the SS garden"},
 };
 #define NT ((int)(sizeof k_t / sizeof k_t[0]))
 

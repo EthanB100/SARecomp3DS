@@ -1,0 +1,45 @@
+# The natives that whole functions call, for tools/recomp/sh4gen_whole.py (source/core/whole.h "A native's called form").
+#
+#   native ADDRESS NAME [keeps r8 .. r14]
+#
+# NAME is the function that the look-up gives out there. A native not named here, or without "keeps", is called with every
+# register in the CPU struct. "keeps" names the registers of r8 to r14 that it neither changes nor reads on any way through
+# it: a register that it puts on the game's stack, as the game's routine does, is read. That holds for the game's routine too,
+# on every way through it: it runs when the native declines. Only those may stay out of the struct during the call. The called
+# forms are in the natives' own files; source/core/whole.c lists their tables.
+# The matrix push keeps nothing: in a step that is not drawn it may leave out the piece up to the pop, which reads and changes
+# the registers of the routine that calls it (natives/hidden.h), and among far triangles it steps over them (natives/trifar.h).
+native 8C639BB0 ml_push_far
+native 8C639AD8 ml_pop keeps r8 r9 r10 r11 r12 r13 r14
+native 8C63A88C ml_normalize keeps r8 r9 r10 r11 r12 r13 r14
+native 8C63A69C ml_length keeps r8 r9 r10 r11 r12 r13 r14
+native 8C638E0C ml_calc_point keeps r8 r9 r10 r11 r12 r13 r14
+native 8C63A7B8 ml_translate keeps r8 r9 r10 r11 r12 r13 r14
+native 8C638E68 ml_calc_vec keeps r8 r9 r10 r11 r12 r13 r14
+native 8C63A5DC ml_scale keeps r8 r9 r10 r11 r12 r13 r14
+native 8C639E9C ml_rot_y keeps r8 r9 r10 r11 r12 r13 r14
+native 8C63A10C ml_rot_z keeps r8 r9 r10 r11 r12 r13 r14
+native 8C10D038 g2_atan2w keeps r8 r9 r10 r11 r12
+native 8C10E4EC g2_asin keeps r8 r9 r10 r11 r12
+native 8C639E08 ml_rot_x keeps r8 r9 r10 r11 r12 r13 r14
+native 8C639C34 ml_rot_zxy keeps r8 r9 r10 r11 r12 r13 r14
+native 8C037098 g2_model
+native 8C03700C g2_model
+native 8C037108 g2_model
+native 8C63A744 ml_translate_v keeps r8 r9 r10 r11 r12 r13 r14
+native 8C63A904 mx_ssqrt keeps r8 r9 r10 r11 r12 r13 r14
+native 8C63A8B0 mx_cos keeps r8 r9 r10 r11 r12 r13 r14
+native 8C10C99C shc_divls keeps r8 r9 r10 r11 r12 r13 r14
+native 8C09190C gn_range keeps r8 r9 r10 r11 r12
+native 8C63A8F8 mx_sincos keeps r8 r9 r10 r11 r12 r13 r14
+native 8C63A6B0 ml_load keeps r8 r9 r10 r11 r12 r13 r14
+native 8C638ED4 ml_get keeps r8 r9 r10 r11 r12 r13 r14
+native 8C056678 gn_tree keeps r8 r9 r10 r11
+native 8C605CEC g2_kctx keeps r8 r9 r10 r11 r12 r13 r14
+native 8C605D4A g2_kctx keeps r8 r9 r10 r11 r12 r13 r14
+native 8C654DA0 gn_head
+native 8C655560 gn_hcopy
+native 8C605568 gn_state
+native 8C63FA28 gn_state
+native 8C63FA58 gn_state
+native 8C63EEB4 gn_sprite

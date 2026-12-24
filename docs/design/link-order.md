@@ -16,6 +16,9 @@ The order comes from `SA_BLKPROF` profiles of a `-DRECOMP_NO_CHAIN` runner with 
 `rare` (below 2%, `--rare`). The profiles are of fast mode, so `linkorder_regen.sh` first replays each exact recording in
 fast mode step-locked to an exact run ([step-hash.md](step-hash.md)) and records it.
 
+With `build/blockorder` ([code-order.md](code-order.md)) the functions that ran in the counted pictures come before all
+of this, each behind its caller; the list still places everything else.
+
 ## Hot/cold split and link order together
 
 The executed functions' cold parts sit right after the hot span, within the ±32 MiB of an ARM branch, so ld adds no

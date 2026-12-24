@@ -28,8 +28,10 @@ templates; anything else calls its handler, syncing only what it touches.
 
 - Fall-through blocks are emitted too, and chains end where another entry begins, so no block leaves where none starts.
 - Pieces (`--pieces 8`): hot blocks get short variants, and `recomp_lookup_fit` runs the longest that fits the slice.
-- One byte-table load on the top address byte (`g_ram_top`) tests all main-RAM mirrors; a store needs one compare,
-  `g_ram_top[a >> 24] > g_code_line[line]`. [address-groups.md](address-groups.md) shares the test within a block.
+- On the 3DS main RAM lies at the game's own address: an access clears the mirror bits and compares the top byte, and a store
+  looks at its line's byte in the same branch ([fixed-tables.md](fixed-tables.md)). On the PC one byte-table load on the top
+  address byte (`g_ram_top`) tests all mirrors, `g_ram_top[a >> 24] > g_code_line[line]` for a store.
+  [address-groups.md](address-groups.md) shares the test within a block.
 - `mem_wN()` returns nonzero only for hardware stores; a block's first store bumps the store counter once.
 - A normal exit ends in `RECOMP_NEXT`, which does the dispatcher's check (`fe->pc == pc && fe->n <= slice_left &&
   !c->irq_dirty`) and tail-calls the next block. `-DRECOMP_NO_CHAIN` turns chaining off.

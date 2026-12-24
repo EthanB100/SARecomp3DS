@@ -258,7 +258,7 @@ static void table_build(void) {
         g_ent_ok[i] = (u8)entry_matches(e);
         if (!g_ent_ok[i]) {
             bad++;
-            dc_log("fast: sync %08X-%08X %s: the code there is not PAL v1.003's: no stop there\n", e->lo, e->hi, e->name);
+            dc_log("fast: sync %08X-%08X %s: the code there is not the European release's: no stop there\n", e->lo, e->hi, e->name);
             continue;
         }
         g_rng[g_nrng].lo = ram_off(e->lo);
@@ -305,9 +305,9 @@ static void table_build(void) {
 
 static const FsHead *g_stop_head; /* the head of the last sync stop (fast_epoints_on keeps it on its entry) */
 
-/* The lag step (lagstep.h): the frame and step waits' E points become heads too (fast_sync_hit returns at once there:
- * no stop, no interrupt taken), when the step is in effect only, so that a run without it has today's heads and filter
- * exactly. After fast_init, between two fields (the play app arms the step when the player turns it on). */
+/* The lag step (lagstep.h) and the platform's hook (g_fast_step_hook): the frame and step waits' E points become heads too
+ * (fast_sync_hit returns at once there: no stop, no interrupt taken), when one of them is in effect only, so that a run
+ * without them has the other heads and their filter exactly. After fast_init, between two fields (the play app arms the step when the player turns it on). */
 void fast_epoints_on(void) {
     int added = 0;
     for (int i = 0; i < FS_N; i++) {
@@ -420,10 +420,12 @@ static inline void stop(Sh4 *c, int why, u32 pc, const FsHead *h) {
     sh4_stop(c);
 }
 
+void (*g_fast_step_hook)(void);
+
 int fast_sync_hit(Sh4 *c, u32 pc) {
     const FsHead *h = head_find(pc);
     if (!h) return 0;
-    if (h->kind == FS_EPOINT) { /* an E point (the stamps, the lag step): noted, never a stop */
+    if (h->kind == FS_EPOINT) { /* an E point (the stamps, the lag step, the platform's hook): noted, never a stop */
 #ifdef SA_STAMPS
         if (STAMP_ON()) {
             if (g_sfield.n_ev < SE_EV_MAX) stamp_ev_at(stamp_now(), pc == 0x8C051790u ? SE_EP_FRAME : SE_EP_STEP);
@@ -431,6 +433,7 @@ int fast_sync_hit(Sh4 *c, u32 pc) {
         }
 #endif
         if (g_lag_on) lagstep_epoint(c, pc);
+        if (g_fast_step_hook && pc == 0x8C0517F6u) g_fast_step_hook();
         return 0;
     }
     if (pc == g_skip_pc) { g_skip_pc = ~0u; return 0; }
@@ -968,6 +971,10 @@ void fast_report(void (*out)(const char *line)) {
             n += snprintf(b + n, sizeof b - (size_t)n, " %s %llu", r <= IS_PROBE_HEAD ? idle_skip_reason(r) : "?",
                           (unsigned long long)g_pw_fail[r]);
     out(b);
+#if defined(SA_STAMPS) && !defined(__3DS__) /* a host test build: its record is never emptied */
+    snprintf(b, sizeof b, "fast: stamps: the level's task came back %u times", (unsigned)g_sfield.n_lvl);
+    out(b);
+#endif
 }
 
 #endif /* FAST_RT */

@@ -9,14 +9,15 @@
 #        ./build.sh                              (the app: sarecomp3ds.3dsx, .elf and .smdh, objects in build/3ds-fast)
 #        ./build.sh --hwtest                     (the hardware test: sarecomp3ds-hwtest.3dsx, .elf and .smdh, objects in
 #                                                 build/3ds-fast-hwtest; docs/CONSOLE_TESTING.md)
-#        ./build.sh --3d [--hwtest]              (the 3D game: sarecomp3ds-3d.3dsx, objects in build/3ds-3d; with
-#                                                 --hwtest its hardware test, sarecomp3ds-3d-hwtest, build/3ds-3d-hwtest;
-#                                                 docs/design/stereo-3d.md)
+#        ./build.sh --release                    (a play app to publish: adds -DSA_UPDATE_OFFICIAL, which turns on Update
+#                                                 now, the update's download and install; no EXTRA_CFLAGS, never with
+#                                                 --hwtest; tools/packaging/build_cia.sh --release requires it)
 #        EXTRA_CFLAGS="-DSA_AUTOSTART -DPVR_NO_FOG" ./build.sh   (test switches)
 #        ./build.sh EXTRA_CFLAGS=-DSA_AUTOSTART  (the same as the environment form: recorded in build_id.h)
 #        ./build.sh --help                       (this text)
 # Both apps run the fast engine (-DSA_FAST_BUILD; docs/design/fast-apps.md); --hwtest adds -DSA_HWTEST. build.sh
-# sets those two itself: EXTRA_CFLAGS may not contain them; --3d adds -DSA_3D (likewise not in EXTRA_CFLAGS). When source/recomp_fast/ (the fast set) exists it also
+# sets those two itself: EXTRA_CFLAGS may not contain them. The 3D picture is part of every app (it follows the
+# console's 3D slider; docs/design/stereo-3d.md): there is no 3D build. When source/recomp_fast/ (the fast set) exists it also
 # adds -DSA_FAST_UNTIMED and the set's -DSA_FAST_SLICES, -DSA_FAST_LINKS and -DSA_FAST_CLINKS; without it the apps
 # link the exact set source/recomp, or no generated code at all (interpreter only). SA_FAST_TABLES=exact keeps the
 # exact set, SA_NO_LINKS=1 leaves out the direct links, SA_FAST_NOSLICE=1 builds a set without slices (a test only).
@@ -27,7 +28,10 @@
 # commands interpret them (a flags variable is code by nature), so never build with flags or arguments copied from an
 # untrusted source.
 # Settings (environment, else tools/local.env): DEVKITPRO_WIN (devkitPro's folder, default C:/devkitPro),
-# SA_PYTHON, SA_BUILD_SLOTS, SA_BUILD_SLOTS_DIR (below).
+# SA_PYTHON, SA_BUILD_SLOTS, SA_BUILD_SLOTS_DIR (below), SA_OBJCACHE=0 (no store of compiled objects), SA_OBJCACHE_DIR
+# and SA_OBJCACHE_MB (its folder and size: tools/objbuild.py).
+# With the folder build/blockorder (tools/layout/order_regen.sh; docs/design/code-order.md) the code inside the functions
+# is put in the order counted in the game; SA_BLOCKORDER=0 builds as without the folder.
 # make does not track EXTRA_CFLAGS. Each build directory therefore keeps the
 # flags it was built with (cflags.txt in build/3ds-fast, the app's, and in
 # build/3ds-fast-hwtest, the hardware test's; a benchmark or other test build
@@ -44,14 +48,16 @@ DKP="${DEVKITPRO_WIN:-C:/devkitPro}"
 # Arguments: --hwtest anywhere; EXTRA_CFLAGS=... as a make argument goes into the variable (so
 # build_id.h and the flags stamp record it, as for the environment form); the rest goes to make, unchanged.
 HW=
-S3D=
+REL=
 JOBS=
 n=$#
 for a in "$@"; do
     case "$a" in
         -h|--help) sed -n '2,/^HERE=/p' "$0" | sed '$d'; exit 0 ;;
         --hwtest) HW=1 ;;
-        --3d) S3D=1 ;;
+        --3d) echo "build.sh: --3d is gone: the one app shows 3D by the console's 3D slider; build it with ./build.sh" >&2
+            exit 1 ;;
+        --release) REL=1 ;;
         --fast|--fast-hwtest)
             echo "build.sh: $a is gone: ./build.sh builds the app, ./build.sh --hwtest the hardware test" >&2
             exit 1 ;;
@@ -68,8 +74,8 @@ case "$EXTRA_CFLAGS" in
         exit 1 ;;
 esac
 case "$EXTRA_CFLAGS" in
-    *SA_HWTEST*|*SA_FAST_BUILD*|*SA_3D*)
-        echo "build.sh: EXTRA_CFLAGS may not contain -DSA_HWTEST, -DSA_FAST_BUILD or -DSA_3D (build.sh sets them): ./build.sh builds the app, ./build.sh --hwtest the hardware test, --3d the 3D builds" >&2
+    *SA_HWTEST*|*SA_FAST_BUILD*|*SA_3D*|*SA_UPDATE_OFFICIAL*)
+        echo "build.sh: EXTRA_CFLAGS may not contain -DSA_HWTEST, -DSA_FAST_BUILD, -DSA_3D or -DSA_UPDATE_OFFICIAL (build.sh sets the others; there is no 3D build): ./build.sh builds the app, ./build.sh --hwtest the hardware test, --release the release (Update now)" >&2
         exit 1 ;;
 esac
 # The fast set (F2, tools/regen_tables.sh --untimed) is linked when it exists; -DSA_FAST_UNTIMED is in
@@ -96,10 +102,29 @@ if [ -n "$FASTTAB" ] && [ "${SA_NO_LINKS:-}" != 1 ] && grep -q '^#define SH4GEN_
     FASTTAB="$FASTTAB -DSA_FAST_LINKS"
     # call links (SH4GEN_CLINKS, docs/design/fast-generated-set.md "Call links"), only with the direct links
     if grep -q '^#define SH4GEN_CLINKS 1$' "$HERE/source/recomp_fast/recomp_table.c"; then FASTTAB="$FASTTAB -DSA_FAST_CLINKS"; fi
+    # whole functions stand beside the set (docs/design/whole-functions.md); the app works without them
+    [ -f "$HERE/source/recomp_fast/recomp_whole.c" ] || echo "no whole functions in source/recomp_fast: the app runs the blocks alone (docs/BUILDING.md, the step \`whole\`)"
 fi
 # The switches in this order (keep it: the objects then compare equal to earlier builds): -DSA_FAST_BUILD, the set's,
-# -DSA_HWTEST, -DSA_3D, the caller's.
-if [ -n "$S3D" ]; then EXTRA_CFLAGS="-DSA_3D${EXTRA_CFLAGS:+ $EXTRA_CFLAGS}"; fi
+# -DSA_HWTEST, the caller's.
+if [ -n "$REL" ]; then
+    [ -z "$HW" ] || { echo "build.sh: --release is for the play app: a hardware test is never published" >&2; exit 1; }
+    case "$EXTRA_CFLAGS" in
+        ?*) echo "build.sh: --release with EXTRA_CFLAGS ('$EXTRA_CFLAGS'): a release has no test switch" >&2; exit 1 ;;
+    esac
+    # Without one of the generated files an app still builds, only slower, and nobody would notice: a release has them all.
+    MISSING=
+    for f in source/recomp_fast/recomp_table.c source/recomp_fast/recomp_whole.c build/nolink_fast.txt build/linkorder_fast.ld \
+        source/recomp/arm7_static.inc source/recomp/hidden_table.inc; do
+        [ -s "$HERE/$f" ] || MISSING="$MISSING $f"
+    done
+    case "$FASTTAB" in *SA_FAST_CLINKS*) ;; *) MISSING="$MISSING (the fast set with its direct links)" ;; esac
+    if [ "${SA_BLOCKORDER:-1}" != 0 ] && [ ! -d "$HERE/build/blockorder" ]; then MISSING="$MISSING build/blockorder"; fi
+    if [ -n "$MISSING" ]; then
+        echo "build.sh: --release without generated files that a release needs:$MISSING (docs/BUILDING.md)" >&2; exit 1
+    fi
+    EXTRA_CFLAGS="-DSA_UPDATE_OFFICIAL"
+fi
 if [ -n "$HW" ]; then EXTRA_CFLAGS="-DSA_HWTEST${EXTRA_CFLAGS:+ $EXTRA_CFLAGS}"; fi
 EXTRA_CFLAGS="-DSA_FAST_BUILD${FASTTAB}${EXTRA_CFLAGS:+ $EXTRA_CFLAGS}"
 
@@ -179,8 +204,9 @@ if [ "$SLOTS_N" -gt 0 ] 2>/dev/null; then
 fi
 
 # Build id (git describe + UTC time) and flags, logged in every log file and
-# crash report (source/platform/3ds/build_id.h, not in git).
-BID="$(git -C "$HERE" describe --always --dirty 2>/dev/null || echo nogit) $(date -u +%Y-%m-%dT%H:%MZ)"
+# crash report (source/platform/3ds/build_id.h, not in git). SOURCE_DATE_EPOCH (seconds) gives two builds that are to be
+# compared one time.
+BID="$(git -C "$HERE" describe --always --dirty 2>/dev/null || echo nogit) $(date -u ${SOURCE_DATE_EPOCH:+-d "@$SOURCE_DATE_EPOCH"} +%Y-%m-%dT%H:%MZ)"
 printf '#define SA_BUILD_ID "%s"\n#define SA_BUILD_FLAGS "%s"\n' "$BID" "$EXTRA_CFLAGS" > "$HERE/source/platform/3ds/build_id.h"
 echo "build id: $BID"
 
@@ -237,13 +263,29 @@ stamp_flags() {
                 fi
                 if [ "$hit" = 1 ]; then nkeep=$((nkeep + 1)); continue; fi ;;
         esac
-        rm -f "$o" "${o%.o}.d"
+        rm -f "$o" "${o%.o}.d" "${o%.o}.cs1.s"
         ndel=$((ndel + 1))
     done
     printf '%s\n' "$EXTRA_CFLAGS" > "$S"
     echo "$WHY: $ndel objects deleted in $BDIR, $nkeep generated recomp objects kept"
 }
 stamp_flags
+
+# The order of the code by counts (BLOCKORDER, Makefile): every object is made in another way with it, so switching it
+# on or off deletes this build directory's objects (order.txt there says how they were made; no file: without).
+ORD=0
+if [ -d "$HERE/build/blockorder" ] && [ "${SA_BLOCKORDER:-1}" != 0 ]; then
+    ORD=1
+    set -- "$@" BLOCKORDER=1
+fi
+if [ "$ORD" != "$(cat "$HERE/$BDIR/order.txt" 2>/dev/null || echo 0)" ]; then
+    for o in "$HERE/$BDIR"/*.o "$HERE/$BDIR"/*.cs1.s; do
+        case "$o" in *.shbin.o) ;; *) rm -f "$o" "${o%.o}.d" ;; esac
+    done
+    rm -f "$HERE/$BDIR/textorder_eff.ld"
+    echo $ORD > "$HERE/$BDIR/order.txt"
+    echo "the order of the code by counts is $([ $ORD = 1 ] && echo on || echo off) now: the objects in $BDIR are made again"
+fi
 
 case "$HERE" in
 *" "*)
@@ -292,14 +334,20 @@ if [ -z "$SA_PY" ]; then
     done
 fi
 [ -n "$SA_PY" ] || { echo "build.sh: no python found (the hot/cold split of the generated code needs it; SA_PYTHON=...)"; exit 1; }
+# The store of compiled objects (tools/objbuild.py; docs/BUILDING.md "Kept objects"), used for the generated code and
+# arm7.c: its folder, or 0 with SA_OBJCACHE=0.
+STORE=$("$SA_PY" -I "$HERE/tools/objbuild.py" where) || exit 1
 # devkitPro's msys2 shell runs make. Its environment does not come from this shell (only a few variables cross
 # from Git Bash's msys runtime to devkitPro's), so the values travel as the script's arguments: $1 EXTRA_CFLAGS,
-# $2 the python, $3 the folder, then make's own arguments. The script text itself is fixed: no value is pasted
-# into it.
+# $2 the python, $3 the folder, $4 the store of objects, then make's own arguments. The script text itself is fixed:
+# no value is pasted into it.
 MSYSTEM=MSYS "$DKP/msys2/usr/bin/bash.exe" -lc '
 export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM
-export EXTRA_CFLAGS="$1" SA_PYTHON="$2"
+export EXTRA_CFLAGS="$1" SA_PYTHON="$2" OBJ_STORE="$4"
 export PATH=/opt/devkitpro/devkitARM/bin:/opt/devkitpro/tools/bin:$PATH
 cd "$3" || exit 1
-shift 3
-exec make "$@"' build.sh "$EXTRA_CFLAGS" "$SA_PY" "$MKDIR" "$@"
+shift 4
+exec make "$@"' build.sh "$EXTRA_CFLAGS" "$SA_PY" "$MKDIR" "$STORE" "$@"
+RC=$?
+[ "$STORE" = 0 ] || "$SA_PY" -I "$HERE/tools/objbuild.py" prune
+exit $RC

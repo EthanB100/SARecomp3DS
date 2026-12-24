@@ -44,7 +44,9 @@
  *                 arrival, so a scripted or bot run replays itself.
  *   SA_SKIP=1     the scene skip (core/game/sceneskip.h) live: presses come only from the script's "skip"
  *                 command (the pad's own START taps never skip); the card counts as closed (a temporary save)
- *                 unless SA_SKIP_REAL=1. SA_SKIP_PAD=1 takes presses from the pad word too (tests of the press
+ *                 unless SA_SKIP_REAL=1. With SA_SKIP the drive of a warp as another character also ends a story
+ *                 movie of its opening (warp.h warp_set_movie_end), as the play apps do; SA_WARP_MOVIE_END=0 turns
+ *                 that off for a comparison. SA_SKIP_PAD=1 takes presses from the pad word too (tests of the press
  *                 rules), refused together with SA_PRESS_START and SA_PRESS_START40. Off: nothing of it runs
  *                 but the watch a replay needs for the stop fence. SA_SKIP_ROWS=CM (two digits, default 11) the
  *                 switches (cutscenes, movies; the 3DS apps keep both on). A replay applies the log's skip records.
@@ -79,6 +81,7 @@
 void host_vmu_log_line(FILE *f);
 void sceneprove_open(void);           /* sceneprove.c: the scene skip's proving log (SA_PROVE, SA_PROVE_RACE) */
 void sceneprove_boundary(u32 frame);
+int chaos7bot_rings(u32 *addr, u32 *val); /* chaos7bot.c: the last fight's bot (SA_CHAOS7_RINGS) */
 
 static FILE *g_dl;              /* the framelog's log.txt, or NULL */
 static int g_live, g_shadow, g_replaying;
@@ -92,8 +95,8 @@ static u64 g_sp_kind[3], g_sp_buckets;
 static RecompSpanWork g_sp_work;
 /* SA_SKIP, the card closed (not SA_SKIP_REAL), SA_SKIP_PAD, SA_SKIP_TRACE, SA_SKIP_AUTO and its next press */
 static int g_skip, g_skip_closed = 1, g_skip_pad, g_skip_trace, g_skip_auto = -1;
-/* SA_PROVE_WARP_IDLE=1 (sceneprove research only): the skip does not wait for a warp in flight (a warp whose arrival
- * waits for the control that only comes after a scene the game started on arriving) */
+/* SA_PROVE_WARP_IDLE=1 (sceneprove research only): the skip never waits for a warp in flight, not even on its way (in
+ * the place it goes to the skip does not wait anyhow: warp_busy) */
 static int g_prove_warp_idle;
 /* SA_PROVE_TITLE_SET=1 (sceneprove research only): a script's "char C" story start gets the rest of what the title's
  * Adventure writes for that character (the warp machine writes the character word alone): the story index u8
@@ -156,7 +159,7 @@ static int skip_cpu(u32 *pc, u32 *r15) {
 }
 static int is_skip_line(const char *line) {
     return !strncmp(line, "skip: ", 6) || strstr(line, " scene_skip:") || strstr(line, " movie_skip:") ||
-           strstr(line, " prove:");
+           strstr(line, " prove:") || strstr(line, " chaos7:");
 }
 
 /* SA_PROVE_TITLE_SET: after the warp machine's boundary, once, at the story start (game mode 0x10) of a character
@@ -165,7 +168,7 @@ static void prove_poke(u32 frame, u32 a, int size, u32 val, const char *why) {
     u32 old = sa_rd(a, size);
     if (old == val) return;
     char line[160];
-    snprintf(line, sizeof line, "poke: frame %u w%d %08X %0*X old %0*X req 0 prove:%s", (unsigned)frame, size * 8,
+    snprintf(line, sizeof line, "poke: frame %u w%d %08X %0*X old %0*X req 0 %s", (unsigned)frame, size * 8,
              (unsigned)a, size * 2, (unsigned)val, size * 2, (unsigned)old, why);
     hash_line(frame);
     printf("%s\n", line);
@@ -177,8 +180,8 @@ static void prove_title_set(u32 frame) {
     u32 ch = sa_rd(SA_V_CHAR, 2);
     int idx = ch == 2 ? 1 : ch == 3 ? 2 : ch == 5 ? 3 : ch == 7 ? 4 : ch == 6 ? 5 : -1; /* warp.c story_index */
     if (idx < 0) return; /* Sonic (index 0, the title's own) or not written yet */
-    prove_poke(frame, 0x8C78B39Du, 1, (u32)idx, "story_index");
-    prove_poke(frame, 0x8C1BFF5Cu, 4, 0, "last_story");
+    prove_poke(frame, 0x8C78B39Du, 1, (u32)idx, "prove:story_index");
+    prove_poke(frame, 0x8C1BFF5Cu, 4, 0, "prove:last_story");
     g_prove_title_done = 1;
 }
 
@@ -350,6 +353,12 @@ int datarun_open(const char *replay, FILE *flog) {
     }
     if (follower) warp_set_follower(1); /* "warp: frame 0 follower on" (a command line), before the bot's lines */
     if (no_tails) warp_set_tails(0);    /* "warp: frame 0 tails follows off" (a command line) */
+    /* the drive ends a story movie of its opening (warp.h warp_set_movie_end), as the play app's always does: here
+     * only where the scene skip is live to take its press (SA_SKIP), unless SA_WARP_MOVIE_END=0 (the comparison
+     * without it). "warp: frame 0 movie end on" is a command line: a replay sets it from the recording */
+    const char *me = getenv("SA_WARP_MOVIE_END");
+    if (g_skip && !(me && me[0] == '0')) warp_set_movie_end(1);
+    else if (me && me[0] != '0') printf("SA_WARP_MOVIE_END: needs SA_SKIP (the scene skip takes the drive's press)\n");
     return 1;
 }
 
@@ -385,7 +394,8 @@ int datarun_input(int f, DcInput *in) {
     if (g_skip) { /* after the machine's pad: a pad it has neutralised carries no press */
         if ((g_have_script && warp_script_skip(&g_script, (u32)f)) || (u32)f == g_skip_auto_at)
             sceneskip_request((u32)f, g_skip_closed);
-        sceneskip_input((u32)f, in, 0, g_skip_closed, g_skip_pad);
+        /* the drive's pad is a player's pad, as on the console (its presses: warp.c drive_press) */
+        sceneskip_input((u32)f, in, 0, g_skip_closed, g_skip_pad || st.drive_input);
     }
     return end;
 }
@@ -458,6 +468,8 @@ void datarun_boundary(u32 frame) {
         warp_boundary(frame);
     }
     if (g_live && g_prove_title) prove_title_set(frame);
+    u32 ca, cv;
+    if (g_live && chaos7bot_rings(&ca, &cv)) prove_poke(frame, ca, 2, cv, "chaos7:rings");
     if (g_skip || g_replaying) { /* live: the watch and a request's writes; a replay: the watch (the stop fence) */
         SkipCpu c = {g_cpu.pc, g_cpu.r[15], g_cpu.gbr, g_cpu.mach, g_cpu.macl, g_cpu.fr[12], g_cpu.fr[13],
                      g_cpu.fr[14], g_cpu.fr[15]};
@@ -475,6 +487,19 @@ void datarun_boundary(u32 frame) {
                        " w64 %08X w256 %08X\n", (unsigned)frame, mode, ev, h, mv, st, sceneskip_possible(g_skip_closed),
                        h ? sa_rd32(SK_DESC) : 0, h ? sceneskip_fnv(sa_rd32(SK_DESC), 64) : 0,
                        h ? sceneskip_fnv(sa_rd32(SK_DESC), 256) : 0);
+            /* the level's camera: in its first frames, past them, or lost (its place no number: nothing is drawn);
+             * its first region's mode, "bare" when that has no place without parameters (SK_CAMSTART) */
+            static int lcam = -1;
+            int cam = sa_rd32(SK_CAMFRAMES) > SK_CAMSTART;
+            for (u32 i = 0; i < 3; i++)
+                if ((sa_rd32(0x8C6B6E0Cu + i * 4) & 0x7FFFFFFFu) > 0x7F800000u) cam = 2;
+            if (cam != lcam) {
+                u32 reg = sa_rd32(SK_CAMREGIONS), m = (reg & 0x1C000000u) == 0x0C000000u ? sa_rd8(reg) : 0xFF;
+                printf("skipcam: %u ev %X lstate %X frames %u %s mode %02X%s\n", (unsigned)frame, ev,
+                       sa_rd16(SA_V_LSTATE), sa_rd32(SK_CAMFRAMES), cam == 2 ? "LOST" : cam ? "runs" : "starts", m,
+                       m != 0xFF && sa_rd32(SK_CAMMODES) && sa_rd32(sa_rd32(SK_CAMMODES) + m * 16 + 12) ? " bare" : "");
+            }
+            lcam = cam;
             lev = ev; lh = h; lmv = mv; lmode = mode; lst = st;
             if (g_skip_trace >= 2) skip_trace2(frame, ev, mv);
         }

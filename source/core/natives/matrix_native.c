@@ -34,7 +34,14 @@
  *
  * Function names are guesses from Ninja conventions (njPushMatrix, ...). */
 #include "core/natives/matrix_native.h"
+#include "core/natives/matrix_leaf.h"
+#include "core/keymix.h" /* KEYMIX_BUILT: the doors of a mixed run */
 #include "core/natives/ninja_native.h"
+#include "core/natives/hidden.h"
+#include "core/natives/longline.h"
+#include "core/natives/trifar_guest.h"
+#include "core/fast/fast.h" /* FAST_RT, g_fast */
+#include "core/whole.h" /* the called forms */
 #include "core/sh4_ops.h"
 #include "core/natives/native_common.h"
 
@@ -48,6 +55,18 @@ static u32 g_mx_rng = 7;
 #define TEST_EXIT() native_test_rng(&g_mx_rng, 3)
 #else
 #define TEST_EXIT() 0
+#endif
+
+#if KEYMIX_BUILT
+/* These blocks are not copied into the doors of a mixed run (MX_DOOR below), which are seven instructions then: the two
+ * forms are compared where they stand in the program, and the way to each costs the same. */
+__attribute__((noinline)) void mx_push(Sh4 *restrict c), mx_pop(Sh4 *restrict c), mx_get(Sh4 *restrict c),
+    mx_load(Sh4 *restrict c), mx_calc_point(Sh4 *restrict c), mx_calc_vec(Sh4 *restrict c), mx_translate(Sh4 *restrict c),
+    mx_translate_v(Sh4 *restrict c), mx_scale(Sh4 *restrict c), mx_rot_zxy(Sh4 *restrict c), mx_rot_x(Sh4 *restrict c),
+    mx_rot_y(Sh4 *restrict c), mx_rot_z(Sh4 *restrict c), mx_normalize(Sh4 *restrict c), mx_length(Sh4 *restrict c);
+#if FAST_RT
+__attribute__((noinline)) static void mx_push_far(Sh4 *restrict c), mx_push_hid(Sh4 *restrict c), ml_push_hid(Sh4 *restrict c);
+#endif
 #endif
 
 /* The block may run: PR = SZ = 0, not a test exit. */
@@ -120,7 +139,7 @@ static inline void mx_fsca(u32 fpul, u32 *s, u32 *co) {
  *   else depth++, XMTRX -> [sp] (after two movca.l r0 that it
  *   overwrites), sp += 64, then r4 = 0: XMTRX -> [sp]           44 insns
  *                               r4 != 0: XMTRX <- [r4]          40 insns */
-static void mx_push(Sh4 *restrict c) {
+void mx_push(Sh4 *restrict c) {
     u32 *const r = c->r;
     const s32 left = c->slice_left;
     if (!MX_MODE_OK(c)) goto step;
@@ -157,9 +176,74 @@ step:
     sh4_step1(c);
 }
 
+#if FAST_RT
+/* The push in the fast engine: called by the sphere query's loop it first steps over the triangles that cannot be hit
+ * and goes on at the loop's head (trifar_guest.h). The step counts as one instruction. Called by the search along a line it
+ * first goes on along a very long one (longline.h). */
+static void mx_push_far(Sh4 *restrict c) {
+    if (UNLIKELY(c->pr == TRIFAR_PUSH_RET) && MX_MODE_OK(c) && !NOFIT(c->slice_left < 1) && trifar_step(c)) {
+        c->pc = TRIFAR_HEAD;
+        c->slice_left -= 1;
+        NATIVE_INSNS(c, 1);
+        RECOMP_NEXT(c);
+    }
+    if (UNLIKELY(c->pr == LONGLINE_PUSH_RET)) longline(c);
+    RECOMP_MUSTTAIL return mx_push(c);
+}
+
+/* The same for the lean push (matrix_leaf.c ml_push_far), which hands over the calls from the two loops only. */
+void mx_push_loop(Sh4 *restrict c) {
+    if (c->pr == LONGLINE_PUSH_RET) longline(c);
+    else if (MX_MODE_OK(c) && !NOFIT(c->slice_left < 1) && trifar_step(c)) {
+        c->pc = TRIFAR_HEAD;
+        c->slice_left -= 1;
+        NATIVE_INSNS(c, 1);
+        RECOMP_NEXT(c);
+    }
+    RECOMP_MUSTTAIL return ml_push(c);
+}
+
+/* And in a step of the game that is not drawn it first leaves out the drawing work between the push and its pop
+ * (hidden.h), which counts as one instruction too. In front of either push. */
+#define MX_PUSH_HID(name, push) static void name(Sh4 *restrict c) { \
+    if ((rd32(HIDDEN_STEP) || HIDDEN_PLANT(5)) && !hidden_none(c) && MX_MODE_OK(c) && !NOFIT(c->slice_left < 1) && \
+        hidden_step(c)) { \
+        c->slice_left -= 1; \
+        NATIVE_INSNS(c, 1); \
+        RECOMP_NEXT(c); \
+    } \
+    RECOMP_MUSTTAIL return push(c); \
+}
+MX_PUSH_HID(mx_push_hid, mx_push_far)
+MX_PUSH_HID(ml_push_hid, ml_push_far)
+
+/* The inverse's determinant and what follows it, below: a vertex weld's first inverse, which nobody reads, goes straight
+ * back to the weld loop, and where the second matrix has no inverse the loop does both again (hidden.h). The inverse is
+ * the determinant's only caller, in every program of the disc: the word at r15 is where it goes back to. Each counts as
+ * one instruction. */
+static __attribute__((noinline)) void mx_det(Sh4 *restrict c);
+static __attribute__((noinline)) void mx_inv_tail(Sh4 *restrict c);
+static void mx_det_hid(Sh4 *restrict c) {
+    if (UNLIKELY(rd32(c->r[15]) == HIDDEN_WELD_1) && MX_MODE_OK(c) && !NOFIT(c->slice_left < 1) && hidden_inverse(c)) {
+        c->slice_left -= 1;
+        NATIVE_INSNS(c, 1);
+        RECOMP_NEXT(c);
+    }
+    RECOMP_MUSTTAIL return mx_det(c);
+}
+static void mx_inv_hid(Sh4 *restrict c) {
+    if (UNLIKELY(u2f(c->fr[0]) == u2f(F0)) && !NOFIT(c->slice_left < 1) && hidden_again(c)) {
+        c->slice_left -= 1;
+        NATIVE_INSNS(c, 1);
+        RECOMP_NEXT(c);
+    }
+    RECOMP_MUSTTAIL return mx_inv_tail(c);
+}
+#endif
+
 /* 0x8C639AD8 pop (r4 = levels): depth - r4 == 0: r0 = 0 (8 insns); else
  * depth -= r4, sp -= 64 * r4, XMTRX <- [sp], r0 = 1 (26 insns). */
-static void mx_pop(Sh4 *restrict c) {
+void mx_pop(Sh4 *restrict c) {
     u32 *const r = c->r;
     const s32 left = c->slice_left;
     if (!MX_MODE_OK(c)) goto step;
@@ -188,7 +272,7 @@ step:
 }
 
 /* 0x8C638ED4 store XMTRX to [r4] (frchg ; 16 x fmov.s frN,@-r4 ; frchg): 22. */
-static void mx_get(Sh4 *restrict c) {
+void mx_get(Sh4 *restrict c) {
     const u32 dst = c->r[4];
     if (!MX_MODE_OK(c) || NOFIT(c->slice_left < 22) || (dst & 3) || !wr_ok(dst, 64)) { sh4_step1(c); return; }
     c->mem_stores++;
@@ -199,7 +283,7 @@ static void mx_get(Sh4 *restrict c) {
 /* 0x8C63A6B0 load (r5 = source): r4 = 0: XMTRX <- [r5] (frchg ; 16 loads ;
  * frchg), 21 insns. r4 != 0: copy 16 words [r5] -> [r4], 8 loads then 8
  * stores twice, 37 insns; fr0-fr7 keep the second half. */
-static void mx_load(Sh4 *restrict c) {
+void mx_load(Sh4 *restrict c) {
     u32 *const r = c->r;
     const u32 dst = r[4], src = r[5];
     const s32 n = dst ? 37 : 21;
@@ -225,7 +309,7 @@ static void mx_load(Sh4 *restrict c) {
 
 /* 0x8C638E0C point: [r6] = M * ([r5], 1), M = XMTRX (r4 = 0, ftrv, 12 insns)
  * or the matrix at r4 (rows m0/m4/m8/m12 ... by fipr, 38 insns). */
-static void mx_calc_point(Sh4 *restrict c) {
+void mx_calc_point(Sh4 *restrict c) {
     u32 *const r = c->r, *const fr = c->fr;
     const u32 m = r[4], src = r[5], dst = r[6];
     const s32 n = m ? 38 : 12;
@@ -266,7 +350,7 @@ static void mx_calc_point(Sh4 *restrict c) {
 /* 0x8C638E68 vector: [r6] = M * ([r5], 0), normalized (fipr ; fsrra ; 3 fmul)
  * when [0x8C88FFB0] != 0. M = XMTRX (r4 = 0: 18 / 23 insns) or the matrix
  * at r4 (43 / 48 insns). */
-static void mx_calc_vec(Sh4 *restrict c) {
+void mx_calc_vec(Sh4 *restrict c) {
     u32 *const r = c->r, *const fr = c->fr;
     const u32 m = r[4], src = r[5], dst = r[6];
     const u32 flag = rd32(0x8C88FFB0u);
@@ -316,7 +400,7 @@ static void mx_calc_vec(Sh4 *restrict c) {
 /* 0x8C63A7B8 translate by (fr4, fr5, fr6): r4 = 0: fv4 = XMTRX * (t, 1),
  * XMTRX column 3 = fv4 (9 insns); else row-wise fipr into m12..m15 of the
  * matrix at r4 (43 insns). */
-static void mx_translate(Sh4 *restrict c) {
+void mx_translate(Sh4 *restrict c) {
     u32 *const r = c->r, *const fr = c->fr;
     const u32 m = r[4];
     const s32 n = m ? 43 : 9;
@@ -347,7 +431,7 @@ static void mx_translate(Sh4 *restrict c) {
 }
 
 /* 0x8C63A744 translate by the vector at r5, r4 = 0 only (12 insns). */
-static void mx_translate_v(Sh4 *restrict c) {
+void mx_translate_v(Sh4 *restrict c) {
     u32 *const r = c->r, *const fr = c->fr;
     const u32 p = r[5];
     if (!MX_MODE_OK(c) || r[4] != 0 || NOFIT(c->slice_left < 12) || !rd_ok(p, 12)) { sh4_step1(c); return; }
@@ -363,7 +447,7 @@ static void mx_translate_v(Sh4 *restrict c) {
 
 /* 0x8C63A5DC scale XMTRX columns 0-2 by fr4, fr5, fr6 (r4 = 0 only, 35
  * insns). fr0-fr3 end as column 2, fr8-fr11 as column 1. */
-static void mx_scale(Sh4 *restrict c) {
+void mx_scale(Sh4 *restrict c) {
     u32 *const fr = c->fr, *const xf = c->xf;
     if (!MX_MODE_OK(c) || c->r[4] != 0 || NOFIT(c->slice_left < 35)) { sh4_step1(c); return; }
     const u32 sx = fr[4], sy = fr[5], sz = fr[6];
@@ -415,7 +499,7 @@ static inline void rot_x(Sh4 *restrict c, u32 fpul) {
 /* 0x8C639C34 rotate Z, X, Y order of application: r7 about Z, r6 about Y, r5
  * about X, each skipped when 0 (bt/s with lds rN,fpul in the slot). r4 = 0
  * only. 2 + (22 | 3) + (21 | 3) + (20 | 3) + 2 insns. */
-static void mx_rot_zxy(Sh4 *restrict c) {
+void mx_rot_zxy(Sh4 *restrict c) {
     u32 *const r = c->r;
     if (!MX_MODE_OK(c) || r[4] != 0) { sh4_step1(c); return; }
     const s32 n = 4 + (r[7] ? 22 : 3) + (r[6] ? 21 : 3) + (r[5] ? 20 : 3);
@@ -430,7 +514,7 @@ static void mx_rot_zxy(Sh4 *restrict c) {
 
 /* 0x8C639E08 / 0x8C639E9C / 0x8C63A10C rotate about X / Y / Z by r5, r4 = 0
  * only: 21 / 22 / 23 insns. */
-static void mx_rot_x(Sh4 *restrict c) {
+void mx_rot_x(Sh4 *restrict c) {
     if (!MX_MODE_OK(c) || c->r[4] != 0 || NOFIT(c->slice_left < 21)) { sh4_step1(c); return; }
     c->fpul = c->r[5];
     rot_x(c, c->fpul);
@@ -438,7 +522,7 @@ static void mx_rot_x(Sh4 *restrict c) {
     MX_RET(c, 21);
 }
 
-static void mx_rot_y(Sh4 *restrict c) {
+void mx_rot_y(Sh4 *restrict c) {
     if (!MX_MODE_OK(c) || c->r[4] != 0 || NOFIT(c->slice_left < 22)) { sh4_step1(c); return; }
     c->fpul = c->r[5];
     rot_y(c, c->fpul);
@@ -446,7 +530,7 @@ static void mx_rot_y(Sh4 *restrict c) {
     MX_RET(c, 22);
 }
 
-static void mx_rot_z(Sh4 *restrict c) {
+void mx_rot_z(Sh4 *restrict c) {
     if (!MX_MODE_OK(c) || c->r[4] != 0 || NOFIT(c->slice_left < 23)) { sh4_step1(c); return; }
     c->fpul = c->r[5];
     rot_z(c, c->fpul);
@@ -457,7 +541,7 @@ static void mx_rot_z(Sh4 *restrict c) {
 /* ---- vector and scalar helpers ---------------------------------------------- */
 
 /* 0x8C63A88C normalize the vector at r4 in place, fr0 = its length (16). */
-static void mx_normalize(Sh4 *restrict c) {
+void mx_normalize(Sh4 *restrict c) {
     u32 *const fr = c->fr;
     const u32 p = c->r[4];
     if (!MX_MODE_OK(c) || NOFIT(c->slice_left < 16) || !wr_ok(p, 12)) { sh4_step1(c); return; }
@@ -476,7 +560,7 @@ static void mx_normalize(Sh4 *restrict c) {
 }
 
 /* 0x8C63A69C length of the vector at r4 (fipr ; fsqrt), 8 insns. */
-static void mx_length(Sh4 *restrict c) {
+void mx_length(Sh4 *restrict c) {
     u32 *const fr = c->fr;
     const u32 p = c->r[4];
     if (!MX_MODE_OK(c) || NOFIT(c->slice_left < 8) || !rd_ok(p, 12)) { sh4_step1(c); return; }
@@ -643,31 +727,131 @@ typedef struct MxBlock {
     u32 bytes;
     u32 hash;       /* FNV-1a of those bytes */
     RecompFn fn;
+    RecompFn leaf;  /* the lean form (matrix_leaf.h), NULL: none */
+    int bit;        /* its bit in g_mx_leaf */
 } MxBlock;
 
 static const MxBlock k_mx[] = {
-    {0x8C638E0Cu, 0x8C638E0Cu, 0x58u, 0x7F1DCED0u, mx_calc_point},
-    {0x8C638E68u, 0x8C638E68u, 0x68u, 0x5452BCCCu, mx_calc_vec},
-    {0x8C638ED4u, 0x8C638ED4u, 0x2Cu, 0x45B06872u, mx_get},
-    {0x8C638FFAu, 0x8C638FF0u, 0x804u, 0xE3D8A680u, mx_inv_tail},
-    {0x8C639AD8u, 0x8C639AD8u, 0x40u, 0x7ED0E4CFu, mx_pop},
-    {0x8C639BB0u, 0x8C639BB0u, 0x80u, 0xCCB17DEBu, mx_push},
-    {0x8C639C34u, 0x8C639C34u, 0x1CCu, 0x9D7A0574u, mx_rot_zxy},
-    {0x8C639E08u, 0x8C639E08u, 0x90u, 0x19ED6DE3u, mx_rot_x},
-    {0x8C639E9Cu, 0x8C639E9Cu, 0x96u, 0xAC0E357Eu, mx_rot_y},
-    {0x8C63A10Cu, 0x8C63A10Cu, 0x96u, 0x3B844C25u, mx_rot_z},
-    {0x8C63A5DCu, 0x8C63A5DCu, 0xA6u, 0x8E24F19Au, mx_scale},
-    {0x8C63A69Cu, 0x8C63A69Cu, 0x10u, 0x5A8895DCu, mx_length},
-    {0x8C63A6B0u, 0x8C63A6B0u, 0x70u, 0x09E6D012u, mx_load},
-    {0x8C63A744u, 0x8C63A744u, 0x70u, 0x0E383748u, mx_translate_v},
-    {0x8C63A7B8u, 0x8C63A7B8u, 0x62u, 0x0E666C60u, mx_translate},
-    {0x8C63A88Cu, 0x8C63A88Cu, 0x20u, 0x73E97A99u, mx_normalize},
-    {0x8C63A8B0u, 0x8C63A8B0u, 0x0Au, 0x7DA2C958u, mx_cos},
-    {0x8C63A8F8u, 0x8C63A8F8u, 0x08u, 0x9D2CC904u, mx_sincos},
-    {0x8C63A904u, 0x8C63A904u, 0x14u, 0x1857B830u, mx_ssqrt},
-    {0x8C64F32Cu, 0x8C64F32Cu, 0x158u, 0xB5E652E6u, mx_det},
+    {0x8C638E0Cu, 0x8C638E0Cu, 0x58u, 0x7F1DCED0u, mx_calc_point, ml_calc_point, ML_POINT},
+    {0x8C638E68u, 0x8C638E68u, 0x68u, 0x5452BCCCu, mx_calc_vec, ml_calc_vec, ML_VEC},
+    {0x8C638ED4u, 0x8C638ED4u, 0x2Cu, 0x45B06872u, mx_get, ml_get, ML_COPY},
+    {0x8C638FFAu, 0x8C638FF0u, 0x804u, 0xE3D8A680u, mx_inv_tail, NULL, 0},
+    {0x8C639AD8u, 0x8C639AD8u, 0x40u, 0x7ED0E4CFu, mx_pop, ml_pop, ML_POP},
+    {0x8C639BB0u, 0x8C639BB0u, 0x80u, 0xCCB17DEBu, mx_push, ml_push, ML_PUSH},
+    {0x8C639C34u, 0x8C639C34u, 0x1CCu, 0x9D7A0574u, mx_rot_zxy, ml_rot_zxy, ML_ROT},
+    {0x8C639E08u, 0x8C639E08u, 0x90u, 0x19ED6DE3u, mx_rot_x, ml_rot_x, ML_ROT},
+    {0x8C639E9Cu, 0x8C639E9Cu, 0x96u, 0xAC0E357Eu, mx_rot_y, ml_rot_y, ML_ROT},
+    {0x8C63A10Cu, 0x8C63A10Cu, 0x96u, 0x3B844C25u, mx_rot_z, ml_rot_z, ML_ROT},
+    {0x8C63A5DCu, 0x8C63A5DCu, 0xA6u, 0x8E24F19Au, mx_scale, ml_scale, ML_MOVE},
+    {0x8C63A69Cu, 0x8C63A69Cu, 0x10u, 0x5A8895DCu, mx_length, ml_length, ML_NORM},
+    {0x8C63A6B0u, 0x8C63A6B0u, 0x70u, 0x09E6D012u, mx_load, ml_load, ML_COPY},
+    {0x8C63A744u, 0x8C63A744u, 0x70u, 0x0E383748u, mx_translate_v, ml_translate_v, ML_MOVE},
+    {0x8C63A7B8u, 0x8C63A7B8u, 0x62u, 0x0E666C60u, mx_translate, ml_translate, ML_MOVE},
+    {0x8C63A88Cu, 0x8C63A88Cu, 0x20u, 0x73E97A99u, mx_normalize, ml_normalize, ML_NORM},
+    {0x8C63A8B0u, 0x8C63A8B0u, 0x0Au, 0x7DA2C958u, mx_cos, NULL, 0},
+    {0x8C63A8F8u, 0x8C63A8F8u, 0x08u, 0x9D2CC904u, mx_sincos, NULL, 0},
+    {0x8C63A904u, 0x8C63A904u, 0x14u, 0x1857B830u, mx_ssqrt, NULL, 0},
+    {0x8C64F32Cu, 0x8C64F32Cu, 0x158u, 0xB5E652E6u, mx_det, NULL, 0},
 };
 #define MX_N (sizeof(k_mx) / sizeof(k_mx[0]))
+
+#if KEYMIX_BUILT
+/* The lookup reads the key (config leaves). In a mixed run (core/keymix.h) it gives these doors instead, which read it at
+ * every call. */
+#define MX_DOOR(name, bit) static void name##_door(Sh4 *restrict c) { \
+    if (g_mx_leaf & (bit)) RECOMP_MUSTTAIL return ml_##name(c); \
+    RECOMP_MUSTTAIL return mx_##name(c); \
+}
+MX_DOOR(calc_point, ML_POINT)
+MX_DOOR(calc_vec, ML_VEC)
+MX_DOOR(get, ML_COPY)
+MX_DOOR(pop, ML_POP)
+MX_DOOR(push, ML_PUSH)
+MX_DOOR(rot_zxy, ML_ROT)
+MX_DOOR(rot_x, ML_ROT)
+MX_DOOR(rot_y, ML_ROT)
+MX_DOOR(rot_z, ML_ROT)
+MX_DOOR(scale, ML_MOVE)
+MX_DOOR(length, ML_NORM)
+MX_DOOR(load, ML_COPY)
+MX_DOOR(translate_v, ML_MOVE)
+MX_DOOR(translate, ML_MOVE)
+MX_DOOR(normalize, ML_NORM)
+#if FAST_RT
+MX_DOOR(push_far, ML_PUSH)
+MX_DOOR(push_hid, ML_PUSH)
+#endif
+/* in the order of k_mx */
+static const RecompFn k_mx_door[] = {
+    calc_point_door, calc_vec_door, get_door, NULL, pop_door, push_door, rot_zxy_door, rot_x_door, rot_y_door, rot_z_door,
+    scale_door, length_door, load_door, translate_v_door, translate_door, normalize_door, NULL, NULL, NULL, NULL,
+};
+_Static_assert(sizeof k_mx_door / sizeof k_mx_door[0] == MX_N, "a door, or NULL, for every row of k_mx");
+#endif
+
+#if WHOLE_BUILT
+/* ---- the called forms, for the whole functions (whole.h WholeCalled) ----
+ * The lean forms have theirs in matrix_called.c. The three scalar helpers above once more: */
+static s32 mc_ssqrt(Sh4 *c, s32 left) {
+    u32 *const fr = c->fr;
+    if (!MX_MODE_OK(c) || left < 8) return WHOLE_REFUSED;
+    const int neg = u2f(F0) > u2f(fr[4]);
+    SET_T(c, neg);
+    fr[0] = neg ? FNEG(f2u(FCANON(sqrtf(u2f(fr[4] & 0x7FFFFFFFu))))) : f2u(FCANON(sqrtf(u2f(fr[4]))));
+    NATIVE_INSNS(c, neg ? 8 : 6);
+    return left - (neg ? 8 : 6);
+}
+static s32 mc_sincos(Sh4 *c, s32 left) {
+    if (!MX_MODE_OK(c) || left < 4) return WHOLE_REFUSED;
+    c->fpul = c->r[4] &= 0xFFFFu;
+    mx_fsca(c->fpul, &c->fr[0], &c->fr[1]);
+    NATIVE_INSNS(c, 4);
+    return left - 4;
+}
+static s32 mc_cos(Sh4 *c, s32 left) {
+    if (!MX_MODE_OK(c) || left < 5) return WHOLE_REFUSED;
+    c->fpul = c->r[4] &= 0xFFFFu;
+    c->fr[0] = c->fr[1] = fsca(c->fpul + 0x4000u);
+    NATIVE_INSNS(c, 5);
+    return left - 5;
+}
+
+#if FAST_RT
+/* the push in a step that is not drawn (MX_PUSH_HID): the game goes on behind the piece that is left out */
+static s32 mc_push_hid(Sh4 *c, s32 left) {
+    if ((rd32(HIDDEN_STEP) || HIDDEN_PLANT(5)) && !hidden_none(c) && MX_MODE_OK(c) && left >= 1 && hidden_step(c)) {
+        c->slice_left = left - 1;
+        NATIVE_INSNS(c, 1);
+        return WHOLE_LEFT;
+    }
+    return mc_push_far(c, left);
+}
+#endif
+
+/* By the function that the lookup gives out. The blocks that run with the key leaves at 0 have none: a whole function then calls
+ * them the general way. In a mixed run a whole function calls the lean form whatever the key's bit says at the moment, or the
+ * row "whole" would be charged with a slow call for every second picture; so the rows of leaves count the calls from blocks. */
+const WholeCalledRow k_mx_called[] = {
+#if FAST_RT
+    {ml_push_far, mc_push_far, 0}, {ml_push_hid, mc_push_hid, 0},
+#endif
+    {ml_push, mc_push, 0}, {ml_pop, mc_pop, 0}, {ml_normalize, mc_normalize, 0}, {ml_length, mc_length, 0},
+    {ml_calc_point, mc_calc_point, 0}, {ml_translate, mc_translate, 0}, {ml_calc_vec, mc_calc_vec, 0}, {ml_scale, mc_scale, 0},
+    {ml_rot_y, mc_rot_y, 0}, {ml_rot_z, mc_rot_z, 0}, {ml_rot_x, mc_rot_x, 0}, {ml_rot_zxy, mc_rot_zxy, 0},
+    {ml_translate_v, mc_translate_v, 0}, {ml_load, mc_load, 0}, {ml_get, mc_get, 0},
+    {mx_ssqrt, mc_ssqrt, 0}, {mx_cos, mc_cos, 0}, {mx_sincos, mc_sincos, 0},
+#if KEYMIX_BUILT
+#if FAST_RT
+    {push_far_door, mc_push_far, 0}, {push_hid_door, mc_push_hid, 0},
+#endif
+    {push_door, mc_push, 0}, {pop_door, mc_pop, 0}, {normalize_door, mc_normalize, 0}, {length_door, mc_length, 0},
+    {calc_point_door, mc_calc_point, 0}, {translate_door, mc_translate, 0}, {calc_vec_door, mc_calc_vec, 0}, {scale_door, mc_scale, 0},
+    {rot_y_door, mc_rot_y, 0}, {rot_z_door, mc_rot_z, 0}, {rot_x_door, mc_rot_x, 0}, {rot_zxy_door, mc_rot_zxy, 0},
+    {translate_v_door, mc_translate_v, 0}, {load_door, mc_load, 0}, {get_door, mc_get, 0},
+#endif
+    {NULL, NULL, 0},
+};
+#endif
 #define MX_LO 0x8C638E00u   /* every entry PC lies in [MX_LO, MX_LO + MX_SPAN) */
 #define MX_SPAN 0x16600u
 
@@ -691,6 +875,26 @@ static u32 mx_wh_kind(RecompFn f) {
          : f == mx_ssqrt ? WH_F_MX_SSQRT : f == mx_sincos ? WH_F_MX_SINCOS : f == mx_cos ? WH_F_MX_COS
          : f == mx_det ? WH_F_MX_DET : WH_F_MX_INV;
 }
+
+/* A lean form (matrix_leaf.c) and the block it replaces choose between vmla and vmul with vadd each for itself. The two give
+ * the same bits because the VFP11 rounds the product, and makes a tiny one 0, before it adds (ARM DDI 0274, 1.4.1). One
+ * look at that on the chip, in the game's FPU mode at the first lookup: tiny products,
+ * products that round, sums of both signs. Only a log line, "mx vmla: N of N". */
+__attribute__((noinline)) static void mx_vmla_sample(void) {
+    static const u32 k_sum[] = {0x00000000u, 0x80000000u, 0x00800000u, 0x80800000u, 0x00FFFFFFu, 0x00000001u, 0x3F800000u, 0xBF7FFFFFu};
+    static const u32 k_factor[] = {0x00000000u, 0x80000000u, 0x00800000u, 0x80C00001u, 0x1FFFFFFFu, 0xA0000001u,
+                                   0x20400003u, 0x3EFFFFFFu, 0x3F7FFFFFu, 0xBF800001u, 0x3FC00003u, 0x7F000000u};
+    const u32 ns = sizeof k_sum / sizeof k_sum[0], nf = sizeof k_factor / sizeof k_factor[0];
+    int good = 0, n = 0;
+    for (u32 i = 0; i < ns * nf * nf; i++, n++) {
+        const f32 x = u2f(k_factor[i % nf]), y = u2f(k_factor[i / nf % nf]);
+        f32 one = u2f(k_sum[i / nf / nf]), two = one, p;
+        __asm__("vmla.f32 %0, %1, %2" : "+t"(one) : "t"(x), "t"(y));
+        __asm__("vmul.f32 %1, %2, %3\n\tvadd.f32 %0, %0, %1" : "+t"(two), "=&t"(p) : "t"(x), "t"(y));
+        good += f2u(one) == f2u(two);
+    }
+    dc_log("mx vmla: %d of %d%s\n", good, n, good == n ? "" : " (vmla is not vmul and vadd here: compare with leaves=0)");
+}
 #endif
 
 int matrix_native_lookup(u32 pc, RecompFront *fe) {
@@ -698,14 +902,33 @@ int matrix_native_lookup(u32 pc, RecompFront *fe) {
     if (UNLIKELY(!g_mx_bits_ready)) {
         for (unsigned i = 0; i < MX_N; i++) g_mx_bits[(k_mx[i].pc >> 6) & 31u] |= 1u << ((k_mx[i].pc >> 1) & 31u);
         g_mx_bits_ready = 1;
+#ifdef SA_HWTEST
+        mx_vmla_sample();
+#endif
     }
     if (!((g_mx_bits[(pc >> 6) & 31u] >> ((pc >> 1) & 31u)) & 1u)) return 0;
     for (unsigned i = 0; i < MX_N; i++) {
         const MxBlock *b = &k_mx[i];
         if (b->pc != pc) continue;
         if (!recomp_code_ok(b->lo, b->bytes, b->hash, &g_mx_epoch[i], &g_mx_ok[i])) return 0;
+        const int lean = (g_mx_leaf & b->bit) != 0;
         fe->n = 1;  /* the block checks the slice itself */
-        fe->fn = b->fn;
+        fe->fn = lean ? b->leaf : b->fn;
+#if KEYMIX_BUILT
+        const int mixed = keymix_mask() && k_mx_door[i];
+        if (mixed) fe->fn = k_mx_door[i];
+#endif
+#if FAST_RT
+        if (b->fn == mx_push && g_fast && trifar_code_ok()) {
+            const int hid = hidden_code_ok();
+            fe->fn = hid ? (lean ? ml_push_hid : mx_push_hid) : lean ? ml_push_far : mx_push_far;
+#if KEYMIX_BUILT
+            if (mixed) fe->fn = hid ? push_hid_door : push_far_door;
+#endif
+        }
+        if (b->fn == mx_det && g_fast && hidden_code_ok()) fe->fn = mx_det_hid;
+        if (b->fn == mx_inv_tail && g_fast && hidden_code_ok()) fe->fn = mx_inv_hid;
+#endif
 #ifdef SA_HWTEST
         WH_FILL_FINE(fe, mx_wh_kind(b->fn));
 #endif

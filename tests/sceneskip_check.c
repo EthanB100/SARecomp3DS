@@ -132,6 +132,14 @@ static void press_start(void) {
     input(0, 0);
     input(DC_BTN_START, 0);
 }
+/* the mode of the level's first camera region, -1: the level has none; of the modes here only 0x1F, Perfect Chaos',
+ * has a start function */
+static void camera(int mode) {
+    w32(SK_CAMMODES, 0x8C195250u);
+    w32(0x8C195250u + 0x1F * 16 + 12, 0x8C01E92Au);
+    w32(SK_CAMREGIONS, mode < 0 ? 0 : 0x0CB50040u);
+    w8(0x0CB50040u, (u32)mode);
+}
 static u32 rd32(u32 a) { return sa_rd32(a); }
 /* the platform's guard (sceneskip_set_guard): its answer and the calls */
 static int g_guard_ok = 1, g_guard_n;
@@ -457,15 +465,82 @@ int main(void) {
     sa_write(SA_V_LSTATE, 2, 0xF); /* the level runs */
     bnd();
     check(count("scene_skip:frame") == 10, "the cut once the level runs");
+    /* 2f. a level whose camera has no place without parameters: kept until its first frames are over, whatever the
+     * warp machine does */
+    for (int open = 0; open < 2; open++) {
+        fresh();
+        camera(0x1F);
+        g_closed = !open;
+        scene_start(open ? 0x44 : 0x10);
+        press_start();
+        u32 cam = 48; /* as measured where the level state leaves 4: one more every second field */
+        int at = -1;
+        for (int i = 0; i < 60 && at < 0; i++) {
+            w32(SK_CAMFRAMES, cam + (u32)i / 2);
+            bnd();
+            if (has("scene_skip")) at = i;
+        }
+        check(at == 26 && count("scene_skip:frame") == 10 && !has("refused"),
+              open ? "open card: the cut at the first boundary after the camera's 60 first frames"
+                   : "the cut at the first boundary after the camera's 60 first frames, not before");
+    }
+    static const int other[] = {0, 4, -1}; /* modes that begin where the camera stands, no camera regions at all */
+    for (int i = 0; i < 3; i++) {
+        fresh();
+        camera(other[i]);
+        w32(SK_CAMFRAMES, 48);
+        scene_start(0x10);
+        press_start();
+        for (int k = 0; k <= SKIP_SETTLE; k++) bnd();
+        check(count("scene_skip:frame") == 10, "any other camera: the cut at once, in its first frames too");
+    }
+    fresh();
+    camera(0x1F);
+    scene_start(0x10);
+    w32(SK_CAMFRAMES, SK_CAMSTART); /* a camera that stands still in them */
+    press_start();
+    for (int i = 0; i < SKIP_CAM_MAX + SKIP_SETTLE; i++) bnd();
+    check(!has("scene_skip") && !has("refused"), "a camera that stands still: kept for SKIP_CAM_MAX boundaries");
+    bnd();
+    check(count("scene_skip:frame") == 10 && !has("refused"), "then the cut: such a press is not held for ever");
+    w32(SA_V_EVENT, 0xFFFFFFFFu);
+    w32(SK_HANDLE, 0);
+    bnd();
+    scene_start(0x11);
+    press_start();
+    for (int i = 0; i < 20; i++) bnd();
+    check(count("press scene") == 2 && count("scene_skip:frame") == 10, "the next scene's press has the whole limit again");
+    fresh();
+    camera(0x1F);
+    scene_start(0x10);
+    sa_write(SA_V_LSTATE, 2, SK_LSTATE_START); /* the level's start does not use the camera's limit up */
+    w32(SK_CAMFRAMES, 5);
+    press_start();
+    for (int i = 0; i < 2 * SKIP_CAM_MAX; i++) bnd();
+    sa_write(SA_V_LSTATE, 2, 0xF);
+    for (int i = 0; i < 20; i++) bnd();
+    check(!has("scene_skip") && !has("refused"), "a long level start, then the camera's frames: still kept");
+    w32(SK_CAMFRAMES, SK_CAMSTART + 1);
+    bnd();
+    check(count("scene_skip:frame") == 10, "and the cut after them");
+    fresh();
+    scene_start(0x10);
+    press_start();
+    for (int i = 0; i < SKIP_SETTLE; i++) bnd();
+    g_busy = 1; /* another wait keeps its own limit */
+    for (int i = 0; i < 125; i++) bnd();
+    check(has("refused timeout warp"), "the warp machine drives: its wait counts as before");
     fresh();
     sceneskip_set_defer(0); /* the proving tool's negative control */
+    camera(0x1F);
     scene_start(0x10);
     w32(SK_TASKS, TASK0);
     w32(TASK0, 0);
     w32(TASK0 + 16, SK_STARTTASK);
+    w32(SK_CAMFRAMES, 5);
     press_start();
     bnd(); bnd(); bnd();
-    check(count("scene_skip:frame") == 10, "the deferral off (research): taken while the start task runs");
+    check(count("scene_skip:frame") == 10, "the deferral off (research): taken in the start-up");
     fresh();
     w32(SK_TASKS, TASK0); /* a task list walk that loops on itself stops */
     w32(TASK0, TASK0);

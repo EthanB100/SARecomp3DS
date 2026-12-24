@@ -39,25 +39,6 @@ APP_DESCRIPTION	:=	Sonic Adventure
 # assets/icon.png (git-ignored, your own 48x48 app picture) replaces the app's committed icon
 ICON		:=	$(or $(wildcard assets/icon.png),cia/icon.png)
 endif
-# The 3D builds (./build.sh --3d, ./build.sh --3d --hwtest: -DSA_3D; docs/design/stereo-3d.md) are two more apps
-# with names, build directories, icons and titles of their own, so they install beside the two above. The 3D game
-# takes assets/icon-3d.png, else assets/icon.png, else the drawn cia/icon-3d.png.
-S3D		:=	$(findstring -DSA_3D,$(EXTRA_CFLAGS))
-ifneq ($(S3D),)
-ifneq ($(findstring SA_HWTEST,$(EXTRA_CFLAGS)),)
-TARGET		:=	sarecomp3ds-3d-hwtest
-BUILD		:=	build/3ds-3d-hwtest
-APP_TITLE	:=	SA 3DS hardware test (3D)
-APP_DESCRIPTION	:=	Sonic Adventure 3DS in 3D: hardware test and replays
-ICON		:=	cia/icon-3d-hwtest.png
-else
-TARGET		:=	sarecomp3ds-3d
-BUILD		:=	build/3ds-3d
-APP_TITLE	:=	Sonic Adventure 3D
-APP_DESCRIPTION	:=	Sonic Adventure 3D
-ICON		:=	$(or $(wildcard assets/icon-3d.png),$(wildcard assets/icon.png),cia/icon-3d.png)
-endif
-endif
 # The generated tables: the fast set source/recomp_fast when build.sh found it and passed -DSA_FAST_UNTIMED, else
 # the exact set source/recomp (F1; without either: RECOMP_EMPTY below). arm7_static.inc stays in source/recomp:
 # arm7.c includes it by path.
@@ -98,6 +79,12 @@ $(warning $(RECOMP_DIR)/recomp_table.c is missing: interpreter-only build (RECOM
 endif
 CFLAGS	+=	-DRECOMP_EMPTY
 endif
+# The table of the drawing work that a step nobody sees leaves out (natives/hidden_table.c takes it in when it is there).
+ifeq ($(wildcard $(TOPDIR)/source/recomp/hidden_table.inc),)
+ifeq ($(notdir $(BUILD)),$(notdir $(CURDIR)))
+$(warning source/recomp/hidden_table.inc is missing: the app leaves no drawing work out (hidden_draw stays off); tools/make_set.sh makes it)
+endif
+endif
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 
@@ -130,18 +117,32 @@ TEXTORDER	:=	$(if $(strip $(LINKORDER)),$(LINKORDER),$(TOPDIR)/source/platform/3
 # The Makefile does not track HANDOPT or HAND_SPLIT either: delete the hand-written objects when switching (build.sh
 # only knows EXTRA_CFLAGS). docs/design/hand-written-layout.md "Hand-written code: flags and layout".
 HANDOPT	?=	1
+# The order of the code inside the functions, by counts (from build.sh; "The order of the code" below): 1 with the
+# folder build/blockorder.
+BLOCKORDER	?=	0
+ORDERDIR	:=	$(TOPDIR)/build/blockorder
 ORDERFILE	=	$(if $(and $(filter 1,$(HANDOPT)),$(strip $(LINKORDER))),$(CURDIR)/textorder_eff.ld,$(TEXTORDER))
 LDFLAGS	+=	-Wl,--section-ordering-file=$(ORDERFILE)
-# The hardware test only: every threadCreate call, libctru's own included, goes through audio.c's
-# __wrap_threadCreate, which can place libctru's sound (ndsp) thread on another core (the test key ndsp_core,
-# docs/CONFIG.md "Test keys"); with the key off it passes every call on unchanged.
-ifneq ($(findstring SA_HWTEST,$(EXTRA_CFLAGS)),)
+# Every threadCreate call, libctru's own included, goes through audio.c's __wrap_threadCreate, which places
+# libctru's sound (ndsp) thread on the core the key ndsp_core asks for (core 2 on a New 3DS by default,
+# docs/CONFIG.md "Threads and cores"); every other call passes unchanged.
 LDFLAGS	+=	-Wl,--wrap=threadCreate
-endif
+# libctru's screen buffers: the top screen's two in video memory (source/platform/3ds/fbvram.c, the key fbvram). Every
+# other call of these four passes unchanged.
+LDFLAGS	+=	-Wl,--wrap=linearAlloc,--wrap=linearFree,--wrap=GSPGPU_FlushDataCache,--wrap=gspPresentBuffer
 
+# The play app links the update check's libraries (source/platform/3ds/update.c: devkitPro's
+# 3ds-curl, 3ds-mbedtls, 3ds-zlib; THIRD_PARTY_NOTICES.md). The hardware test does not: its update.c is empty
+# (SETTINGS_ON), and tools/packaging/build_cia.sh refuses a hardware-test ELF with a network symbol in it.
+ifneq ($(findstring SA_HWTEST,$(EXTRA_CFLAGS)),)
 LIBS	:= -lcitro3d -lctru -lm
 
 LIBDIRS	:= $(CTRULIB)
+else
+LIBS	:= -lcitro3d -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lctru -lm
+
+LIBDIRS	:= $(PORTLIBS) $(CTRULIB)
+endif
 
 #---------------------------------------------------------------------------------
 ifneq ($(BUILD),$(notdir $(CURDIR)))
@@ -162,11 +163,8 @@ CFILES		:=	$(sort $(foreach dir,$(CORE_DIRS),$(notdir $(wildcard $(dir)/*.c)))) 
 CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 PICAFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.v.pica)))
-# the 3D builds' own files: left out of the two other apps, so that their programs are the ones without 3D
-ifeq ($(S3D),)
-CFILES		:=	$(filter-out s3d_guard.c,$(CFILES))
-PICAFILES	:=	$(filter-out pvr_gpu3d.v.pica,$(PICAFILES))
-endif
+# the 3D code (s3d_guard.c, pvr_gpu3d.v.pica) is in every app: one program, armed at the start only when the console
+# and the settings allow 3D (source/platform/3ds/s3d_plan.h)
 
 export LD	:=	$(CC)
 
@@ -218,11 +216,19 @@ DEPENDS	:=	$(OFILES:.o=.d)
 # the explicit targets below (HAND_SPLIT, textorder_eff.ld) come before the .3dsx rule: the default goal stays the .3dsx
 .DEFAULT_GOAL	:=	$(OUTPUT).3dsx
 
+# The generated files that a source takes in only when they are there (__has_include): one that comes after a build
+# without it is in no .d file yet, so make has to be told.
+arm7.o arm7.cs1.s: $(wildcard $(TOPDIR)/source/recomp/arm7_static.inc)
+hidden_table.o hidden_table.cs1.s: $(wildcard $(TOPDIR)/source/recomp/hidden_table.inc)
+
 # The function tier's files (recomp_fblocks_NN.c, tools/recomp/sh4gen_func.py) are compiled with
 # -frounding-math: no rounding-dependent FPU operation is evaluated at compile time, in
 # round-to-nearest, where the guest may round to zero (docs/design/function-tier.md "Function tier"; GCC sees
 # constants across a function's members). tools/run_host.sh does the same for the host runner.
 recomp_fblocks_%.o: CFLAGS += -frounding-math
+# The whole functions (recomp_whole_NN.c, tools/recomp/sh4gen_whole.py; core/whole.h) too. They are ordinary C functions that
+# call and return: they keep r4-r10 (no GEN_CALL_USED below).
+recomp_whole_%.o: CFLAGS += -frounding-math
 
 # Register saves of the generated code (docs/design/register-saves.md "Register saves of the generated code"): the v2
 # and function-tier blocks save no r4-r10 (r11 is the frame pointer, which GCC refuses here): the
@@ -234,6 +240,8 @@ recomp_fblocks_%.o: CFLAGS += -frounding-math
 # remove. The host runner (clang, tools/run_host.sh) is unchanged.
 GEN_CALL_USED	:=	-DSA_GEN_CALL_USED $(foreach r,4 5 6 7 8 9 10,-fcall-used-r$(r)) -ffixed-lr
 recomp_blocks_%.o recomp_fblocks_%.o: CFLAGS += $(GEN_CALL_USED)
+# the lean matrix natives (core/natives/matrix_leaf.c) are entered the same way and by nothing else: the same flags
+matrix_leaf.o: CFLAGS += $(GEN_CALL_USED)
 
 # Hot/cold split of the generated blocks (tools/layout/coldsplit.py; docs/design/hot-cold-split.md "Hot/cold split"). GCC refuses
 # -freorder-blocks-and-partition on ARM (literal pools), so the v2, threaded and function-tier files are
@@ -252,19 +260,34 @@ COLDSPLIT_FREQ ?= 0.005
 recomp_fblocks_%.o: COLDSPLIT_FREQ = 0
 COLDSPLIT_ARGS = --freq $(COLDSPLIT_FREQ)
 SA_PYTHON ?= python
+# The generated code's objects and arm7.o (minutes to compile, the same in every checkout) go through
+# tools/objbuild.py: it takes an object from the store of kept objects when the same preprocessed source was compiled
+# with the same flags by the same compiler before, else compiles it, writes the .d file, and does the split
+# (docs/BUILDING.md "Kept objects"). OBJ_STORE: the store's folder, from build.sh; 0: no store.
+OBJ_STORE ?= 0
+define kept_cc
+	$(SILENTCMD)"$(SA_PYTHON)" -I $(TOPDIR)/tools/objbuild.py arm --top $(TOPDIR) --src $< --out $@ --dep $(DEPSDIR)/$(firstword $(subst ., ,$(notdir $@))).d --store "$(OBJ_STORE)" $(1) -- $(CC) $(_EXTRADEFS) $(CPPFLAGS) $(CFLAGS)
+endef
+ifneq ($(BLOCKORDER),1)
+recomp_%.o: recomp_%.c
+	$(SILENTMSG) $(notdir $<)
+	$(call kept_cc)
+arm7.o: arm7.c
+	$(SILENTMSG) $(notdir $<)
+	$(call kept_cc)
+endif
 ifeq ($(COLDSPLIT),1)
 define coldsplit_cc
 	$(SILENTMSG) $(notdir $<) "(cold split)"
-	$(SILENTCMD)$(CC) -MMD -MP -MT $@ -MF $(DEPSDIR)/$(basename $(notdir $@)).d $(_EXTRADEFS) $(CPPFLAGS) $(CFLAGS) -g0 -dA -S $< -o $(basename $@).cs1.s $(ERROR_FILTER)
-	$(SILENTCMD)"$(SA_PYTHON)" -I $(TOPDIR)/tools/layout/coldsplit.py $(basename $@).cs1.s $(basename $@).cs2.s $(COLDSPLIT_ARGS) --stats coldsplit.txt
-	$(SILENTCMD)$(CC) $(CFLAGS) -g0 -Wa,--fatal-warnings -c $(basename $@).cs2.s -o $@
-	@rm -f $(basename $@).cs1.s $(basename $@).cs2.s
+	$(call kept_cc,--split "$(COLDSPLIT_ARGS)" --stats coldsplit.txt)
 endef
 recomp_blocks_%.o: recomp_blocks_%.c $(TOPDIR)/tools/layout/coldsplit.py
 	$(coldsplit_cc)
 recomp_tblocks_%.o: recomp_tblocks_%.c $(TOPDIR)/tools/layout/coldsplit.py
 	$(coldsplit_cc)
 recomp_fblocks_%.o: recomp_fblocks_%.c $(TOPDIR)/tools/layout/coldsplit.py
+	$(coldsplit_cc)
+recomp_whole_%.o: recomp_whole_%.c $(TOPDIR)/tools/layout/coldsplit.py
 	$(coldsplit_cc)
 
 # B02, the hot/cold split of hand-written files: AVAILABLE BUT OFF (HAND_SPLIT is empty). With
@@ -306,13 +329,64 @@ endif
 
 # the ordering file with the hand-written block of textorder.ld inserted after the `*(.text)` line of the game-derived
 # list (build/linkorder_fast.ld); without a list textorder.ld itself holds the block
+# (BLOCKORDER=1, below: the functions by their callers come first; ld takes the first line that names a section)
 ifneq ($(strip $(LINKORDER)),)
-textorder_eff.ld: $(TEXTORDER) $(TOPDIR)/source/platform/3ds/textorder.ld
+# (the hardware test, whose hand-written code takes the time, has its own list of functions)
+FUNCORDER	:=	$(if $(filter 1,$(BLOCKORDER)),$(firstword $(if $(findstring SA_HWTEST,$(EXTRA_CFLAGS)),$(wildcard $(ORDERDIR)/functions-hwtest.ld)) $(wildcard $(ORDERDIR)/functions.ld)))
+textorder_eff.ld: $(TEXTORDER) $(TOPDIR)/source/platform/3ds/textorder.ld $(FUNCORDER)
 	@echo textorder_eff.ld "(hand-written hot code first)"
-	@sed -n '/^  \/\* HANDHOT-BEGIN/,/^  \/\* HANDHOT-END \*\//p' $(TOPDIR)/source/platform/3ds/textorder.ld > $@.blk
+	@sed -n '/^  \/\* HANDHOT-BEGIN/,/^  \/\* HANDHOT-END \*\//p' $(TOPDIR)/source/platform/3ds/textorder.ld | cat $(FUNCORDER) - > $@.blk
 	@sed -e '/^  \*(\.text)$$/r $@.blk' $(TEXTORDER) > $@
 	@rm -f $@.blk
 $(OUTPUT).elf	:	textorder_eff.ld
+endif
+endif
+
+# The order of the code inside the functions, by counts from the game (docs/design/code-order.md). build.sh passes
+# BLOCKORDER=1 when the folder build/blockorder exists (tools/layout/order_regen.sh makes and fills it: made from the
+# game, never committed); without it every file is made as above. With it every C file, the hand-written ones too, is
+# compiled to assembly (X.cs1.s, kept: when the counts change only the short steps run again) and goes through
+# tools/layout/coldsplit.py with its order file build/blockorder/X.txt, if there is one: the functions named there get the
+# counted order, the others stay as they are above. --marks writes the place of every block into .debug_sablk of the
+# ELF: what the next counts are read with. -g0: as for the split (a crash's address: coldsplit_check.py --where).
+ifeq ($(BLOCKORDER),1)
+ORDER_GEN	:=	$(filter recomp_blocks_%.o recomp_tblocks_%.o recomp_fblocks_%.o recomp_whole_%.o,$(OFILES_SOURCES))
+ORDER_SPLIT	=	--no-guess
+ifeq ($(COLDSPLIT),1)
+$(ORDER_GEN): ORDER_SPLIT = $(COLDSPLIT_ARGS)
+endif
+$(OFILES_SOURCES): %.o: %.cs1.s $(TOPDIR)/tools/layout/coldsplit.py order.stamp
+	$(SILENTMSG) $(notdir $@) "(code order)"
+	$(SILENTCMD)"$(SA_PYTHON)" -I $(TOPDIR)/tools/layout/coldsplit.py $*.cs1.s $*.cs2.s $(ORDER_SPLIT) --marks $(addprefix --order ,$(wildcard $(ORDERDIR)/$*.txt)) --stats coldsplit.txt
+	$(SILENTCMD)$(CC) $(CFLAGS) -g0 -Wa,--fatal-warnings -c $*.cs2.s -o $@
+	@rm -f $*.cs2.s
+%.cs1.s: %.c
+	$(SILENTMSG) $(notdir $<)
+	$(SILENTCMD)$(CC) -MMD -MP -MT $@ -MF $(DEPSDIR)/$*.d $(_EXTRADEFS) $(CPPFLAGS) $(CFLAGS) -g0 -dA -S $< -o $@ $(ERROR_FILTER)
+# the generated code's and arm7.c's assembly from the store of kept objects, as their objects are without the order
+recomp_%.cs1.s: recomp_%.c
+	$(SILENTMSG) $(notdir $<)
+	$(call kept_cc,--asm 1)
+arm7.cs1.s: arm7.c
+	$(SILENTMSG) $(notdir $<)
+	$(call kept_cc,--asm 1)
+$(OFILES_SOURCES:.o=.cs1.s) : $(HFILES)
+$(foreach f,$(basename $(notdir $(wildcard $(ORDERDIR)/*.txt))),$(eval $(f).o: $(ORDERDIR)/$(f).txt))
+# which files have an order file, and which list of functions: when one comes or goes, the short steps run for all
+order.stamp: FORCE
+	@echo '$(COLDSPLIT) $(notdir $(FUNCORDER) $(wildcard $(ORDERDIR)/*.txt))' | cmp -s - $@ || echo '$(COLDSPLIT) $(notdir $(FUNCORDER) $(wildcard $(ORDERDIR)/*.txt))' > $@
+textorder_eff.ld: order.stamp
+# RAWTWIN=1 (tools/layout/order_regen.sh): beside the app $(OUTPUT)-raw.elf, the same files as the compiler wrote them, no tool of
+# ours before the assembler, linked like the app: what the proof compares the app with. Two programs that both went through
+# coldsplit.py can have the same fault and agree.
+ifeq ($(RAWTWIN),1)
+RAW_OFILES	:=	$(foreach o,$(OFILES),$(if $(filter $(o),$(OFILES_SOURCES)),$(basename $(o)).raw.o,$(o)))
+%.raw.o: %.cs1.s
+	$(SILENTMSG) $(notdir $@)
+	$(SILENTCMD)$(CC) $(CFLAGS) -g0 -Wa,--fatal-warnings -c $< -o $@
+$(OUTPUT)-raw.elf	:	OFILES := $(RAW_OFILES)
+$(OUTPUT)-raw.elf	:	$(RAW_OFILES) textorder_eff.ld
+$(OUTPUT).3dsx	:	$(OUTPUT)-raw.elf
 endif
 endif
 

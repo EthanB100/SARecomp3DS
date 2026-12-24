@@ -20,8 +20,9 @@
  *   2  as 1, plus 1ST_READ.BIN's content whenever its size is PAL v1.003's,
  *      wherever it lies (6.7 MB read at boot; the host default). The host
  *      reads SA_DISC_CHECK=0|1|2, the 3DS config.txt's disc_check=0|1|2.
- * gameid_set_hint (before dc_boot) names that key in the messages: a refusal
- * says how to skip the check (key=0). Default: SA_DISC_CHECK.
+ * gameid_set_hint (before dc_boot) names that key in the messages: the
+ * snapshot's refusal says how to skip the check (key=0), the disc's names
+ * docs/MODS.md only. Default: SA_DISC_CHECK.
  * A refusal is the last line dc_boot logs (the 3DS shows it under "Boot
  * failed"): the snapshot's at once, the disc's after the game: line.
  *
@@ -66,7 +67,9 @@ void gameid_set_check(int mode);
 void gameid_set_hint(const char *key);
 int  gameid_check_mode(void);
 /* dc_boot: 1 = go on, 0 = refused (logged). */
-int  gameid_snapshot(void);
+int  gameid_snapshot(const u32 *file_fnv);  /* file_fnv: the whole image's FNV where it is known (snapcopy.h), else NULL */
+u32  gameid_file_fnv(void);                 /* the whole image's FNV, after gameid_snapshot */
+int  gameid_known_image(u32 fnv);           /* the whole-image FNV of the prepared image or of the PC installer's snapshot? */
 int  gameid_disc(void);
 /* The game: line of this boot without "game: " and the newline ("" before gameid_disc). */
 const char *gameid_line(void);

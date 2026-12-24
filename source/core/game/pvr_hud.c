@@ -58,8 +58,9 @@
  * Sizes: the disc's boss screenshots (SSHOT_BOSS_*.GIF, DreamPassport pages)
  * show n = 3 (Chaos 0, Egg Hornet, ZERO, E-101 Beta), 4 (Chaos 2, Chaos 6,
  * E-101 mkII, E-105), 5 (Chaos 4, Egg Walker, E-103, E-104) and 6 (Perfect
- * Chaos: label x 384, the corner zone's edge). A gauge of n >= 7 would reach
- * into the central cross and stay on the top screen. */
+ * Chaos: label x 384, the corner zone's edge). Egg Viper's has n = 7 (label
+ * x 352): it reaches into the central cross and stays on the top screen,
+ * whole (the elements' rules in pvr_hud_classify_snap). */
 #include "core/game/pvr_hud.h"
 #include "core/game/bottom_info.h"
 #include "core/hw/mem.h"
@@ -122,7 +123,7 @@ int pvr_hud_rect_info(const PvrFrame *f, u32 t, f32 box[4], f32 *z, int *cand) {
 }
 
 /* Corner zones: a HUD element (a group of touching or nearly touching
- * candidate rects at one 1/w) must lie entirely in one corner, outside the central cross
+ * candidate rects at one 1/w; a boss gauge) must lie entirely in one corner, outside the central cross
  * |x - W/2| < HUD_MID_X or |y - H/2| < HUD_MID_Y. SA's HUD keeps >= 64 px
  * (TIME/rings, right edge 192), >= 96 px (boss gauge, left edge 480) and
  * >= 112 px (lives, top edge 400) away from it. The results screen builds
@@ -134,6 +135,7 @@ int pvr_hud_rect_info(const PvrFrame *f, u32 t, f32 box[4], f32 *z, int *cand) {
 #define HUD_MID_Y 48.0f
 #define HUD_MAX_CAND 128   /* SA's HUD: <= 45 per frame; results screen adds 24 */
 #define HUD_GROUP_GAP 2.0f /* rects this close (px) belong to one element */
+#define SKY_GAUGE_MID_X 32.0f /* Sky Chase, bottom left: the corner zone reaches as far as the Tornado's gauge */
 
 typedef struct { u32 poly, t; f32 x0, y0, x1, y1, z; u32 root; } HudCand;
 static HudCand g_cand[HUD_MAX_CAND];  /* one caller at a time (the render thread) */
@@ -141,6 +143,35 @@ static HudCand g_cand[HUD_MAX_CAND];  /* one caller at a time (the render thread
 static u32 cand_root(u32 i) {
     while (g_cand[i].root != i) i = g_cand[i].root = g_cand[g_cand[i].root].root;
     return i;
+}
+
+static void cand_join(u32 i, u32 j) {
+    u32 ra = cand_root(i), rb = cand_root(j);
+    if (ra != rb) g_cand[rb].root = ra;
+}
+
+static int cand_touch(const HudCand *a, const HudCand *b) {
+    return a->x0 <= b->x1 + HUD_GROUP_GAP && b->x0 <= a->x1 + HUD_GROUP_GAP &&
+           a->y0 <= b->y1 + HUD_GROUP_GAP && b->y0 <= a->y1 + HUD_GROUP_GAP;
+}
+
+/* ---- Sky Chase's score ----
+ * Its label (64x32 at 24,36) at 1/w 0.01, its five digits (16x16 from 104,48 on) at 1/1.1: outside the band above,
+ * which keeps titles, the lens flare's rings and the split times out, so it is known by its place. The game draws the
+ * label twice. Noted during the walk, tagged after it: a display of its own, which no other element takes along. */
+#define SCORE_MAX 16
+static u32 g_score[SCORE_MAX], g_nscore; /* one caller at a time, as g_cand */
+
+static void score_poly(const PvrVert *v, u32 p) {
+    const f32 z = v[0].z;
+    const int label = z > 0.0099f && z < 0.0101f;
+    f32 x0, y0, x1, y1;
+    if (!label && !(z > 0.90f && z < 0.92f)) return;
+    if (g_nscore == SCORE_MAX || !flat_rect(v, &x0, &y0, &x1, &y1)) return;
+    if (label ? !(x0 == 24.0f && y0 == 36.0f && x1 == 88.0f && y1 == 68.0f)
+              : !(x0 >= 104.0f && x1 <= 184.0f && is_int(x0) && x1 - x0 == 16.0f && y0 == 48.0f && y1 == 64.0f))
+        return;
+    g_score[g_nscore++] = p;
 }
 
 /* ---- boss gauge (see the top comment) ---- */
@@ -153,6 +184,18 @@ static u32 cand_root(u32 i) {
 #define GAUGE_TOP 120.0f
 #define GAUGE_NAME_GAP 18.0f
 #define BOTTOM_W 320.0f
+/* In the top-right corner (the default) the gauge hangs GAUGE_DROP lower than the corner's rule puts it: the game's own
+ * height on its picture. By the rule alone the frame (then y 40-72) began on the row where the time's digits end (y
+ * 25-41), and with n = 4, 5 and 6 (the fights are listed above) it lies under them: its corner touched the last digits.
+ * Now it is y 48-80, with 7 px or more between its line and the digits' ink; the same drop for every gauge, so it is
+ * at one place in every fight. It stays above the bottom screen's own bar (y 88 on).
+ * The label's row (y 16-48) is still the time's too. The game draws the label at the gauge's left end, x = 288 - 32 n
+ * here: with n = 3 it begins 8 px behind the time (eight digits of 16 px, x 56-184), with a longer gauge it lay on
+ * the time. The game's own picture is twice as wide and keeps them apart. */
+#define GAUGE_DROP 8.0f
+#define TIME_X1 184.0f
+#define GAUGE_LABEL_GAP 8.0f
+#define GAUGE_LABEL_W 64.0f
 
 static void uv_box(const PvrVert *v, f32 b[4]) {
     b[0] = b[2] = v[0].u;
@@ -178,8 +221,17 @@ static int gauge_label(const PvrFrame *f, const HudCand *c) {
     return uv[0] == 0.0f && uv[1] == 0.0f && uv[2] == 255.0f / 256.0f && uv[3] == 127.0f / 256.0f;
 }
 
-/* A gauge = a label with at least one frame piece (same texture, its bottom
- * half, 32 px tall, in the row right below the label, not left of it). The
+/* A frame piece of the gauge with label l: same texture, its bottom half, 32 px tall, in the row right below the
+ * label, not left of it. */
+static int gauge_frame(const PvrFrame *f, const HudCand *l, const HudCand *c) {
+    if (f->polys[c->poly].tcw != f->polys[l->poly].tcw || c->y0 != l->y1 || c->y1 - c->y0 != 32.0f || c->x0 < l->x0)
+        return 0;
+    f32 uv[4];
+    uv_box(&f->verts[c->t * 3], uv);
+    return uv[1] >= 0.5f;
+}
+
+/* A gauge = a label with at least one frame piece. The
  * gauge's box spans from the label's left edge (the full gauge's left end,
  * also while the frame grows in) to the right cap; the fill lies inside it.
  * Only tagged top-right rects are looked at, so a gauge the corner zones
@@ -190,16 +242,10 @@ static void find_gauge(const PvrFrame *f, u8 *flags, u32 nc, PvrHudInfo *hi, con
     for (u32 i = 0; i < nc; i++) {
         const HudCand *l = &g_cand[i];
         if (!top_right(flags, l) || !gauge_label(f, l)) continue;
-        u32 tcw = f->polys[l->poly].tcw;
         f32 px1 = l->x1, py1 = 0.0f;
         for (u32 j = 0; j < nc; j++) {
             const HudCand *c = &g_cand[j];
-            if (j == i || !top_right(flags, c) || f->polys[c->poly].tcw != tcw || c->y0 != l->y1 ||
-                c->y1 - c->y0 != 32.0f || c->x0 < l->x0)
-                continue;
-            f32 uv[4];
-            uv_box(&f->verts[c->t * 3], uv);
-            if (uv[1] < 0.5f) continue;
+            if (!top_right(flags, c) || !gauge_frame(f, l, c)) continue;
             flags[c->poly] |= PVR_HUD_GAUGE;
             if (c->x1 > px1) px1 = c->x1;
             if (c->y1 > py1) py1 = c->y1;
@@ -226,7 +272,10 @@ static void find_gauge(const PvrFrame *f, u8 *flags, u32 nc, PvrHudInfo *hi, con
         hi->gauge_dy = GAUGE_TOP - gy0;
     } else { /* default: where the game draws it, moved into the top-right corner like any top-right element */
         hi->gauge_dx = -288.0f;
-        hi->gauge_dy = -8.0f;
+        hi->gauge_dy = -8.0f + GAUGE_DROP;
+        /* The label moves to the gauge's right end when it would touch the time. By the time's place, not by whether
+         * the time is drawn just now, and by the full gauge's ends: in one fight it never changes sides. */
+        if (gx0 + hi->gauge_dx < TIME_X1 + GAUGE_LABEL_GAP) hi->label_dx = gx1 - GAUGE_LABEL_W - gx0;
     }
     hi->name_cx = gx0 + hi->gauge_dx + 0.5f * w;
     hi->name_y = gy0 + hi->gauge_dy - GAUGE_NAME_GAP;
@@ -622,6 +671,9 @@ void pvr_hud_snapshot(PvrHudSnap *s, u32 frame_id, int want_rings, int want_mark
         n++;
     s->nextra = n;
     s->menus = pvr_hud_menus();
+    s32 lv, act;
+    s->in_level = bottom_scene(&lv, &act);
+    s->lstate = sa_rd16(SA_V_LSTATE);
 }
 
 /* Game modes 0xA and 0xB: the title, the main menu, the character select, Options (measured; scene.h). */
@@ -633,8 +685,10 @@ int pvr_hud_menus(void) {
 u32 pvr_hud_classify(const PvrFrame *f, u8 *flags, u32 cap, PvrHudInfo *info) {
     PvrHudSnap snap; /* the boss gauge's level and name, read now (only a frame with a gauge needs them) */
     memset(&snap, 0, sizeof snap);
+    s32 lv, act;
     snap.boss = pvr_hud_boss_name(&snap.level);
     snap.menus = pvr_hud_menus();
+    snap.in_level = bottom_scene(&lv, &act);
     return pvr_hud_classify_snap(f, flags, cap, info, &snap);
 }
 
@@ -665,6 +719,7 @@ static void fit_pass(const u8 *flags, u32 nc, PvrHudInfo *hi) {
         if (!(fl & PVR_HUD) || pvr_hud_is_race(fl) || (fl & PVR_HUD_GAUGE)) continue;
         u32 k = pvr_hud_fit_kind_of(fl);
         f32 ax = (fl & PVR_HUD_RIGHT) ? 288.0f : 8.0f, ay = (fl & PVR_HUD_LOW) ? 240.0f : 8.0f;
+        if (!k) ax -= hi->tl_dx, ay -= hi->tl_dy; /* as pvr_hud_place */
         bb_add(u[k], &have[k], c->x0 - ax, c->y0 - ay, c->x1 - ax, c->y1 - ay);
     }
     int centre = 0;
@@ -710,6 +765,34 @@ static void fit_pass(const u8 *flags, u32 nc, PvrHudInfo *hi) {
     }
 }
 
+/* The picture's blackness under one more full-screen polygon (PvrHudInfo.black): only a flat black one with the usual
+ * blend counts; the game's flashes and tints over the picture have colours. */
+static u32 black_over(u32 black, const PvrPoly *pp, const PvrVert *v) {
+    const u32 c = v[0].col, a = (pp->tsp >> 20) & 1u ? c >> 24 : 255u; /* TSP: "use alpha" */
+    if ((pp->tsp >> 26) != (4u << 3 | 5u) || (c & 0xFFFFFFu)) return black;
+    for (int k = 1; k < 6; k++)
+        if (v[k].col != c) return black;
+    return 255u - ((255u - black) * (255u - a) + 127u) / 255u;
+}
+
+/* A full-screen polygon of the opaque list that hides the whole picture under black: a scene's own fade once it has reached
+ * the full black (below that it is a translucent one, black_over). */
+static int black_cover(const PvrPoly *pp, const PvrVert *v) {
+    for (int k = 0; k < 6; k++)
+        if (v[k].col & 0xFFFFFFu) return 0;
+    return (pp->tsp >> 26) == (1u << 3 | 0u); /* the colour as it is: blend one, zero */
+}
+
+/* The bottom screen's darkness (pvr_hud.h). The game's fades stay at 0xF9 to 0xFF for some pictures at the dark end. */
+u32 pvr_hud_dark(u32 *st, int hud, u32 black, const PvrHudSnap *snap) {
+    const u32 ls = snap->lstate;
+    if (!snap->in_level) return *st = 0;
+    if (black == PVR_HUD_EMPTY) black = *st ? 255u : 0u; /* nothing is drawn: the dark goes on, or none begins */
+    if (ls <= 3u || ls == 0x11u || ls == 0x15u || ls == 0x16u || black >= 0xF8u) *st = 1;
+    else if (hud || black || ls != 4u) *st = 0; /* the fade-in, or a place that has none */
+    return *st ? 255u : black;
+}
+
 u32 pvr_hud_classify_snap(const PvrFrame *f, u8 *flags, u32 cap, PvrHudInfo *info, const PvrHudSnap *snap) {
     u32 n = pvr_frame_npolys(f);
     if (n > cap) n = cap;
@@ -717,6 +800,7 @@ u32 pvr_hud_classify_snap(const PvrFrame *f, u8 *flags, u32 cap, PvrHudInfo *inf
     if (info) {
         memset(info, 0, sizeof(*info));
         info->level = -1;
+        if (!n) info->black = PVR_HUD_EMPTY;
     }
     u32 tc = PVR_REG(f, 0x005F813Cu);                 /* GLOB_TILE_CLIP: render area */
     f32 w = (f32)(((tc & 0x3F) + 1) * 32), h = (f32)((((tc >> 16) & 0xF) + 1) * 32);
@@ -732,6 +816,8 @@ u32 pvr_hud_classify_snap(const PvrFrame *f, u8 *flags, u32 cap, PvrHudInfo *inf
     g_logo_over = 0;
     g_race_found = 0;
     g_nrace_head = 0;
+    const int sky = snap->in_level && pvr_hud_sky_chase(snap->level); /* 0 elsewhere: nothing of it below runs there */
+    g_nscore = 0;
     for (u32 t = 0; t < f->ntris;) {
         u32 p = f->tri_poly[t], t1 = t + 1;
         while (t1 < f->ntris && f->tri_poly[t1] == p) t1++;
@@ -748,6 +834,7 @@ u32 pvr_hud_classify_snap(const PvrFrame *f, u8 *flags, u32 cap, PvrHudInfo *inf
             f32 x0, y0, x1, y1, z = v[0].z;
             if (hud_header(pp)) {
                 if (!menus && z >= HUD_INVW_MIN && z <= HUD_INVW_MAX) race_poly(pp, v, p);
+                if (UNLIKELY(sky)) score_poly(v, p);
                 if (z >= HUD_INVW_MIN && z <= HUD_INVW_MAX && flat_rect(v, &x0, &y0, &x1, &y1) &&
                     x0 >= 0.0f && y0 >= 0.0f && x1 <= w && y1 <= h &&
                     is_int(x0) && is_int(y0) && is_int(x1) && is_int(y1)) {
@@ -758,9 +845,12 @@ u32 pvr_hud_classify_snap(const PvrFrame *f, u8 *flags, u32 cap, PvrHudInfo *inf
                         nc++;
                     }
                 }
-            } else if (pp->list == PVR_LIST_TRANS && !(pp->pcw & 8u) && z > HUD_INVW_MAX &&
+            } else if ((pp->list == PVR_LIST_TRANS || pp->list == PVR_LIST_OPAQUE) && !(pp->pcw & 8u) && z > HUD_INVW_MAX &&
                        flat_rect(v, &x0, &y0, &x1, &y1) && x0 <= 0.0f && y0 <= 0.0f && x1 >= w && y1 >= h) {
-                flags[p] = PVR_HUD_MIRROR;            /* untextured full-screen fade above the HUD */
+                if (pp->list == PVR_LIST_TRANS) {
+                    flags[p] = PVR_HUD_MIRROR;        /* untextured full-screen fade above the HUD */
+                    if (info) info->black = black_over(info->black, pp, v);
+                } else if (info && black_cover(pp, v)) info->black = 255u;
             }
         }
         t = t1;
@@ -786,14 +876,12 @@ u32 pvr_hud_classify_snap(const PvrFrame *f, u8 *flags, u32 cap, PvrHudInfo *inf
      * at most HUD_GROUP_GAP pixels apart (the results-screen protection
      * above must not depend on the 9-slice pieces touching exactly). */
     for (u32 i = 0; i < nc; i++)
-        for (u32 j = i + 1; j < nc; j++) {
-            const HudCand *a = &g_cand[i], *b = &g_cand[j];
-            if (a->z == b->z && a->x0 <= b->x1 + HUD_GROUP_GAP && b->x0 <= a->x1 + HUD_GROUP_GAP &&
-                a->y0 <= b->y1 + HUD_GROUP_GAP && b->y0 <= a->y1 + HUD_GROUP_GAP) {
-                u32 ra = cand_root(i), rb = cand_root(j);
-                if (ra != rb) g_cand[rb].root = ra;
-            }
-        }
+        for (u32 j = i + 1; j < nc; j++)
+            if (g_cand[i].z == g_cand[j].z && cand_touch(&g_cand[i], &g_cand[j])) cand_join(i, j);
+    /* The boss gauge's label and frame are one element, also while the frame grows or shrinks away from the label. */
+    for (u32 i = 0; i < nc; i++)
+        for (u32 j = 0; j < nc && gauge_label(f, &g_cand[i]); j++)
+            if (gauge_frame(f, &g_cand[i], &g_cand[j])) cand_join(i, j);
     /* Element bounding boxes, accumulated in the roots' own entries (a root
      * keeps its own rect as the start value, members are merged into it). */
     static f32 bb[HUD_MAX_CAND][4];
@@ -806,15 +894,42 @@ u32 pvr_hud_classify_snap(const PvrFrame *f, u8 *flags, u32 cap, PvrHudInfo *inf
         if (g_cand[i].x1 > bb[r][2]) bb[r][2] = g_cand[i].x1;
         if (g_cand[i].y1 > bb[r][3]) bb[r][3] = g_cand[i].y1;
     }
-    u32 count = 0;
+    /* Each element's tag, at its root: its corner, or 0 when it reaches into the central cross: not HUD. */
+    static u8 tag[HUD_MAX_CAND];
+    int stays = 0;
     for (u32 i = 0; i < nc; i++) {
-        const f32 *b = bb[cand_root(i)];
+        if (cand_root(i) != i) continue;
+        const f32 *b = bb[i];
         int left = b[2] <= 0.5f * w - HUD_MID_X, right = b[0] >= 0.5f * w + HUD_MID_X;
         int top = b[3] <= 0.5f * h - HUD_MID_Y, low = b[1] >= 0.5f * h + HUD_MID_Y;
-        if (!(left || right) || !(top || low)) continue; /* reaches into the central cross: not HUD */
-        flags[g_cand[i].poly] = (u8)(PVR_HUD | (right ? PVR_HUD_RIGHT : 0) | (low ? PVR_HUD_LOW : 0));
+        if (UNLIKELY(sky) && low) left = b[2] <= 0.5f * w - SKY_GAUGE_MID_X; /* the Tornado's gauge: x 104 to 288 */
+        tag[i] = 0;
+        if ((left || right) && (top || low)) tag[i] = PVR_HUD | (right ? PVR_HUD_RIGHT : 0) | (low ? PVR_HUD_LOW : 0);
+        else stays = 1;
+    }
+    /* What is drawn ON a display that stays on the top screen is part of it, at whatever 1/w: the number and the crank
+     * on Big's fishing gauge, the fill in a gauge of seven units. So a corner element that touches a staying one and is
+     * nearer than it stays too, and so does what is drawn on that. Only nearer: the results screen's panels, the
+     * nearest of the band, lie OVER the time, the rings and the lives, which are HUD there as in the level. */
+    while (stays) {
+        stays = 0;
+        for (u32 i = 0; i < nc; i++)
+            for (u32 j = 0; j < nc && tag[cand_root(i)]; j++)
+                if (!tag[cand_root(j)] && g_cand[i].z > g_cand[j].z && cand_touch(&g_cand[i], &g_cand[j])) {
+                    tag[cand_root(i)] = 0;
+                    stays = 1;
+                }
+    }
+    u32 count = 0;
+    for (u32 i = 0; i < nc; i++) {
+        const u8 k = tag[cand_root(i)];
+        if (!k) continue;
+        flags[g_cand[i].poly] = k;
         count++;
     }
+    for (u32 i = 0; i < g_nscore; i++) flags[g_score[i]] = PVR_HUD; /* Sky Chase's score: the top-left corner */
+    count += g_nscore;
+    if (info && g_nscore) info->tl_dx = PVR_HUD_SCORE_DX, info->tl_dy = PVR_HUD_SCORE_DY;
     if (g_race_found) { /* the race display: its own place on the bottom screen (pvr_hud_place) */
         u32 nr = 1 + g_nrace_head;
         for (u32 i = 0; i < nr; i++) {

@@ -1,5 +1,5 @@
 #pragma once
-/* Stereo 3D's guard against a hang (the 3D build; docs/design/stereo-3d.md "The guard"): a small file on the SD card,
+/* Stereo 3D's guard against a hang (armed starts only; docs/design/stereo-3d.md "The guard"): a small file on the SD card,
  * sdmc:/3ds/sarecomp/3d_check.txt, says whether 3D has worked on this console with this build. It is written
  * "trying" just before the first 3D picture is drawn and "ok" once four 3D pictures have finished on the GPU; a start
  * that finds "trying" knows the last one never got there (the console froze, or was switched off by force, in the
@@ -19,7 +19,7 @@
  *     why=first|gpu_wait          (failed only)
  *     notice=0|1                  (failed only: 1 = the player has not been told yet)
  *     # end
- * Both 3D apps (the game and the hardware test) share the folder and so the file; the build is compared by its commit
+ * Both apps (the game and the hardware test) share the folder and so the file; the build is compared by its commit
  * only, so the two apps of one commit count as one build. */
 
 enum { S3DG_FILE_NONE = 0, S3DG_FILE_TRYING, S3DG_FILE_OK, S3DG_FILE_FAILED };
@@ -27,6 +27,7 @@ enum { S3DG_WHY_NONE = 0, S3DG_WHY_FIRST, S3DG_WHY_GPU_WAIT };
 #define S3DG_BUILD_MAX 40
 #define S3DG_TEXT_MAX 320   /* the file is never longer */
 #define S3DG_PAIRS_OK 4     /* finished 3D pictures before "ok" */
+#define S3DG_COMBO_MAX 0x3FFFFu /* the largest combo a file may hold (s3d_guard_combo: 18 bits) */
 
 typedef struct S3dGuardFile {
     int state;               /* S3DG_FILE_* */
@@ -88,12 +89,25 @@ void s3d_guard_gpu_stuck(S3dGuard *g, unsigned long frame, S3dGuardAct *a);
 /* HOME, sleep or the app's exit: "trying" is taken back (the file as the start found it), or "ok" if four pictures
  * finished; the next 3D picture writes "trying" again. */
 void s3d_guard_withdraw(S3dGuard *g, S3dGuardAct *a);
-/* The player asked to try 3D again (Settings): the file goes, 3D may be shown. */
+/* Try 3D again (no caller in the one program; the test key stereo_retry deletes the file at the start instead): the
+ * file goes, 3D may be shown. */
 void s3d_guard_retry(S3dGuard *g, S3dGuardAct *a);
 /* The player was told (the notice page): the file's notice flag goes to 0. */
 void s3d_guard_notice_seen(S3dGuard *g, S3dGuardAct *a);
-/* The test keys that change the GPU's commands of a 3D picture, as one number (a change re-arms the guard). */
-unsigned s3d_guard_combo(int pop, int flat, int glow, int edge, int list, int look, int split);
+/* A stop of this start (st S3DG_STOPPED): 1 when the next start of this build stops 3D too (the card says "failed" of
+ * this build, or still "trying"), 0 when it tries 3D again (a "failed" of another build: the stop shown at this start
+ * came from a 3D picture another build drew, for example the separate 3D game of 0.2.0-3d). The notice page says
+ * which (warpmenu.c); tests/s3d_gpu_check.c holds it against the next start's s3d_guard_boot. */
+int s3d_guard_stop_lasts(const S3dGuard *g);
+/* For a start that did not read the file (the decision said no before the guard: supersampling with ssaa3d=0, a
+ * target that failed): 1 when the next start that reads this file (found and *f as s3d_guard_boot takes
+ * them) comes up with 3D stopped. Pure, writes nothing: what the Settings help may promise about the slider
+ * (pvr_c3d_console_3d). */
+int s3d_guard_boot_stops(const char *build_id, int found, const S3dGuardFile *f, int retry, int drill);
+/* The test keys and the target path that change the GPU's commands of a 3D picture, as one number (a change re-arms
+ * the guard; eye: the left eye on the plain target beside supersampling; wide: 3D beside the 800 dots, the screen's mode
+ * changing with the pictures). */
+unsigned s3d_guard_combo(int pop, int flat, int glow, int edge, int list, int look, int split, int eye, int wide);
 /* The session state's name (log lines). */
 const char *s3d_guard_state_name(int st);
 const char *s3d_guard_file_name(int state);

@@ -1,16 +1,13 @@
 /* Check of the play app's settings file (source/platform/3ds/settings.c, the half that needs no 3DS; host only,
  * no game data). Standalone:
  *   clang -O2 -std=c11 -D_CRT_SECURE_NO_WARNINGS -Isource tests/settings_check.c -o build/tests/settings.exe
- *   (add -DSA_3D for the 3D build's table: tests/run.sh settings3d)
  *   build/tests/settings.exe
  *
- * 1. The whitelist: the 20 menu keys are found (in any case; with -DSA_3D, the 3D build's, also stereo,
- *    stereo_depth, stereo_pop and stereo_look: 24); other config keys (card, gdi, fps60, ...), keys of earlier
- *    versions (hud_layout, lagstep, skip_cutscenes, skip_movies), test keys (keep_speed_rule, the 3D build's
- *    stereo_force, stereo_edge, stereo_zc, stereo_flat, stereo_glow, stereo_split, stereo_focus, stereo_k_stage,
- *    stereo_e_frac) and near misses are not.
- * 2. The words: every value of every key has a word, and no two values of a key share one; the 3D keys' values
- *    (stereo 0/1, stereo_depth 1..4, stereo_pop 0, 25 and 50 only, stereo_look 0..2) and their lines in a file.
+ * 1. The whitelist: the 21 menu keys are found (in any case); other config keys (card, gdi, fps60, ...), keys of earlier versions (hud_layout, lagstep,
+ *    skip_cutscenes, skip_movies, the earlier 3D game's stereo, stereo_depth, stereo_pop, stereo_look, and top800), test keys
+ *    (keep_speed_rule, the 3D test keys stereo_force, stereo_edge, stereo_zc, stereo_glow, stereo_split, stereo_focus,
+ *    stereo_k_stage) and near misses are not.
+ * 2. The words: every value of every key has a word, and no two values of a key share one.
  * 3. A round trip: random models are written (settings_serialise) and read back (settings_parse) to the same
  *    key=value pairs, in table order, with the "# end" line last.
  * 4. Completeness: a text without its "# end" line (cut anywhere) is refused; blank lines after it are fine.
@@ -20,8 +17,14 @@
  *    turned off takes the recording with it, and so does a file read at boot with log=0 and record=1. The
  *    menu's launch marks: a file of an earlier launch shows none, this launch's changes (and Reset) count, a
  *    change undone counts none, and the Session log compares the log its row shows (config.txt's record=1).
+ *    Leaving the Settings pages (settings_marks_settle), by every key's own apply kind: a change in effect loses its
+ *    mark, one that waits for the next start keeps it until that start.
  * 7. An old file with skip_cutscenes=0 and skip_movies=0 (keys of earlier versions): read as boot reads it, the two
- *    lines are skipped, every other key keeps its value, and the next save writes the file without them.
+ *    lines are skipped, every other key keeps its value, and the next save writes the file without them. The same for
+ *    a file with top800=0 or top800=1 (the row "800 px mode" of test builds): no value, no mark, gone at the next save.
+ * 8. Pictures (bottom_bg) is On or Off: a file with 2, "froggy" or "normal" (values of earlier test builds) means On,
+ *    with no error and no changed mark, and the next save writes 1; hwsys.c's own line for the key is compared with the
+ *    one used here (run from the checkout's root).
  * Exit code: 1 if any check failed (a count of failures could wrap to 0 in the shell's 8 bits). */
 #define SETTINGS_NO_3DS
 #include "../source/platform/3ds/settings.c"
@@ -44,16 +47,8 @@ static unsigned rnd(void) {
     g_rng = g_rng * 1103515245u + 12345u;
     return g_rng >> 8;
 }
-#ifndef SA_3D
+static int settle_wait_all(int id) { (void)id; return 1; }
 static int rnd_value(int id) { return settings_min(id) + (int)(rnd() % (unsigned)(settings_max(id) - settings_min(id) + 1)); }
-#else /* SA_3D */
-static int rnd_value(int id) { /* a valid value (stereo_pop: only on its steps) */
-    for (;;) {
-        int v = settings_min(id) + (int)(rnd() % (unsigned)(settings_max(id) - settings_min(id) + 1));
-        if (settings_valid(id, v)) return v;
-    }
-}
-#endif /* SA_3D */
 
 static int parse_text(const char *text, SettingsPair *p, int max, int *nlong, char *buf, int cap) {
     int len = (int)strlen(text);
@@ -74,24 +69,32 @@ static int has_line(const char *text, const char *line) {
     return 0;
 }
 
+/* hwsys.c cfg_key's line for bottom_bg (PICTURES_LINE), with word_val's number for the values used below */
+#define PICTURES_LINE "g_cfg.bottom_bg = x > 0 || !strcasecmp(v, \"froggy\") || !strcasecmp(v, \"normal\");"
+static int pictures_val(const char *v) { return strtol(v, NULL, 0) > 0 || same_key(v, "froggy") || same_key(v, "normal"); }
+/* how many lines of a source file hold text (-1: the file cannot be read) */
+static int src_lines(const char *path, const char *t) {
+    FILE *f = fopen(path, "rb");
+    char b[1024];
+    int n = 0;
+    if (!f) return -1;
+    while (fgets(b, sizeof b, f)) n += strstr(b, t) != NULL;
+    fclose(f);
+    return n;
+}
+
 int main(void) {
     static const char *const keys[SK_COUNT] = {"aspect", "ssaa", "text_filter", "mips", "hud", "hud_gauge",
         "bottom_bg", "bottom_dim", "bottom_progress", "bottom_names", "bottom_rings", "audio_gain_db",
         "buttons", "log", "record", "audio_clock", "bottom_fps", "keep_speed", "tails_follows", "video",
-#ifdef SA_3D
-        "stereo", "stereo_depth", "stereo_pop", "stereo_look",
-#endif /* SA_3D */
+        "update_check",
     };
     static char buf[SETTINGS_FILE_MAX + 8192], text[SETTINGS_FILE_MAX];
     SettingsPair p[SETTINGS_PAIRS_MAX];
     int nlong;
 
     /* 1. the whitelist */
-#ifndef SA_3D
-    CHECK(SK_COUNT == 20, "%d keys, not 20", SK_COUNT);
-#else /* SA_3D */
-    CHECK(SK_COUNT == 24, "%d keys, not 24", SK_COUNT);
-#endif /* SA_3D */
+    CHECK(SK_COUNT == 21, "%d keys, not 21", SK_COUNT);
     for (int i = 0; i < SK_COUNT; i++) /* a key without a table entry: a named failure (the rest would crash) */
         if (!settings_key_name(i)) {
             printf("settings_check: key %d (%s) has no entry in settings.c's table: stopped\n", i, keys[i]);
@@ -101,27 +104,18 @@ int main(void) {
         CHECK(settings_key_id(keys[i]) == i, "key %s not found as %d", keys[i], i);
         CHECK(!strcmp(settings_key_name(i), keys[i]), "name of %d is not %s", i, keys[i]);
     }
-#ifndef SA_3D
     CHECK(settings_key_id("HUD") == SK_HUD && settings_key_id("Audio_Clock") == SK_AUDIO_CLOCK, "keys in another case");
-#else /* SA_3D */
-    CHECK(settings_key_id("HUD") == SK_HUD && settings_key_id("Audio_Clock") == SK_AUDIO_CLOCK &&
-              settings_key_id("Stereo_Pop") == SK_STEREO_POP && settings_key_id("STEREO") == SK_STEREO,
-          "keys in another case");
-#endif /* SA_3D */
     static const char *const refused[] = {"card", "gdi", "videos", "vide", "video_mode", "fps60", "render_job",
         "hud_name", "home", "audio_ms", "audio_hold_ms", "tlocal", "tsort", "replay_any", "disc_check", "console",
         "hash_every",
         "hud_layout", "skip_cutscenes", "skip_movies", "Skip_Cutscenes", "skip", "", "log ", "logx", "hu", "hudd", "audio_clock2", "bottom_fp", "fps", "bottom_redraw",
-#ifndef SA_3D
-        "lagstep", "keep_speed_rule", "keep_speed2", "keep", "tails", "tails_follow", "follower"};
-#else /* SA_3D */
         "lagstep", "keep_speed_rule", "keep_speed2", "keep", "tails", "tails_follow", "follower",
-        /* the 3D build's test keys (config.txt only) and near misses of its three */
-        "stereo_force", "stereo_edge", "stereo_zc", "stereo_flat", "stereo_glow", "stereo3d", "stereo_", "stere",
-        "3d", "depth", "pop", "stereo_dept", "stereo_depths", "stereo-depth", "stereodepth", "stereo_pop2", "pop_out",
-        "stereo_split", "stereo_split_eps", "stereo_focus", "stereo_cursor", "stereo_window", "stereo_cullpad",
-        "stereo_k_stage", "stereo_e_frac", "stereo_looks", "stereo_loo", "look"};
-#endif /* SA_3D */
+        /* the update's test keys (config.txt only) and near misses */
+        "update_test_version", "update_install_overwrite", "update_rcvbuf", "update", "update_checks", "updates", "check_updates",
+        /* the 800-dot picture is no setting (it follows the 3D slider) */
+        "top800", "Top800", "wide", "800",
+        /* the earlier 3D game's row and its test keys: the one game has no 3D row (the slider alone) */
+        "stereo", "stereo_depth", "stereo_pop", "stereo_look", "stereo_force", "stereo_zc"};
     for (size_t i = 0; i < sizeof refused / sizeof *refused; i++)
         CHECK(settings_key_id(refused[i]) < 0, "key \"%s\" accepted", refused[i]);
     CHECK(settings_key_name(-1) == NULL && settings_key_name(SK_COUNT) == NULL, "bad ids have names");
@@ -130,9 +124,6 @@ int main(void) {
     for (int i = 0; i < SK_COUNT; i++)
         for (int a = settings_min(i); a <= settings_max(i); a++) {
             char wa[16], wb[16];
-#ifdef SA_3D
-            if (!settings_valid(i, a)) continue;
-#endif /* SA_3D */
             settings_word(i, a, wa, sizeof wa);
             CHECK(wa[0] != 0, "%s=%d has no word", keys[i], a);
             for (int b = a + 1; b <= settings_max(i); b++)
@@ -157,48 +148,40 @@ int main(void) {
                   !strcmp(settings_word(SK_VIDEO, 1, w, sizeof w), "50") && !settings_valid(SK_VIDEO, 2) &&
                   !settings_valid(SK_VIDEO, -1) && settings_key_id("VIDEO") == SK_VIDEO,
               "video is not 60/50 (values 0/1)");
+        CHECK(!strcmp(settings_word(SK_UPDATE_CHECK, 0, w, sizeof w), "0") &&
+                  !strcmp(settings_word(SK_UPDATE_CHECK, 1, w, sizeof w), "1") && !settings_valid(SK_UPDATE_CHECK, 2) &&
+                  !settings_valid(SK_UPDATE_CHECK, -1) && settings_key_id("Update_Check") == SK_UPDATE_CHECK,
+              "update_check is not 0/1");
+        /* settings_boot_log's line with every key set: " key=value(config value)", each value its longest word and
+         * config.txt's its longest word or "default" (settings.h SETTINGS_LOG_LINE) */
+        {
+            int len = (int)strlen("sys: settings file settings.txt keys 99:");
+            for (int i = 0; i < SK_COUNT; i++) {
+                int wmax = 0;
+                for (int a = settings_min(i); a <= settings_max(i); a++) {
+                    char wa[16];
+                    if (!settings_valid(i, a)) continue;
+                    int l = (int)strlen(settings_word(i, a, wa, sizeof wa));
+                    if (l > wmax) wmax = l;
+                }
+                int cmax = wmax > (int)strlen("default") ? wmax : (int)strlen("default");
+                int piece = (int)strlen(" =(config )") + (int)strlen(keys[i]) + wmax + cmax;
+                CHECK(piece < 96, "key %s's piece of the boot log line is %d long, its buffer 96", keys[i], piece);
+                if (len + piece > SETTINGS_LOG_CHUNK) { /* settings_boot_log goes on in a second line */
+                    CHECK(len <= 766, "a boot log line of %d is cut by the log (HWLOG_LINE_MAX 767)", len);
+                    len = (int)strlen("sys: settings file settings.txt keys (continued):");
+                }
+                len += piece;
+            }
+            int whole = len + (int)strlen("; log= line in settings.txt\n");
+            CHECK(len < SETTINGS_LOG_LINE, "the boot log line can be %d long, its buffer is %d", len, SETTINGS_LOG_LINE);
+            CHECK(whole <= 767, "the boot log's last settings line can be %d long with its ending: the log cuts at 767",
+                  whole);
+            printf("settings_check: the longest boot log line %d of %d (with its ending %d of 767)\n", len,
+                   SETTINGS_LOG_LINE, whole);
+        }
         CHECK(!settings_valid(SK_BOTTOM_DIM, 5) && !settings_valid(SK_AUDIO_GAIN_DB, 13) && !settings_valid(SK_HUD, 3),
               "out-of-range values valid");
-#ifdef SA_3D
-        CHECK(settings_valid(SK_BOTTOM_DIM, 55), "bottom_dim off its steps refused (main's table takes it)");
-        /* the 3D keys: stereo 0/1, stereo_depth 1..4, stereo_pop 0, 25, 50 (the Settings row's Off, Low, High) */
-        CHECK(settings_valid(SK_STEREO, 0) && settings_valid(SK_STEREO, 1) && !settings_valid(SK_STEREO, 2) &&
-                  !settings_valid(SK_STEREO, -1),
-              "stereo is not 0/1");
-        for (int v = -2; v <= 6; v++)
-            CHECK(settings_valid(SK_STEREO_DEPTH, v) == (v >= 1 && v <= 4), "stereo_depth=%d valid %d", v,
-                  settings_valid(SK_STEREO_DEPTH, v));
-        for (int v = -30; v <= 110; v++)
-            CHECK(settings_valid(SK_STEREO_POP, v) == (v == 0 || v == 25 || v == 50), "stereo_pop=%d valid %d", v,
-                  settings_valid(SK_STEREO_POP, v));
-        CHECK(!strcmp(settings_word(SK_STEREO, 1, w, sizeof w), "1") &&
-                  !strcmp(settings_word(SK_STEREO_DEPTH, 4, w, sizeof w), "4") &&
-                  !strcmp(settings_word(SK_STEREO_POP, 25, w, sizeof w), "25"),
-              "the 3D keys' words");
-        for (int v = -2; v <= 4; v++)
-            CHECK(settings_valid(SK_STEREO_LOOK, v) == (v >= 0 && v <= 2), "stereo_look=%d valid %d", v,
-                  settings_valid(SK_STEREO_LOOK, v));
-        CHECK(!strcmp(settings_word(SK_STEREO_LOOK, 2, w, sizeof w), "2") && settings_key_id("Stereo_Look") == SK_STEREO_LOOK,
-              "stereo_look's word");
-        CHECK(settings_step(SK_STEREO_POP) == 25 && settings_min(SK_STEREO_POP) == 0 &&
-                  settings_max(SK_STEREO_POP) == 50,
-              "stereo_pop's steps");
-        settings_model_clear();
-        CHECK(settings_set(SK_STEREO_POP, 10) == -1 && settings_set(SK_STEREO_DEPTH, 5) == -1 &&
-                  settings_set(SK_STEREO_DEPTH, 0) == -1 && settings_set(SK_STEREO, 2) == -1 && !settings_count_set(),
-              "invalid 3D values set");
-        CHECK(settings_set(SK_STEREO_POP, 25) == 0 && settings_is_set(SK_STEREO_POP) &&
-                  settings_value(SK_STEREO_POP) == 25,
-              "stereo_pop=25 not set");
-        settings_model_clear();
-        /* a file's 3D lines: in the table, the test keys not (the values themselves are cfg_key's, the shared
-         * parser of hwsys.c) */
-        int k = parse_text("stereo=0\nstereo_depth=3\nstereo_pop=25\nstereo_zc=30\nstereo_force=6\nstereo_look=2\n"
-                           "stereo_split=0\n# end\n", p, 8, &nlong, buf, sizeof buf);
-        CHECK(k == 7 && p[0].id == SK_STEREO && p[1].id == SK_STEREO_DEPTH && p[2].id == SK_STEREO_POP &&
-                  p[3].id < 0 && p[4].id < 0 && p[5].id == SK_STEREO_LOOK && p[6].id < 0,
-              "the 3D lines of a file: %d pairs", k);
-#endif /* SA_3D */
     }
 
     /* 3. round trips */
@@ -370,41 +353,6 @@ int main(void) {
     settings_model_clear();
     settings_model_hold(SK_RECORD, 1);
     CHECK(settings_model_log_off() == 0 && settings_recording(), "record=1 without a log line dropped");
-#ifdef SA_3D
-
-    /* the three 3D keys follow the same rules: counted, set back to config.txt's value they leave the file, and
-     * Reset takes them back to config.txt's values (here 0, 3 and 25) */
-    settings_model_clear();
-    for (int i = 0; i < SK_COUNT; i++) settings_model_config(i, settings_min(i));
-    settings_model_config(SK_AUDIO_CLOCK, -1);
-    settings_model_config(SK_STEREO, 0);
-    settings_model_config(SK_STEREO_DEPTH, 3);
-    settings_model_config(SK_STEREO_POP, 25);
-    settings_model_config(SK_LOG, 1); /* the log line equal to config.txt's: it does not count as changed */
-    settings_model_hold(SK_LOG, 1);
-    settings_model_hold(SK_STEREO, 1);
-    settings_model_hold(SK_STEREO_DEPTH, 4);
-    settings_model_hold(SK_STEREO_POP, 50);
-    CHECK(settings_count_differs() == 3 && settings_count_set() == 4 && settings_count_resettable() == 3,
-          "3D keys held: counts %d %d %d", settings_count_differs(), settings_count_set(),
-          settings_count_resettable());
-    CHECK(settings_set(SK_STEREO_POP, 25) == 0 && !settings_is_set(SK_STEREO_POP) &&
-              settings_value(SK_STEREO_POP) == 25,
-          "stereo_pop back to config.txt's value kept");
-    CHECK(settings_set(SK_STEREO_POP, 0) == 0 && settings_is_set(SK_STEREO_POP) && settings_differs(SK_STEREO_POP) &&
-              settings_count_differs() == 3,
-          "stereo_pop=0 not set here");
-    n = settings_serialise(text, sizeof text);
-    CHECK(has_line(text, "stereo=1") && has_line(text, "stereo_depth=4") && has_line(text, "stereo_pop=0"),
-          "3D keys: text\n%s", text);
-    settings_reset_all();
-    CHECK(settings_count_set() == 1 && settings_is_set(SK_LOG) && !settings_is_set(SK_STEREO) &&
-              !settings_is_set(SK_STEREO_DEPTH) && !settings_is_set(SK_STEREO_POP) && settings_value(SK_STEREO) == 0 &&
-              settings_value(SK_STEREO_DEPTH) == 3 && settings_value(SK_STEREO_POP) == 25,
-          "reset: 3D keys kept (%d keys set)", settings_count_set());
-    n = settings_serialise(text, sizeof text);
-    CHECK(!strstr(text, "stereo"), "reset: 3D keys in the text\n%s", text);
-#endif /* SA_3D */
 
     /* the menu's marks count this launch only: a file of an earlier launch (log=1, hud=top) shows none at boot */
     settings_model_clear();
@@ -456,6 +404,87 @@ int main(void) {
     CHECK(!settings_changed_now(SK_LOG) && settings_changed_now(SK_RECORD) && settings_count_changed_now() == 1,
           "launch: recording off marked the log (%d)", settings_count_changed_now());
 
+    /* 6b. the "N changed" marks once the player leaves the Settings pages (settings_marks_settle): by every key's own
+     * apply kind, never a list here. Every key has a kind; a change of any key is marked until the pages are left;
+     * after it, only a key whose change waits for the next start (NEXT; a LIVEIF On that waits) is still marked. */
+    for (int i = 0; i < SK_COUNT; i++) {
+        const int a = settings_apply(i);
+        CHECK(a == SETTINGS_APPLY_LIVE || a == SETTINGS_APPLY_CLOSE || a == SETTINGS_APPLY_NEXT ||
+                  a == SETTINGS_APPLY_LIVEIF,
+              "settle: %s has no apply kind (%d)", settings_key_name(i), a);
+    }
+    CHECK(settings_apply(-1) == SETTINGS_APPLY_NONE && settings_apply(SK_COUNT) == SETTINGS_APPLY_NONE,
+          "settle: a bad id has an apply kind");
+    /* each key's kind, written here by hand from its row's help and what the row does ("Applies at the next start"
+     * is NEXT; "Shows when you resume" and "Shows at once" are LIVE; the boss gauge, taken when the Menu closes, is
+     * CLOSE; a row that waits only when On needs what the boot did not make is LIVEIF), compared both ways: a key
+     * with a wrong kind fails, and a new key fails until it has a line here */
+    {
+        static const struct {
+            const char *name;
+            int kind;
+        } want[] = {
+            {"aspect", SETTINGS_APPLY_NEXT},       {"ssaa", SETTINGS_APPLY_NEXT},
+            {"text_filter", SETTINGS_APPLY_LIVE},  {"mips", SETTINGS_APPLY_NEXT},
+            {"hud", SETTINGS_APPLY_LIVE},          {"hud_gauge", SETTINGS_APPLY_CLOSE},
+            {"bottom_bg", SETTINGS_APPLY_LIVEIF},  {"bottom_dim", SETTINGS_APPLY_LIVE},
+            {"bottom_progress", SETTINGS_APPLY_LIVEIF}, {"bottom_names", SETTINGS_APPLY_LIVEIF},
+            {"bottom_rings", SETTINGS_APPLY_LIVE}, {"audio_gain_db", SETTINGS_APPLY_LIVE},
+            {"buttons", SETTINGS_APPLY_LIVE},      {"log", SETTINGS_APPLY_NEXT},
+            {"record", SETTINGS_APPLY_NEXT},       {"audio_clock", SETTINGS_APPLY_NEXT},
+            {"bottom_fps", SETTINGS_APPLY_LIVE},   {"keep_speed", SETTINGS_APPLY_LIVE},
+            {"tails_follows", SETTINGS_APPLY_LIVE}, {"video", SETTINGS_APPLY_NEXT},
+            {"update_check", SETTINGS_APPLY_NEXT},
+        };
+        const int nw = (int)(sizeof want / sizeof want[0]);
+        for (int i = 0; i < SK_COUNT; i++) {
+            int f = -1;
+            for (int k = 0; k < nw; k++)
+                if (!strcmp(want[k].name, settings_key_name(i))) f = k;
+            CHECK(f >= 0, "kinds: %s has no line in the test's table", settings_key_name(i));
+            if (f >= 0) {
+                CHECK(settings_apply(i) == want[f].kind, "kinds: %s is kind %d, its row's help says %d",
+                      settings_key_name(i), settings_apply(i), want[f].kind);
+            }
+        }
+        for (int k = 0; k < nw; k++) {
+            int f = 0;
+            for (int i = 0; i < SK_COUNT; i++) f |= !strcmp(want[k].name, settings_key_name(i));
+            CHECK(f, "kinds: the test names %s, which is not a key", want[k].name);
+        }
+    }
+    for (int w = 0; w < 2; w++) /* waits: never, then always (what On needs was not made at boot) */
+        for (int i = 0; i < SK_COUNT; i++) {
+            settings_model_clear();
+            for (int k = 0; k < SK_COUNT; k++) settings_model_config(k, settings_min(k));
+            settings_model_launch();
+            const int v = settings_min(i) + settings_step(i); /* a value other than the start's: On for a switch */
+            if (i == SK_LOG) settings_set_log(1);
+            else if (i == SK_RECORD) settings_set_recording(1);
+            else settings_set(i, v);
+            CHECK(settings_changed_now(i), "settle: %s's change not marked", settings_key_name(i));
+            settings_marks_settle(w ? settle_wait_all : NULL);
+            const int a = settings_apply(i);
+            const int keep = a == SETTINGS_APPLY_NEXT || (a == SETTINGS_APPLY_LIVEIF && w);
+            CHECK(settings_changed_now(i) == keep, "settle (waits %d): %s (kind %d) marked %d, want %d", w,
+                  settings_key_name(i), a, settings_changed_now(i), keep);
+            settings_marks_settle(w ? settle_wait_all : NULL); /* a second leave changes nothing */
+            CHECK(settings_changed_now(i) == keep, "settle twice: %s", settings_key_name(i));
+            if (keep) { /* only the next start takes the mark away */
+                settings_model_launch();
+                CHECK(!settings_changed_now(i), "settle: %s still marked after the next start", settings_key_name(i));
+            }
+        }
+    /* a LIVEIF row set back to Off applies at once even when On would wait */
+    settings_model_clear();
+    for (int k = 0; k < SK_COUNT; k++) settings_model_config(k, settings_min(k));
+    settings_model_config(SK_BOTTOM_BG, 1);
+    settings_model_launch();
+    settings_set(SK_BOTTOM_BG, 0);
+    CHECK(settings_changed_now(SK_BOTTOM_BG), "settle: Pictures Off not marked");
+    settings_marks_settle(settle_wait_all);
+    CHECK(!settings_changed_now(SK_BOTTOM_BG), "settle: Pictures Off still marked");
+
     /* 7. an old file with the two skip keys of earlier versions, read as hwsys.c cfg_read_settings reads it: a key
      * outside the table is skipped (named in the log), every other key is held at its value; the next save (the
      * menu's close after a change) writes the file without the two lines */
@@ -499,12 +528,88 @@ int main(void) {
         k = parse_text(text, p, SETTINGS_PAIRS_MAX, &nlong, buf, sizeof buf);
         CHECK(k == 6, "old file saved: %d pairs read back", k);
     }
+    /* the same for the row "800 px mode" of test builds, saved Off or On: whatever it says, no value is taken from it, a
+     * fresh start marks nothing as changed, and the line is gone after the next save */
+    for (int v8 = 0; v8 < 2; v8++) {
+        settings_model_clear();
+        for (int i = 0; i < SK_COUNT; i++) settings_model_config(i, settings_min(i));
+        char old[256];
+        snprintf(old, sizeof old, "# Written by the menu's Settings (hold SELECT).\nhud=top\ntop800=%d\nbottom_fps=1\n# end\n", v8);
+        int k = parse_text(old, p, SETTINGS_PAIRS_MAX, &nlong, buf, sizeof buf), skipped = 0, held = 0;
+        for (int j = 0; j < k; j++) {
+            if (p[j].id < 0) {
+                skipped += !strcmp(p[j].key, "top800");
+                continue;
+            }
+            settings_model_hold(p[j].id, 1);
+            held++;
+        }
+        settings_model_launch();
+        CHECK(k == 3 && skipped == 1 && held == 2 && nlong == 0, "top800=%d: %d pairs, %d skipped, %d held", v8, k, skipped, held);
+        CHECK(settings_count_set() == 2 && settings_count_changed_now() == 0 && settings_value(SK_HUD) == 1 &&
+                  settings_value(SK_BOTTOM_FPS) == 1,
+              "top800=%d: %d set, %d marked as changed", v8, settings_count_set(), settings_count_changed_now());
+        settings_set(SK_BOTTOM_DIM, 60);
+        n = settings_serialise(text, sizeof text);
+        CHECK(n > 0 && !strstr(text, "top800") && has_line(text, "hud=top") && has_line(text, "bottom_fps=1") &&
+                  has_line(text, "bottom_dim=60") && has_line(text, "# end"),
+              "top800=%d saved: text\n%s", v8, text);
+    }
+
+    /* 8. Pictures from files of earlier versions and test builds, and from this one, read as boot reads them */
+    {
+        static const struct {
+            const char *line;
+            int want; /* -1: no line, config.txt's value */
+        } old[] = {{"bottom_bg=2\n", 1}, {"bottom_bg=froggy\n", 1}, {"bottom_bg=Froggy\n", 1}, {"bottom_bg=normal\n", 1},
+                   {"bottom_bg=1\n", 1}, {"bottom_bg=0\n", 0}, {"", -1}};
+        CHECK(settings_min(SK_BOTTOM_BG) == 0 && settings_max(SK_BOTTOM_BG) == 1 && !settings_valid(SK_BOTTOM_BG, 2),
+              "Pictures: not 0 or 1");
+        CHECK(src_lines("source/platform/3ds/hwsys.c", PICTURES_LINE) == 1 &&
+                  src_lines("source/platform/3ds/hwsys.c", "g_cfg.bottom_bg = 1;") == 1 &&
+                  src_lines("source/platform/3ds/hwsys.c", "g_cfg.bottom_bg = ") == 2,
+              "Pictures: hwsys.c's line for the key is not the one checked here, or the default is not On");
+        CHECK(src_lines("source/platform/3ds/warpmenu.c", "{G_HUD, SK_BOTTOM_BG, \"Pictures\", OPT(o_on_off),") == 1,
+              "Pictures: the Menu's row does not offer On and Off");
+        /* no row in the Menu, so config.txt is the only way back for a console on which 800 dots or 3D go wrong */
+        CHECK(src_lines("source/platform/3ds/hwsys.c", "if (!strcmp(v, \"0\") || !strcmp(v, \"1\")) g_cfg.top800 = x;") == 1,
+              "top800: hwsys.c does not take 0 and 1 from config.txt");
+        CHECK(src_lines("source/platform/3ds/hwsys.c", "if (!strcmp(v, \"0\") || !strcmp(v, \"1\")) g_cfg.stereo = x;") == 1,
+              "stereo: hwsys.c does not take 0 and 1 from config.txt");
+        /* a chip that does not take that vertex layout stops at the first picture: off until a console has drawn with it
+         * (docs/CONSOLE_TESTING.md "The first pictures drawn by index"). Whoever turns it on names the run here */
+        CHECK(src_lines("source/platform/3ds/hw.h", "#define HW_CFG_STRIPIDX 0") == 1, "stripidx: hw.h's default is not off");
+        for (size_t o = 0; o < sizeof old / sizeof *old; o++)
+            for (int cfg = 0; cfg < 2; cfg++) { /* config.txt's value (without its line: 1) */
+                settings_model_clear();
+                for (int i = 0; i < SK_COUNT; i++) settings_model_config(i, settings_min(i));
+                settings_model_config(SK_BOTTOM_BG, cfg);
+                char t[128];
+                snprintf(t, sizeof t, "hud=top\n%s# end\n", old[o].line);
+                const int k = parse_text(t, p, SETTINGS_PAIRS_MAX, &nlong, buf, sizeof buf);
+                CHECK(k == 1 + (old[o].want >= 0) && nlong == 0, "Pictures: \"%s\": %d pairs", t, k);
+                for (int j = 0; j < k; j++)
+                    settings_model_hold(p[j].id, p[j].id == SK_BOTTOM_BG ? pictures_val(p[j].value) : 1);
+                settings_model_launch();
+                const int want = old[o].want >= 0 ? old[o].want : cfg;
+                CHECK(settings_value(SK_BOTTOM_BG) == want && settings_is_set(SK_BOTTOM_BG) == (old[o].want >= 0) &&
+                          settings_count_changed_now() == 0,
+                      "Pictures: \"%s\" gives %d (%d changed)", t, settings_value(SK_BOTTOM_BG),
+                      settings_count_changed_now());
+                settings_set(SK_BOTTOM_DIM, 60); /* a change in the menu: its close saves the file */
+                n = settings_serialise(text, sizeof text);
+                CHECK(n > 0 && (old[o].want < 0 ? !strstr(text, "bottom_bg=")
+                                                : has_line(text, want ? "bottom_bg=1" : "bottom_bg=0")) &&
+                          has_line(text, "hud=top") && has_line(text, "bottom_dim=60"),
+                      "Pictures: \"%s\" saved: text\n%s", t, text);
+            }
+    }
 
     settings_model_clear();
     CHECK(!settings_dirty() && settings_count_set() == 0 && settings_count_changed_now() == 0, "clear");
 
     printf("settings_check: %d checks, %d failed (whitelist of %d keys, words, 2000 round trips, the end line, junk, "
-           "the model, an old file)\n",
+           "the model, three kinds of old files)\n",
            g_checks, g_fail, SK_COUNT);
     return g_fail ? 1 : 0;
 }

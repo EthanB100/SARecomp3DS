@@ -25,6 +25,14 @@ extern u32 g_bot_why_dirty, g_bot_why_key, g_bot_why_tex, g_bot_skip;
 extern u32 g_bot_why_frog;
 extern u64 g_frog_ticks;
 void bottom_c3d_invalidate(void);   /* redraw at the next present (mode change, skipped pass) */
+/* A picture drawn before its turn (pvr_c3d.c "drawn early, shown in turn"). bottom_c3d_hold, before the C3D_FrameEnd of its
+ * frame: the pass of this frame is not to be copied to the screen by it; the target, for its copy later (NULL: this frame
+ * had no pass). bottom_c3d_hold_end: that copy is made (shown), or the picture is given up and the screen is redrawn. */
+struct C3D_RenderTarget_tag *bottom_c3d_hold(void);
+void bottom_c3d_hold_end(int shown);
+/* 1: the screen must have a frame of its own at the next present (the Menu, a status line), so no picture takes the pass
+ * with it before its turn. */
+int bottom_c3d_wants_now(void);
 void bottom_c3d_set_text(const char *s); /* the line at the bottom right; redrawn if it changed */
 /* Once per present, between emulated frames: which picture the scene wants
  * (a load starts in the next bottom pass), the progress tracker; marks the
@@ -59,9 +67,16 @@ int bottom_c3d_wants_frame(int top, int hud, u32 key, u32 key_tex);
  * Emulation thread (the renderer asks at each render). */
 int bottom_c3d_game_bg(void);
 /* Between C3D_FrameBegin and C3D_FrameEnd: clear, the picture and the bar,
- * hud_cb() (NULL = no HUD), then the text. Leaves its own program and
- * attribute layout bound: the caller binds its own again. */
-void bottom_c3d_draw(void (*hud_cb)(void), int hud);
+ * hud_cb() (NULL = no HUD), then what bottom_c3d_over draws. dark: the game
+ * shows nothing of a place (it went black, and no picture of it came since:
+ * a movie), so neither the picture, the bar, Froggy nor the name. Leaves its
+ * own program and attribute layout bound: the caller binds its own again. */
+void bottom_c3d_draw(void (*hud_cb)(void), int hud, int dark);
+/* From inside hud_cb: the place's name, the status line and the fps text now,
+ * so that what hud_cb draws after it (the game's fades) covers them too. Once
+ * a pass: bottom_c3d_draw calls it itself after hud_cb. Binds its own
+ * program, layout and state. */
+void bottom_c3d_over(void);
 /* From inside hud_cb: 1 if this pass bound the text program and its layout
  * for the picture or the bar (hud_cb binds its own before drawing). */
 int bottom_c3d_under_drawn(void);
@@ -99,4 +114,4 @@ void bottom_ui_show(int on);
 /* The bottom screen's last picture as a 320x240 BMP (test shots; outside a frame). NULL if unavailable. */
 const u8 *bottom_ui_capture(u32 *size);
 /* A short status text in a pill above the fps during play ("" removes it). */
-void bottom_ui_badge(const char *utf8, u32 rgba);
+void bottom_ui_badge(const char *utf8, u32 rgba, int in_dark); /* in_dark: also to be read while the rest is dark */

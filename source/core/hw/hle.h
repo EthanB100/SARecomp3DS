@@ -15,6 +15,9 @@ int  gd_open(const char *gdi_path);
 const char *gd_open_error(void);
 u32  gd_sectors_read(void);
 int  gd_read_sectors(u32 fad, u32 count, u8 *dst);
+/* The hardware test's probe: one request of n raw sectors at fad (2352 bytes each at most) into raw, past the cache and the
+ * statistics. 0: not all of them in one track, or cut short. */
+int  gd_probe_read(u32 fad, u32 n, u8 *raw);
 /* Disc metadata bounds: a directory is read up to GD_DIR_MAX bytes, and
  * gd_read_file refuses a file larger than GD_FILE_MAX. */
 #define GD_DIR_MAX  (64u << 20)
@@ -44,11 +47,13 @@ void gd_quiet(int on);
  * waits / wait_ticks = times (and time) the SH-4 thread blocked for a chunk
  * the worker was reading, ahead = worker reads, unused = worker reads evicted
  * without a hit, cancels = queued chunks dropped before the worker read them,
- * busy_ticks = worker time in reads. ticks includes wait_ticks. */
+ * busy_ticks = worker time in reads. ticks includes wait_ticks.
+ * kept, kept_sectors = commands (and their sectors) served from the kept files. */
 typedef struct GdStats {
     u64 ticks, max_ticks, wait_ticks, busy_ticks;
     u32 calls, fsreads, seeks, errors, sectors;
     u32 hits, waits, ahead, unused, cancels;
+    u32 kept, kept_sectors;
 } GdStats;
 void gd_stats(GdStats *s);
 extern u32 g_gd_log_max; /* "gd:" log lines at most (default 400) */
@@ -77,6 +82,16 @@ int  gd_async_on(void);
 void gd_worker(void);
 void gd_async_stop(void);
 void gd_async_close(void);
+/* Kept files: every level load reads the same twenty-odd files again (the player's sounds, the common objects and textures;
+ * about 0.9 MB). gd_keep_open gives them memory (whole sectors of 2,048 bytes, 200 KB to 8 MB of it are used); from then on a
+ * command that reads one whole file of up to 100 sectors is kept, and the next command for it is served from memory: the same
+ * bytes inside the same syscall. Needs the file extents of gd_async_open (0 without them). gd_keep_close gives the memory
+ * back (NULL: none) and nothing is kept any more. Both on the SH-4 thread. */
+int  gd_keep_open(void *mem, u32 bytes);
+void *gd_keep_close(void);
+/* 1 (default): a command of more than 16 sectors into main RAM is read from the image with requests of up to 128 sectors instead
+ * of 16; 0: 16 as before. The same bytes inside the same syscall. */
+extern int g_gd_big;
 /* The read-ahead worker for a hang report (any thread): its state (GDW_*), the chunk it reads last or now
  * (fad, sectors) and since when (g_prof_clock ticks), its reads so far, whether the SH-4 thread waits for
  * it, and each chunk's state as a letter (F free, Q queued, B being read, R ready). */

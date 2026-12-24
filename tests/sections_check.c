@@ -134,9 +134,9 @@ static void t_cases(void) {
           "Sonic: Twinkle Park 2 of 2");
     check(warp_section(0, 3, 2, &n) == 0 && !warp_target_offered(0, 3, 2), "Sonic: Twinkle Park's third is not his");
     g_warp_extras = 1;
-    check(warp_target_offered(0, 3, 2) && eq(name(0, 3, 2), "Twinkle Park 2 (Amy)") &&
+    check(!warp_target_offered(0, 3, 2) && warp_target_offered(5, 3, 2) && eq(name(0, 3, 2), "Twinkle Park 2 (Amy)") &&
               eq(label(0, 3, 2), "Amy's section 2"),
-          "Sonic, outside the story: Twinkle Park 2 (Amy)");
+          "Twinkle Park 2 (Amy): not offered to Sonic outside the story either (a black picture, he dies at once)");
     check(eq(name(0, 1, 2), "Emerald Coast (Big)") && eq(label(0, 1, 2), "Big's section"),
           "Sonic, outside the story: Emerald Coast (Big)");
     check(eq(name(0, 12, 0), "Hot Shelter 1 (Amy)"), "Sonic, outside the story: Hot Shelter 1 (Amy)");

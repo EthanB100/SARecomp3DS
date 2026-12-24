@@ -44,11 +44,15 @@
 #include "hw.h"
 #include "warpmenu.h"
 #include "vmu_sd.h"
+#include "padlatch.h" /* hold_passed */
 #include "core/game/sceneskip.h"
 /* the Settings pages and the question: SETTINGS_ON (hw.h), not in the benchmark builds (they never read or write
  * settings.txt) */
 #if SETTINGS_ON
 #include "settings.h"
+#include "update.h"
+#include "update_core.h" /* UPD_TEXT_MAX */
+#include "s3d_plan.h"    /* the 3D sentence's rule (s3d_help_ssaa) */
 #endif
 
 /* ---- look ---------------------------------------------------------------------------------- */
@@ -186,15 +190,12 @@ static int count_targets(int ch, int cat) {
 
 /* ---- pages ---------------------------------------------------------------------------------- */
 
-#ifndef SA_3D
-enum { P_MAIN, P_WARP, P_LEVELS, P_ACTS, P_CONFIRM, P_WARN, P_SETTINGS, P_SET_GROUP, P_SET_RESET, P_QUESTION };
-#else /* SA_3D */
 enum { P_MAIN, P_WARP, P_LEVELS, P_ACTS, P_CONFIRM, P_WARN, P_SETTINGS, P_SET_GROUP, P_SET_RESET, P_QUESTION,
-       P_S3D_NOTICE };
-#endif /* SA_3D */
+       P_UPDATE, P_S3D_NOTICE, P_UPD_ASK };
 enum {
     IT_CANCEL, IT_CHAR, IT_CAT, IT_LIVES, IT_LEVEL, IT_ACT, IT_WARP, IT_WARP_YES, IT_BACK,
-    IT_SETTINGS, IT_GROUP, IT_RESET, IT_SET, IT_INFO, IT_RESET_YES, IT_ANSWER, IT_WARPS
+    IT_SETTINGS, IT_GROUP, IT_RESET, IT_SET, IT_INFO, IT_RESET_YES, IT_ANSWER, IT_WARPS, IT_UPD_ROW, IT_UPD_YES,
+    IT_CHECK_NOW
 };
 
 /* The page before the session's first warp (P_WARN, after "Warp now"): the save file is closed for the session at
@@ -335,7 +336,8 @@ static Item *add(Item *it, int *n, int id, int arg, int enabled, const char *lab
     x->arg = arg;
     x->enabled = (u8)enabled;
     x->vcol = C_VALUE;
-    snprintf(x->label, sizeof x->label, "%s", label);
+    _Static_assert(sizeof x->label == 64, "the precision below is the label's room");
+    snprintf(x->label, sizeof x->label, "%.63s", label); /* a longer label is cut, as before, without a warning */
     return x;
 }
 
@@ -380,14 +382,14 @@ static const char *wait_words(int w) {
 }
 
 /* The state sentence of the first page and the Warp page (M.state, drawn above the page's notice). A stuck game
- * and a lost log always show; the others only while no command notice is up on the page; the first page (top)
- * names only a warp under way or one that failed, not why warps cannot start here. Returns 1 if warps can be
- * chosen now. */
+ * and a lost log always show; the others only while no command notice is up on the page. When no warp can be asked
+ * for, both pages say why, in the warp machine's own words (warp_why: one table, pinned by tests/warp_check.c).
+ * Returns 1 if warps can be chosen now. */
 static int main_state(const WarpStatus *st, int top) {
     char t[64];
     M.state[0] = 0;
     if (st->hung) {
-        state_text(C_BAD, "The game is stuck in a level start or load. Hold START and SELECT for 2 s to quit.");
+        state_text(C_BAD, "%s", warp_why_text(WARP_WHY_HUNG));
         return 0;
     }
     if (hwlog_write_failures()) {
@@ -395,8 +397,8 @@ static int main_state(const WarpStatus *st, int top) {
         return st->can_arm;
     }
     if (page_notice()[0]) return st->can_arm;
-    if (st->demo && !top) {
-        state_text(C_DIM, "A title-screen demo is playing: no warps here.");
+    if (st->demo) {
+        state_text(C_DIM, "%s", warp_why_text(WARP_WHY_DEMO));
         return 0;
     }
     if (st->drive == WARP_DRIVE_WAIT && st->state == WARP_ARMED) {
@@ -422,14 +424,15 @@ static int main_state(const WarpStatus *st, int top) {
                    wait_words(st->wait));
         return 0;
     }
-    if (st->state != WARP_IDLE) {
+    if (st->state != WARP_IDLE && !st->landed) {
         state_text(C_VALUE, "Warping to %s%s%s%s%s", target_text(t, sizeof t, st),
                    st->as >= 0 ? " as " : "", st->as >= 0 ? data_char_name(st->as) : "",
                    !st->routing ? "" : st->drive ? " (through a Chao garden first)" : " (through a field first)",
                    g_sym.dots);
         return 0;
     }
-    if (st->outcome == WARP_OUT_FAILED) { /* the last warp gave up (a warp as another character too): say so */
+    /* the last warp gave up (a warp as another character too): say so (not of the one before a warp that landed) */
+    if (st->state == WARP_IDLE && st->outcome == WARP_OUT_FAILED) {
         if (st->failed_taken >= 0) { /* after the story start: the character did change */
             state_text(C_BAD, "The last warp did not get there: you are now %s, in %s story. You can warp again from "
                        "a level or a field.", data_char_name(st->failed_taken),
@@ -441,8 +444,8 @@ static int main_state(const WarpStatus *st, int top) {
                                     : "");
         return st->can_arm;
     }
-    if (!st->can_arm) {
-        if (!top) state_text(C_DIM, "Warps start from a level or a field (the game is in a menu or between levels).");
+    if (!st->can_arm) { /* why, from the machine's table (the Warp page in the colour of a warning) */
+        state_text(top ? C_DIM : C_WARN, "%s", warp_why_text(warp_why(st)));
         return 0;
     }
     return 1;
@@ -456,19 +459,15 @@ static int main_state(const WarpStatus *st, int top) {
 /* The groups in page order. G_GAME holds the options that change how the game itself plays (its rows apply live,
  * at the next stage start or, Video mode, at the next start; each is logged so that a bug-report recording
  * replays). */
-#ifndef SA_3D
 enum { G_PICTURE, G_HUD, G_SOUND, G_GAME, G_LOG, G_N };
 static const char *const k_group[G_N] = {"Picture", "HUD and bottom screen", "Sound and buttons", "Game", "Log"};
-#else /* SA_3D */
-/* G_3D: the 3D build's group (docs/design/stereo-3d.md) */
-enum { G_PICTURE, G_3D, G_HUD, G_SOUND, G_GAME, G_LOG, G_N };
-static const char *const k_group[G_N] = {"Picture", "3D", "HUD and bottom screen", "Sound and buttons", "Game",
-                                         "Log"};
-#endif /* SA_3D */
 
 /* when a change applies: at once; when the menu closes (after the render job is joined); at the next start; at
- * once if what On needs was made at boot, else at the next start (Off always at once) */
-enum { W_LIVE, W_CLOSE, W_NEXT, W_LIVEIF };
+ * once if what On needs was made at boot, else at the next start (Off always at once). The key table's own column
+ * (settings.h settings_apply): a row has no column of its own, so the "N changed" marks (settings_marks_settle) and
+ * the row's words read the same one. */
+enum { W_LIVE = SETTINGS_APPLY_LIVE, W_CLOSE = SETTINGS_APPLY_CLOSE, W_NEXT = SETTINGS_APPLY_NEXT,
+       W_LIVEIF = SETTINGS_APPLY_LIVEIF };
 
 typedef struct SOpt { int v; const char *name; } SOpt;
 static const SOpt o_aspect[] = {{1, "Stretched"}, {0, "4:3"}};
@@ -478,16 +477,11 @@ static const SOpt o_mips[] = {{1, "Smooth"}, {0, "Sharp"}};
 static const SOpt o_hud[] = {{0, "Bottom screen"}, {1, "Top screen"}, {2, "Off"}};
 static const SOpt o_gauge[] = {{0, "Corner"}, {1, "Centre"}};
 static const SOpt o_buttons[] = {{1, NULL}, {0, "By name"}}; /* NULL: "A,B jump · X,Y action", with the font's dot */
-#ifdef SA_3D
-static const SOpt o_depth[] = {{1, "Low"}, {2, "Medium"}, {3, "High"}, {4, "Highest"}};
-static const SOpt o_pop[] = {{0, "Off"}, {25, "Low"}, {50, "High"}};
-static const SOpt o_look[] = {{1, "By scene"}, {0, "Fixed"}, {2, "Character"}}; /* hw.h stereo_look */
-#endif /* SA_3D */
 static const SOpt o_video[] = {{0, "60 Hz"}, {1, "50 Hz"}}; /* settings.c SK_VIDEO: 0 = video=60, 1 = video=50 */
 
 #define KEY_INFO (-1) /* the Log file row: information only */
 typedef struct SRow {
-    int grp, key, when;
+    int grp, key;
     const char *label;
     const SOpt *opt; /* NULL: a stepper, settings_min..max by settings_step */
     int nopt;
@@ -495,74 +489,69 @@ typedef struct SRow {
 } SRow;
 #define OPT(o) o, (int)(sizeof o / sizeof o[0])
 
+/* The end of the Supersampling row's help, chosen by the same rule as the start's decision (s3d_plan.h s3d_help_ssaa;
+ * settings_help): only where a start can show 3D (pvr_c3d_console_3d: never on a 2DS or a console whose model could not
+ * be read) does it mention the 3D slider. A picture rendered while the slider is up is drawn without supersampling
+ * (also while it stays on screen after the slider goes down); with the test key ssaa3d=0, the earlier rule: no 3D while
+ * it is on. */
+static const char k_ssaa_3d[] = " Pictures rendered while the 3D slider is up are drawn without it. Applies at the next start.";
+static const char k_no3d[] = " While it is on, the 3D slider does nothing. Applies at the next start.";
+static const char k_next_start[] = " Applies at the next start.";
+
 static const SRow k_rows[] = {
-    {G_PICTURE, SK_ASPECT, W_NEXT, "Shape", OPT(o_aspect),
+    {G_PICTURE, SK_ASPECT, "Shape", OPT(o_aspect),
      "Stretched fills the top screen; 4:3 keeps the Dreamcast's shape between black bars. Applies at the next start."},
-    {G_PICTURE, SK_SSAA, W_NEXT, "Supersampling", OPT(o_off_on),
-#ifndef SA_3D
-     "Smoother edges on the top screen; busy scenes run slower. Applies at the next start."},
-#else /* SA_3D */
-     "Smoother edges on the top screen; busy scenes run slower. No 3D while it is on. Applies at the next start."},
-#endif /* SA_3D */
-    {G_PICTURE, SK_TEXT_FILTER, W_LIVE, "Smooth text", OPT(o_on_off),
+    /* this row's help ends in a sentence of the 3D rule above (settings_help, s3d_help_ssaa) */
+    {G_PICTURE, SK_SSAA, "Supersampling", OPT(o_off_on), "Smoother edges on the top screen; busy scenes run slower."},
+    {G_PICTURE, SK_TEXT_FILTER, "Smooth text", OPT(o_on_off),
      "Subtitles and hint windows drawn smooth, or with sharp pixels. Shows when you resume."},
-    {G_PICTURE, SK_MIPS, W_NEXT, "Distant textures", OPT(o_mips),
+    {G_PICTURE, SK_MIPS, "Distant textures", OPT(o_mips),
      "Smooth: far away, the game's own smaller textures. Sharp: always the full texture. Applies at the next start."},
-#ifdef SA_3D
-    /* the 3D build's rows (pvr_c3d.c reads all four at every frame): greyed while 3D cannot be shown (row_blocked) */
-    {G_3D, SK_STEREO, W_LIVE, "3D", OPT(o_on_off),
-     "The top screen in 3D; the 3D slider sets how deep it looks. Busy scenes may run slower. Shows when you resume."},
-    {G_3D, SK_STEREO_DEPTH, W_LIVE, "Depth", OPT(o_depth),
-     "How deep the picture looks with the 3D slider all the way up. Highest is strong. Shows when you resume."},
-    {G_3D, SK_STEREO_POP, W_LIVE, "Pop-out", OPT(o_pop),
-     "Things nearer than the screen come out of it, and the HUD and text float in front of the picture. Characters "
-     "can then seem to float over large floors. Off: nothing comes out of the screen, unless Screen is on Character. "
-     "Shows when you resume."},
-    {G_3D, SK_STEREO_LOOK, W_LIVE, "Screen", OPT(o_look),
-     "Where the screen sits in the picture's depth. By scene: chosen for each kind of scene. Fixed: always at one "
-     "distance. Character: at your character as it moves; near things then come out a little, even with Pop-out Off. "
-     "Shows when you resume."},
-#endif /* SA_3D */
     /* this page has 8 rows: under a help band of two lines they fit, under three the list scrolls (the band's
      * sizes below); the Pictures help is the longest, keep the others short */
-    {G_HUD, SK_HUD, W_LIVE, "HUD", OPT(o_hud), "Where the HUD is drawn. Shows when you resume."},
-    {G_HUD, SK_HUD_GAUGE, W_CLOSE, "Boss gauge", OPT(o_gauge), "Where a boss's gauge is. Applies when you resume."},
-    {G_HUD, SK_BOTTOM_BG, W_LIVEIF, "Pictures", OPT(o_on_off),
+    {G_HUD, SK_HUD, "HUD", OPT(o_hud), "Where the HUD is drawn. Shows when you resume."},
+    {G_HUD, SK_HUD_GAUGE, "Boss gauge", OPT(o_gauge), "Where a boss's gauge is. Applies when you resume."},
+    {G_HUD, SK_BOTTOM_BG, "Pictures", OPT(o_on_off),
      "Pictures on this screen: the game's menu background, and your own level pictures."},
-    {G_HUD, SK_BOTTOM_DIM, W_LIVE, "Brightness", NULL, 0, "How bright the pictures are. Shows at once."},
-    {G_HUD, SK_BOTTOM_PROGRESS, W_LIVEIF, "Progress bar", OPT(o_on_off), "The progress bar in action stages."},
-    {G_HUD, SK_BOTTOM_NAMES, W_LIVEIF, "Place names", OPT(o_on_off), "The place's name at the bottom left."},
-    {G_HUD, SK_BOTTOM_RINGS, W_LIVE, "Ring counter", OPT(o_on_off), "The ring counter in fields. Shows when you resume."},
-    {G_HUD, SK_BOTTOM_FPS, W_LIVE, "FPS counter", OPT(o_on_off),
+    {G_HUD, SK_BOTTOM_DIM, "Brightness", NULL, 0, "How bright the pictures are. Shows at once."},
+    {G_HUD, SK_BOTTOM_PROGRESS, "Progress bar", OPT(o_on_off), "The progress bar in action stages."},
+    {G_HUD, SK_BOTTOM_NAMES, "Place names", OPT(o_on_off), "The place's name at the bottom left."},
+    {G_HUD, SK_BOTTOM_RINGS, "Ring counter", OPT(o_on_off), "The ring counter in fields. Shows when you resume."},
+    {G_HUD, SK_BOTTOM_FPS, "FPS counter", OPT(o_on_off),
      "The frame rate, bottom right. Shows when you resume."},
-    {G_SOUND, SK_AUDIO_GAIN_DB, W_LIVE, "Volume boost", NULL, 0,
+    {G_SOUND, SK_AUDIO_GAIN_DB, "Volume boost", NULL, 0,
      "Louder sound; a limiter softens the loudest moments. Applies when you resume."},
-    {G_SOUND, SK_BUTTONS, W_LIVE, "Face buttons", OPT(o_buttons),
+    {G_SOUND, SK_BUTTONS, "Face buttons", OPT(o_buttons),
      "A,B jump: A and B jump, X and Y are the action button. By name: each button is the Dreamcast's of the same name. "
      "Applies when you resume."},
     /* main.c arms the step at the first field with it On, then turns its policy on and off (lagstep_policy_enable) */
-    {G_GAME, SK_KEEP_SPEED, W_LIVE, "Keep game speed", OPT(o_off_on),
+    {G_GAME, SK_KEEP_SPEED, "Keep game speed", OPT(o_off_on),
      "When the console cannot keep up, the game skips pictures so that it slows down less: fewer pictures a second, "
      "but the game keeps closer to its real pace. 60 Hz only. Applies when you resume."},
     /* the warp machine writes the game's "no follower now" word at each level start (playwarp.c data_cmd_tails):
      * live, it acts at the next one */
-    {G_GAME, SK_TAILS_FOLLOWS, W_LIVE, "Tails follows Sonic", OPT(o_off_on),
+    {G_GAME, SK_TAILS_FOLLOWS, "Tails follows Sonic", OPT(o_off_on),
      "Off: Tails does not run behind Sonic in most stages, which makes busy stages faster. He stays in the story. On: "
      "as in the original game. Applies at the next stage start."},
     /* hwsys.c reads video= before the boot: the game picks its mode once, at its video init (main.c, "Video mode") */
-    {G_GAME, SK_VIDEO, W_NEXT, "Video mode", OPT(o_video),
+    {G_GAME, SK_VIDEO, "Video mode", OPT(o_video),
      "60 Hz: up to 30 pictures a second in play. 50 Hz: the game's European mode, up to 25, motion less even; it "
      "should keep the game's real pace more often. Keep game speed works in 60 Hz only. Applies at the next start."},
-    {G_LOG, SK_LOG, W_NEXT, "Session log", OPT(o_off_on),
+    /* update.c: read at the start (update_start); its help is update.c's, with the last check's "Last check" line
+     * under it (settings_help) */
+    {G_GAME, SK_UPDATE_CHECK, "Check for updates", OPT(o_on_off), NULL},
+    {G_LOG, SK_LOG, "Session log", OPT(o_off_on),
      "A file on your SD card (log.txt): how the game runs, your settings, and technical details of the console and "
      "SD card. Never sent anywhere. Off: no log and no crash report file. Off also turns the bug-report recording "
      "off. Applies at the next start."},
-    {G_LOG, SK_RECORD, W_NEXT, "Bug-report recording", OPT(o_off_on),
+    {G_LOG, SK_RECORD, "Bug-report recording", OPT(o_off_on),
      "Also records your button presses, the console's clock and a copy of your memory card, so that a developer can "
      "replay the session exactly. Sound may cut out when the game runs slowly. Applies at the next start."},
-    {G_LOG, KEY_INFO, W_NEXT, "Log file", NULL, 0, NULL},
+    {G_LOG, KEY_INFO, "Log file", NULL, 0, NULL},
 };
 #define NROWS ((int)(sizeof k_rows / sizeof k_rows[0]))
+/* a row's apply kind: its key's (the Log file row, information only, has none: next start) */
+static int row_when(const SRow *r) { return r->key >= 0 ? settings_apply(r->key) : W_NEXT; }
 
 static int ssaa_eff(int v) { return v < 0 ? (g_is_new3ds ? 1 : 0) : v; } /* auto: on on a New 3DS (pvr_c3d.c) */
 /* the log the next start gets: the file's answer, else what this session runs with (config.txt's log= line, or
@@ -611,71 +600,12 @@ static int can_on(int key) {
     return 1;
 }
 
-#ifdef SA_3D
-/* Why a row cannot be changed now (its value text, the row greyed), or NULL. The 3D rows: while 3D cannot be shown
- * this session (pvr_c3d_stereo_state, decided at the start); Depth, Pop-out and Screen while 3D is Off. The rule: a row
- * that has no effect in the present state is greyed, and its help line says why (blocked_help). Pop-out under Screen =
- * Character is not greyed: that look uses its own pop-out in play (core/video/pvr_s3d_look.h e_pop) but this row's in
- * cutscenes and menus, so the row says "not in play" (s3d_pop_note) instead. */
-/* 3D was stopped by the guard (a 3D picture never finished) or its file could not be written on the SD card: the 3D row
- * says so and A (or Right) tries again */
-static int s3d_retryable(void) {
-    const int s = pvr_c3d_stereo_state();
-    return s == S3D_STOPPED || s == S3D_NOWRITE;
-}
-
-static const char *row_blocked(const SRow *r) {
-    if (r->key == SK_RECORD) return log_wanted() ? NULL : "needs the log";
-    /* this session runs 50 Hz (config/settings video=, read once at boot): main.c never arms the lag step */
-    if (r->key == SK_KEEP_SPEED) return g_cfg.video != 60 ? "needs 60 Hz" : NULL;
-    if (r->key != SK_STEREO && r->key != SK_STEREO_DEPTH && r->key != SK_STEREO_POP && r->key != SK_STEREO_LOOK)
-        return NULL;
-    switch (pvr_c3d_stereo_state()) {
-    case S3D_OK: break;
-    case S3D_STOPPED: return r->key == SK_STEREO ? NULL : "3D stopped"; /* the 3D row: "Stopped", A tries again */
-    case S3D_NOWRITE: return r->key == SK_STEREO ? NULL : "needs the SD card"; /* the 3D row: A tries again */
-    case S3D_NO_SCREEN: return "needs a 3D screen";
-    /* Supersampling On at this start: Off in the Settings already, it applies at the next start */
-    case S3D_SSAA: return ssaa_eff(settings_value(SK_SSAA)) ? "needs Supersampling off" : "from the next start";
-    default: return "not available";
-    }
-    return r->key != SK_STEREO && !settings_value(SK_STEREO) ? "needs 3D on" : NULL;
-}
-
-/* Pop-out while Screen is on Character: in play the look's own pop-out is used, this row only in cutscenes and menus */
-static int s3d_pop_note(const SRow *r) {
-    return r->key == SK_STEREO_POP && settings_value(SK_STEREO) && settings_value(SK_STEREO_LOOK) == PVR_S3D_LOOK_E;
-}
-
-/* The help of a greyed 3D row (row_blocked), or of Pop-out under Character (s3d_pop_note): the reason and what to do,
- * instead of the row's own help. NULL otherwise. */
-static const char *blocked_help(const SRow *r) {
-    if (r->key != SK_STEREO && r->key != SK_STEREO_DEPTH && r->key != SK_STEREO_POP && r->key != SK_STEREO_LOOK)
-        return NULL;
-    switch (pvr_c3d_stereo_state()) {
-    case S3D_OK:
-        if (r->key != SK_STEREO && !settings_value(SK_STEREO))
-            return "3D is Off: turn it on in the row above to use this.";
-        if (s3d_pop_note(r))
-            return "Screen is on Character: in play it uses its own small pop-out, so this row only acts in cutscenes "
-                   "and menus. Choose By scene or Fixed to set it for play.";
-        return NULL;
-    case S3D_STOPPED:
-        return "3D was switched off because the game stopped the last time it showed 3D. Press A on the 3D row to try "
-               "3D again. If it stops again, leave it off and tell us about it.";
-    case S3D_NOWRITE:
-        return "3D is off: before its first 3D picture the game writes a small file to the SD card, and it could not. "
-               "Check that the card is in and not full or locked, then press A on the 3D row to try again.";
-    case S3D_NO_SCREEN: return "This console has no 3D screen: the top screen stays flat.";
-    case S3D_SSAA:
-        return ssaa_eff(settings_value(SK_SSAA))
-                   ? "3D needs Supersampling off: turn it off on the Picture page; 3D then works from the next start."
-                   : "Supersampling is off from the next start; 3D works from then on.";
-    default: return "3D could not be set up at this start: the top screen stays flat.";
-    }
-}
-
-#endif /* SA_3D */
+/* The help band's measuring (help_band_h) asks settings_help for a row's help in a state other than the present one:
+ * each of these, when not -1, stands in for the present answer while it measures (never while it draws). */
+static int g_hs_can = -1; /* can_on's answer */
+static int g_hs_upd = -1; /* the update check's result for the "Last check" line (UpdResult) */
+static int g_hs_now = -1; /* Check now's help as measured: 0..UPD_R_COUNT a result or "Checking...", +1 Off */
+static int hs_can_on(int key) { return g_hs_can >= 0 ? g_hs_can : can_on(key); }
 static int opt_index(const SRow *r, int v) {
     for (int i = 0; i < r->nopt; i++)
         if (r->opt[i].v == v) return i;
@@ -699,13 +629,13 @@ static const char *row_word(const SRow *r, int v, char *buf, size_t n) {
 /* "· next start": the value the next start gets is not the one running (Pictures, Progress bar and Place names:
  * only an On that waits for the resources a start makes) */
 static int row_tag(const SRow *r, int v) {
-    if (r->when == W_NEXT) return v != row_boot(r);
-    if (r->when == W_LIVEIF) return v == 1 && !can_on(r->key) && v != row_boot(r);
+    if (row_when(r) == W_NEXT) return v != row_boot(r);
+    if (row_when(r) == W_LIVEIF) return v == 1 && !can_on(r->key) && v != row_boot(r);
     return 0;
 }
 
 static const char *when_word(const SRow *r, int v) {
-    switch (r->when) {
+    switch (row_when(r)) {
     case W_LIVE: return "live";
     case W_CLOSE: return "at close";
     case W_LIVEIF: return v == 0 || can_on(r->key) ? "live" : "next start";
@@ -750,14 +680,6 @@ static void live_apply(int key, int v) {
     case SK_BOTTOM_FPS: bottom_c3d_set_fps(v); break;     /* sets g_cfg.bottom_fps and redraws the bottom screen */
     case SK_AUDIO_GAIN_DB: audio_set_gain_db(v); break;   /* one atomic store of the limiter's gain */
     case SK_BUTTONS: g_cfg.buttons = v; break;            /* map_buttons reads it every field */
-#ifdef SA_3D
-    /* the 3D rows: read on this thread at each post and present (pvr_c3d.c); a pair shown while paused goes 2D at once
-     * when 3D turns Off (the bottom screen's next redraw) */
-    case SK_STEREO: g_cfg.stereo = v; break;
-    case SK_STEREO_DEPTH: g_cfg.stereo_depth = v; break;
-    case SK_STEREO_POP: g_cfg.stereo_pop = v; break;
-    case SK_STEREO_LOOK: g_cfg.stereo_look = v; break; /* the next post clears the look's state (pvr_c3d.c s3d_post) */
-#endif /* SA_3D */
     case SK_KEEP_SPEED: g_cfg.keep_speed = v; break;      /* main.c gives it to the lag step's policy every field */
     case SK_TAILS_FOLLOWS:                                /* the warp machine, from the next level start (logged) */
         g_cfg.tails_follows = v;
@@ -827,7 +749,7 @@ static void settings_reset(void) {
         set_line(k, v, old[k], r ? when_word(r, v) : "next start");
     }
     for (int i = 0; i < NROWS; i++)
-        if (k_rows[i].when == W_LIVE || k_rows[i].when == W_LIVEIF) live_apply(k_rows[i].key, settings_value(k_rows[i].key));
+        if (row_when(&k_rows[i]) == W_LIVE || row_when(&k_rows[i]) == W_LIVEIF) live_apply(k_rows[i].key, settings_value(k_rows[i].key));
     hwlog_printf("ui: frame %lu settings reset to config.txt (the log choice kept)\n", (unsigned long)M.frame);
     note_change();
 }
@@ -844,16 +766,22 @@ static int save_now(void) {
     return r;
 }
 
-/* Leaving the Settings pages for the first page: the file is saved once, if anything changed. */
+/* The "N changed" marks once the player leaves the Settings pages (settings_marks_settle): an On that waits for the
+ * next start keeps its mark (Pictures, Progress bar, Place names: what On needs was not made at boot). */
+static int mark_waits(int key) { return !can_on(key); }
+
+/* Leaving the Settings pages for the first page: the marks settle, and the file is saved once, if anything changed. */
 static void settings_leave(void) {
+    settings_marks_settle(mark_waits);
     if (!settings_dirty()) return;
     if (save_now()) notice(C_BAD, "Settings NOT saved (SD card). They stay until the app closes.");
     else notice(C_GOOD, "Settings saved.");
 }
 
-/* The menu closes: the Boss gauge (after the render job is joined; not while the app is closing), then the save
- * if anything is still unsaved, its result in the status pill. */
+/* The menu closes: the marks settle, the Boss gauge (after the render job is joined; not while the app is closing),
+ * then the save if anything is still unsaved, its result in the status pill. */
 static void settings_close(int ret) {
+    settings_marks_settle(mark_waits); /* the next opening shows only what waits for the next start */
     if (ret != WM_APT_EXIT) {
         int g = settings_value(SK_HUD_GAUGE);
         if (g != g_cfg.hud_gauge) pvr_c3d_set_hud_gauge(g);
@@ -905,38 +833,35 @@ static void build_group(Item *it, int *n, int g) {
                 snprintf(x->value, sizeof x->value, "%s", log_wanted() ? "log.txt" : "none");
             continue;
         }
-#ifndef SA_3D
         int needs_log = r->key == SK_RECORD && !log_wanted();
         /* this session runs 50 Hz (config/settings video=, read once at boot): main.c never arms the lag step */
         int needs_60 = r->key == SK_KEEP_SPEED && g_cfg.video != 60;
-        if (!(x = add(it, n, IT_SET, i, !needs_log && !needs_60, r->label))) return;
-        if (needs_log || needs_60) {
-            snprintf(x->value, sizeof x->value, "%s", needs_log ? "needs the log" : "needs 60 Hz");
-#else /* SA_3D */
-        const char *why = row_blocked(r);
-        if (!(x = add(it, n, IT_SET, i, !why, r->label))) return;
-        if (why) {
-            snprintf(x->value, sizeof x->value, "%s", why);
-            continue;
-        }
-        if (r->key == SK_STEREO && s3d_retryable()) { /* the guard stopped 3D, or its file: A tries again */
-            snprintf(x->value, sizeof x->value, "%s",
-                     pvr_c3d_stereo_state() == S3D_NOWRITE ? "Needs the SD card" : "Stopped");
-            x->vcol = C_WARN;
-            x->adj = ADJ_ON | ADJ_R;
-#endif /* SA_3D */
+        int no_upd = r->key == SK_UPDATE_CHECK && !update_in_build(); /* no address or key: its help says so */
+        if (!(x = add(it, n, IT_SET, i, !needs_log && !needs_60 && !no_upd, r->label))) return;
+        if (needs_log || needs_60 || no_upd) {
+            snprintf(x->value, sizeof x->value, "%s", needs_log ? "needs the log" : needs_60 ? "needs 60 Hz"
+                                                      : "not in this build");
             continue;
         }
         int v = row_cur(r);
         row_word(r, v, x->value, sizeof x->value);
         if (row_changed(r)) x->vcol = C_ACCENT;
         if (row_tag(r, v)) snprintf(x->tag, sizeof x->tag, "%s next start", g_sym.mid);
-#ifdef SA_3D
-        if (s3d_pop_note(r)) snprintf(x->tag, sizeof x->tag, "%s not in play", g_sym.mid);
-#endif
         x->adj = ADJ_ON;
         if (row_next(r, -1, 0) != v) x->adj |= ADJ_L;
         if (row_next(r, 1, 0) != v) x->adj |= ADJ_R;
+    }
+    /* Check now, under the Game page's rows: A starts the check on update.c's worker; the value says while it runs,
+     * the help what it found. Greyed while Check for updates is Off (as set now): its help says why. */
+    if (g == G_GAME && update_in_build()) {
+        char l[40];
+        if (update_check_now_row(l, sizeof l) > 0 && (x = add(it, n, IT_CHECK_NOW, 0, 1, l))) {
+            if (!settings_value(SK_UPDATE_CHECK)) {
+                snprintf(x->value, sizeof x->value, "Off");
+                x->vcol = C_OFF;
+            } else if (update_checking() && update_checking_word(x->value, sizeof x->value) > 0)
+                x->vcol = C_ACCENT;
+        }
     }
 }
 
@@ -963,25 +888,38 @@ static void settings_help(const Item *x, char *s, size_t n, int all_cfg) {
         return;
     }
     s[0] = 0;
-    if (!x || x->id != IT_SET) return;
-    const SRow *r = &k_rows[x->arg];
-#ifdef SA_3D
-    const char *why = blocked_help(r);
-    if (why) {
-        snprintf(s, n, "%s", why);
+    if (x && x->id == IT_CHECK_NOW) {
+        int on = g_hs_now > (int)UPD_R_COUNT ? 0 : g_hs_now >= 0 ? 1 : settings_value(SK_UPDATE_CHECK);
+        if (update_check_now_text(on, g_hs_now >= 0 ? g_hs_now : -1, s, n) < 0) s[0] = 0;
         return;
     }
-#endif /* SA_3D */
+    if (!x || x->id != IT_SET) return;
+    const SRow *r = &k_rows[x->arg];
     const char *when = "";
     if (r->key == SK_BOTTOM_BG) /* Off always works at once; the menu picture is shown by the game's next menu */
-        when = can_on(r->key) ? " Shows when you resume." : " Your own pictures: at the next start.";
-    else if (r->when == W_LIVEIF)
-        when = can_on(r->key) ? " Shows when you resume." : " On: at the next start.";
+        when = hs_can_on(r->key) ? " Shows when you resume." : " Your own pictures: at the next start.";
+    else if (row_when(r) == W_LIVEIF)
+        when = hs_can_on(r->key) ? " Shows when you resume." : " On: at the next start.";
+    else if (r->key == SK_SSAA) { /* the 3D slider's sentence: the decision's own rule */
+        static const char *const k3[] = {k_next_start, k_ssaa_3d, k_no3d};
+        when = k3[s3d_help_ssaa(pvr_c3d_console_3d(), pvr_c3d_ssaa3d())];
+    }
     char cw[40], c[64] = "";
     if (all_cfg || row_differs(r))
         snprintf(c, sizeof c, have_cfg() ? " config.txt says %s." : " Default: %s.",
                  row_word(r, row_cfg(r), cw, sizeof cw));
-    snprintf(s, n, "%s%s%s", r->help, when, c);
+    if (r->key == SK_UPDATE_CHECK) { /* update.c's help, then the last check's line (the start's, or a Check now's) on its own line */
+        char h[UPD_TEXT_MAX], l[UPD_TEXT_MAX];
+        if ((g_hs_upd >= 0 ? update_last_check_as(g_hs_upd, l, sizeof l) : update_last_check(l, sizeof l)) < 0) l[0] = 0;
+        if (!update_in_build()) { /* the greyed row: only "This build does not check for updates." */
+            snprintf(s, n, "%s", l);
+            return;
+        }
+        if (update_help_text(h, sizeof h) < 0) h[0] = 0;
+        snprintf(s, n, "%s%s\n%s", h, c, l);
+        return;
+    }
+    snprintf(s, n, "%s%s%s", r->help ? r->help : "", when, c);
 }
 
 #endif /* SETTINGS_ON */
@@ -989,20 +927,28 @@ static void settings_help(const Item *x, char *s, size_t n, int all_cfg) {
 /* ---- the first-start question (warpmenu.h: the play app asks once whether to keep a session log) ---- */
 #if SETTINGS_ON
 static const char k_q1[] = "The app can keep a session log on your SD card: how the game runs (speed, where you are "
-                           "in the game, crashes), your settings, and technical details of the console and SD card "
-                           "(model, system version, battery, card size, file names).";
-static const char k_q2[] = "Nothing else is logged or saved. A log only helps if you attach it to a problem report.";
+                           "in the game, crashes, updates), your settings, and technical details of the "
+                           "console and SD card (model, system version, battery, card size, file names).";
+static const char k_q2[] = "The log holds nothing else. It only helps if you attach it to a problem report.";
 static const char k_q3[] = "Your choice takes effect the next time you start the game. You can change it in Settings "
                            "(hold SELECT while playing).";
 static const char k_qfail[] = "Could not save the answer (SD card). You will be asked again.";
-#ifdef SA_3D
+/* The update check's page (warpmenu_update_page): title, three paragraphs and the row, update.c's texts */
+static const char *g_upd_txt[6]; /* [5]: a second row (Update now), or NULL */
+/* The Menu's page "Update to %v" (P_UPD_ASK, from the row of the same name): update.c's texts, made when it opens:
+ * title, three paragraphs, Not now, Update now */
+static char g_ask[6][UPD_TEXT_MAX];
 /* The 3D notice (warpmenu_s3d_notice): the start after a 3D picture never finished (s3d_guard.h) */
 static const char k_s3d_title[] = "3D is switched off";
 static const char k_s3d1[] = "The last time the game showed a 3D picture, it stopped. 3D is off now so that this cannot "
                              "happen again. Everything else is as before.";
-static const char k_s3d2[] = "To try 3D again: the Menu (hold SELECT), Settings, 3D.";
-static const char k_s3d3[] = "If it stops again, leave 3D off and tell us about it.";
-#endif /* SA_3D */
+/* s3d_guard_boot: a stop of this build lasts until another build tries 3D again (or 3d_check.txt is gone) */
+static const char k_s3d2[] = "For now the 3D slider does nothing. A newer version of the game tries 3D again.";
+/* the same page for a stop from another build's 3D picture (s3d_guard_stop_lasts 0: the next start tries again) */
+static const char k_s3d1o[] = "The last time 3D was shown, by another version of the game, it stopped. 3D is off for "
+                              "this start. Everything else is as before.";
+static const char k_s3d2o[] = "The next start tries 3D again with this version, and turns it off again if it stops.";
+static const char k_s3d3[] = "If it stops again, please tell us about it.";
 #endif
 
 static int build_items(Item *it) {
@@ -1012,12 +958,18 @@ static int build_items(Item *it) {
     Item *x;
     char t[64];
     switch (p->kind) {
-    case P_MAIN: { /* "Menu": Warp, then Settings */
+    case P_MAIN: { /* "Menu": Update to %v (while it can be installed), Warp, then Settings */
         main_state(st, 1);
+#if SETTINGS_ON
+        {
+            char u[64];
+            if (update_install_row(u, sizeof u) && (x = add(it, &n, IT_UPD_ROW, 0, 1, u))) x->adj = ADJ_OPEN;
+        }
+#endif
         if ((x = add(it, &n, IT_WARPS, 0, 1, "Warp"))) {
             x->adj = ADJ_OPEN;
             /* what the Warp page is busy with: the warp waiting or under way, else another character picked */
-            if (st->state != WARP_IDLE) {
+            if (st->state != WARP_IDLE && !st->landed) {
                 snprintf(x->value, sizeof x->value, "%.39s", target_text(t, sizeof t, st));
                 x->vcol = st->state == WARP_ARMED ? C_WARN : C_VALUE;
             } else if (M.ch != st->game_char) {
@@ -1037,16 +989,19 @@ static int build_items(Item *it) {
     }
     case P_WARP: {
         int can = main_state(st, 0);
+        /* no warp waiting or on its way (landed: the player is there, only the place's own scene still holds the
+         * controls, and a new warp may be chosen as in any other scene) */
+        const int idle = st->state == WARP_IDLE || st->landed;
         /* (a warp as another character only until the machine pauses the game: warp_cancel) */
         if (st->state == WARP_ARMED && (st->drive <= WARP_DRIVE_WAIT || st->drive == WARP_DRIVE_TITLE) &&
             (x = add(it, &n, IT_CANCEL, 0, 1, "Cancel the warp")))
             snprintf(x->value, sizeof x->value, "%.39s", target_text(t, sizeof t, st));
-        if (st->state == WARP_IDLE && (x = add(it, &n, IT_CHAR, 0, 1, "Character"))) { /* whom the warps play */
+        if (idle && (x = add(it, &n, IT_CHAR, 0, 1, "Character"))) { /* whom the warps play */
             snprintf(x->value, sizeof x->value, "%s", data_char_name(M.ch));
             x->vcol = M.ch != st->game_char ? C_ACCENT : C_VALUE;
             x->adj = ADJ_ON | ADJ_L | ADJ_R;
         }
-        if (st->state == WARP_IDLE) /* while a warp waits or runs only Cancel matters */
+        if (idle) /* while a warp waits or runs only Cancel matters */
             for (int c = 0; c < WT_NCAT; c++) {
                 int k = count_targets(M.ch, c);
                 if (c == WT_EXTRA && !k) continue; /* only Sonic has places outside the story */
@@ -1102,9 +1057,15 @@ static int build_items(Item *it) {
         add(it, &n, IT_ANSWER, 0, 1, "No, thanks");
         add(it, &n, IT_ANSWER, 1, 1, "Yes, keep a session log");
         break;
-#ifdef SA_3D
+    case P_UPDATE:
+        add(it, &n, IT_ANSWER, 0, 1, g_upd_txt[4] ? g_upd_txt[4] : "OK");
+        if (g_upd_txt[5]) add(it, &n, IT_ANSWER, 1, 1, g_upd_txt[5]);
+        break;
+    case P_UPD_ASK:
+        add(it, &n, IT_BACK, 0, 1, g_ask[4]);
+        add(it, &n, IT_UPD_YES, 0, 1, g_ask[5]);
+        break;
     case P_S3D_NOTICE: add(it, &n, IT_ANSWER, 0, 1, "OK"); break;
-#endif /* SA_3D */
 #endif
     }
     return n;
@@ -1129,28 +1090,43 @@ static int step_sel(const Item *it, int n, int sel, int dir) {
 
 static float baseline_in(float y, float h, float scale) { return floorf(y + h * 0.5f + bottom_ui_cap_height(scale) * 0.5f + 0.5f); }
 
-/* Greedy word wrap from baseline y; returns the baseline below the last line. draw 0: measures only. */
+/* Greedy word wrap from baseline y; returns the baseline below the last line. draw 0: measures only. A '\n' ends a
+ * line where it stands (the update check's "Last check" line under its help). */
 static float wrap_text(float x, float y, float maxw, const char *s, float sc, u32 col, int draw) {
     float lh = floorf(bottom_ui_line_height(sc) * 0.92f + 0.5f);
     char line[160];
     while (*s) {
         size_t best = 0, i = 0;
         while (1) {
-            while (s[i] && s[i] != ' ') i++;
+            while (s[i] && s[i] != ' ' && s[i] != '\n') i++;
             if (i >= sizeof line) break;
             memcpy(line, s, i);
             line[i] = 0;
             if (best && bottom_ui_measure(line, sc) > maxw) break;
             best = i;
-            if (!s[i]) break;
+            if (!s[i] || s[i] == '\n') break;
             i++;
         }
-        if (!best) best = strlen(s) < sizeof line - 1 ? strlen(s) : sizeof line - 1;
+        if (!best) {
+            size_t k = strcspn(s, "\n");
+            best = k < sizeof line - 1 ? k : sizeof line - 1;
+        }
+        if (best > 1 && strcspn(s, " \n") >= best) { /* one word wider than the line (a point from the notice may
+                                                        be one): cut it where it fits, at a whole UTF-8 sequence */
+            memcpy(line, s, best);
+            line[best] = 0;
+            while (best > 1 && bottom_ui_measure(line, sc) > maxw) {
+                do best--;
+                while (best > 1 && ((unsigned char)s[best] & 0xC0) == 0x80);
+                line[best] = 0;
+            }
+        }
         memcpy(line, s, best);
         line[best] = 0;
-        if (draw) bottom_ui_text(x, y, line, sc, col, 0);
+        if (draw && best) bottom_ui_text(x, y, line, sc, col, 0);
         y += lh;
         s += best;
+        if (*s == '\n') s++;
         while (*s == ' ') s++;
     }
     return y;
@@ -1159,6 +1135,38 @@ static float wrap_text(float x, float y, float maxw, const char *s, float sc, u3
 static float text_wrap(float x, float y, float maxw, const char *s, float sc, u32 col) {
     return wrap_text(x, y, maxw, s, sc, col, 1);
 }
+
+#if SETTINGS_ON
+/* The help band's height on a Settings page at text size sc: the longest help any row of the page can show in any
+ * state the page can reach while it is shown, so that the list of rows never moves while the player is on it (not when
+ * the selection moves, not when a value on the page changes, not when an answer arrives). Each row is measured with its
+ * "config.txt says" (or "Default:") clause, and in every state its help depends on: can_on's two answers (pictures that
+ * load later), each result of the update check for its "Last check" line, and each state of the Check now row
+ * (checking, every result, Check for updates Off). What the page cannot change (a value on
+ * another page, this start's 3D state) is measured as it is. t: a work buffer of tn bytes. */
+static float help_band_h(const Item *it, int n, float sc, char *t, size_t tn) {
+    float hmax = 0.0f;
+    for (int i = 0; i < n; i++) {
+        const SRow *r = it[i].id == IT_SET ? &k_rows[it[i].arg] : NULL;
+        const int ncan = r && (r->key == SK_BOTTOM_BG || row_when(r) == W_LIVEIF) ? 2 : 1;
+        const int nupd = r && r->key == SK_UPDATE_CHECK && update_in_build() ? (int)UPD_R_COUNT
+                         : it[i].id == IT_CHECK_NOW                            ? (int)UPD_R_COUNT + 2
+                                                                               : 1;
+        const int now_row = it[i].id == IT_CHECK_NOW;
+        for (int c = 0; c < ncan; c++)
+            for (int u = 0; u < nupd; u++) {
+                g_hs_can = ncan > 1 ? c : -1;
+                g_hs_upd = nupd > 1 && !now_row ? u : -1;
+                g_hs_now = now_row ? u : -1;
+                settings_help(&it[i], t, tn, 1);
+                float h = wrap_text(14.0f, 0.0f, SW - 28.0f, t, sc, 0, 0);
+                if (h > hmax) hmax = h;
+            }
+    }
+    g_hs_can = g_hs_upd = g_hs_now = -1;
+    return hmax;
+}
+#endif /* SETTINGS_ON */
 
 static void draw_chrome(const char *title, const char *right, u32 right_col) {
     if (g_light) bottom_ui_rect(0.0f, 0.0f, SW, 240.0f, C_SHADE_LT, C_SHADE_LB);
@@ -1252,10 +1260,12 @@ static float top_band(const char *s1, u32 c1, const char *s2, u32 c2) {
 
 /* Three paragraphs above two rows (the question, the warp page) in the largest of three sizes that leaves room for
  * the rows; last_small: the third paragraph at most SC_SMALL and dim (the question's), else as the others. */
-static void draw_paras(const char *p1, const char *p2, const char *p3, int last_small) {
+/* The size draw_paras uses (*sc), and 1 when the paragraphs fit above the rows at one of the three sizes; 0: not
+ * even at the smallest, which is then drawn anyway (into the rows). */
+static int paras_size(const char *p1, const char *p2, const char *p3, int last_small, float *sc) {
     float y0 = LIST_Y0 + 1.0f + bottom_ui_cap_height(SC_NOTE) + 3.0f, rows = LIST_Y1 - 2.0f * ROW_H;
     static const float sizes[3] = {SC_NOTE, SC_SMALL, 0.42f};
-    float sc = sizes[2];
+    *sc = sizes[2];
     for (int i = 0; i < 3; i++) {
         float s3 = last_small && sizes[i] > SC_SMALL ? SC_SMALL : sizes[i];
         float lh3 = floorf(bottom_ui_line_height(s3) * 0.92f + 0.5f);
@@ -1263,10 +1273,16 @@ static void draw_paras(const char *p1, const char *p2, const char *p3, int last_
         y = wrap_text(14.0f, y, SW - 28.0f, p2, sizes[i], 0, 0) + 4.0f;
         y = wrap_text(14.0f, y, SW - 28.0f, p3, s3, 0, 0);
         if (y - lh3 + 3.0f <= rows) { /* the last baseline and its descenders above the rows */
-            sc = sizes[i];
-            break;
+            *sc = sizes[i];
+            return 1;
         }
     }
+    return 0;
+}
+
+static void draw_paras(const char *p1, const char *p2, const char *p3, int last_small) {
+    float y0 = LIST_Y0 + 1.0f + bottom_ui_cap_height(SC_NOTE) + 3.0f, sc;
+    paras_size(p1, p2, p3, last_small, &sc);
     float s3 = last_small && sc > SC_SMALL ? SC_SMALL : sc;
     float y = text_wrap(14.0f, y0, SW - 28.0f, p1, sc, C_TEXT) + 4.0f;
     y = text_wrap(14.0f, y, SW - 28.0f, p2, sc, C_TEXT) + 4.0f;
@@ -1276,7 +1292,7 @@ static void draw_paras(const char *p1, const char *p2, const char *p3, int last_
 static void draw_page(const Item *it, int n) {
     Page *p = page();
     const char *chn = data_char_name(M.ch);
-    char t[320];
+    char t[640]; /* a Settings help: the longest is Check for updates' with its "Last check" line (about 400) */
     g_light = 0;
     bottom_ui_begin();
     switch (p->kind) {
@@ -1289,6 +1305,10 @@ static void draw_page(const Item *it, int n) {
         const char *nt = page_notice();
         if (M.state[0] || nt[0]) { /* the state sentence, then the page's last command's result */
             y = top_band(M.state, M.state_col, nt, M.notice_col);
+            if (data_status()->warped) { /* after the first warp the reminder stays under any sentence */
+                float bq = y + bottom_ui_cap_height(SC_SMALL) + 3.0f;
+                y += text_wrap(14.0f, bq, SW - 28.0f, k_warn_quiet, SC_SMALL, C_DIM) - bq + 2.0f;
+            }
         } else { /* where the game waits; after the first warp, that the save file is no longer written */
             where_text(t, sizeof t);
             float b = y + bottom_ui_cap_height(SC_SMALL) + 3.0f;
@@ -1300,6 +1320,15 @@ static void draw_page(const Item *it, int n) {
                 y += text_wrap(14.0f, b2, SW - 28.0f, k_char_main, SC_SMALL, C_WARN) - b2 + 2.0f;
             }
         }
+#if SETTINGS_ON
+        if (top) { /* under the state sentence: the update check's reminder while a newer version is known */
+            char u[UPD_TEXT_MAX];
+            if (update_menu_line(u, sizeof u)) {
+                float b3 = y + bottom_ui_cap_height(SC_SMALL) + 3.0f;
+                y += text_wrap(14.0f, b3, SW - 28.0f, u, SC_SMALL, C_ACCENT) - b3 + 2.0f;
+            }
+        }
+#endif
         draw_items(it, n, y, LIST_Y1);
         draw_hints("Choose", top ? "Resume" : "Back", NULL);
         break;
@@ -1324,17 +1353,21 @@ static void draw_page(const Item *it, int n) {
         if (show_act) bottom_ui_text(SW * 0.5f, 86.0f, t, 0.66f, C_ACCENT, 1);
         snprintf(t, sizeof t, "as %s", chn);
         bottom_ui_text(SW * 0.5f, show_act ? 106.0f : 88.0f, t, SC_NOTE, C_DIM, 1);
-        char note[300], how[200];
+        char how[200];
         if (M.ch != data_status()->game_char) snprintf(how, sizeof how, k_char_confirm, data_char_possessive(M.ch));
         else
             snprintf(how, sizeof how, "%s", in_level() && (int)sa_rd16(SA_V_LEVEL) == p->lv
                                                 ? "Same level as now: the warp may go through a field first."
                                                 : "The warp starts at the next free play: not in cutscenes, results, "
                                                   "pause or saving.");
-        /* the table's remark only where the second line does not say it ("Section 3 (snowboard)" does) */
+        /* the table's remark only where the second line does not say it ("Section 3 (snowboard)" does): above the
+         * sentence, in the room of the section line, which holds two lines (tests/warp_check.c measures every remark);
+         * the sentence alone fills the three lines down to the rows */
         const char *rm = show_act ? NULL : p->note;
-        snprintf(note, sizeof note, "%s%s%s", rm ? rm : "", rm ? ". " : "", how);
-        text_wrap(24.0f, 130.0f, SW - 48.0f, note, SC_SMALL, C_DIM);
+        if (rm)
+            text_wrap(24.0f, 128.0f - wrap_text(24.0f, 0.0f, SW - 48.0f, rm, SC_SMALL, 0, 0), SW - 48.0f, rm, SC_SMALL,
+                      C_TEXT);
+        text_wrap(24.0f, 130.0f, SW - 48.0f, how, SC_SMALL, C_DIM);
         draw_items(it, n, 170.0f, LIST_Y1);
         draw_hints("Choose", "Back", NULL);
         break;
@@ -1352,30 +1385,22 @@ static void draw_page(const Item *it, int n) {
         const Item *x = n && p->sel < n ? &it[p->sel] : NULL;
         if (x && x->id == IT_SET && k_rows[x->arg].key == SK_BOTTOM_DIM) g_light = 1; /* the picture behind shows */
         draw_chrome(p->kind == P_SETTINGS ? "Settings" : k_group[p->cat], NULL, 0);
-        /* The band is as high as the page's longest help, measured with its "config.txt says" (or "Default:")
-         * clause, so the list stays put while the selection or a value changes; in the largest of three sizes that
-         * leaves room for every row, else the smallest, and then the list scrolls if the rows still do not fit. */
+        /* The band is as high as the longest help any row of the page can show in any state the page can reach
+         * (help_band_h), so the list stays put while the selection, a value or an answer changes; in the largest of
+         * three sizes that leaves room for every row, else the smallest, and then the list scrolls if the rows still
+         * do not fit. */
         static const float sizes[3] = {SC_NOTE, SC_SMALL, 0.42f};
         float sc = sizes[2], yb = 0.0f, hmax = 0.0f;
         for (int k = 0; k < 3; k++) {
             sc = sizes[k];
             yb = LIST_Y0 + 1.0f + bottom_ui_cap_height(sc) + 3.0f;
-            hmax = 0.0f;
-            for (int i = 0; i < n; i++) {
-                settings_help(&it[i], t, sizeof t, 1);
-                float h = wrap_text(14.0f, 0.0f, SW - 28.0f, t, sc, 0, 0);
-                if (h > hmax) hmax = h;
-            }
+            hmax = help_band_h(it, n, sc, t, sizeof t);
             if (yb + hmax - 6.0f + (float)n * ROW_H <= LIST_Y1) break;
         }
         settings_help(x, t, sizeof t, 0);
         text_wrap(14.0f, yb, SW - 28.0f, t, sc, C_DIM);
         draw_items(it, n, yb + hmax - 6.0f, LIST_Y1);
         if (p->kind == P_SETTINGS) draw_hints("Choose", "Back", NULL);
-#ifdef SA_3D
-        else if (n <= 0 || !it[first_enabled(it, n, 0, 1)].enabled)
-            draw_hints(NULL, "Back", NULL); /* only when every row of the page is greyed (the 3D page, 3D unshown) */
-#endif /* SA_3D */
         else {
             char adj[24];
             snprintf(adj, sizeof adj, "%s%s adjust", g_sym.lt, g_sym.rt);
@@ -1407,14 +1432,26 @@ static void draw_page(const Item *it, int n) {
         draw_items(it, n, LIST_Y1 - 2.0f * ROW_H, LIST_Y1);
         draw_hints(M.qfail ? "Go on" : "Choose", NULL, NULL);
         break;
-#ifdef SA_3D
+    case P_UPDATE:
+        draw_chrome(g_upd_txt[0] ? g_upd_txt[0] : "", NULL, 0);
+        draw_paras(g_upd_txt[1] ? g_upd_txt[1] : "", g_upd_txt[2] ? g_upd_txt[2] : "", g_upd_txt[3] ? g_upd_txt[3] : "",
+                   1);
+        draw_items(it, n, LIST_Y1 - (float)n * ROW_H, LIST_Y1);
+        draw_hints(n > 1 ? "Choose" : "Go on", NULL, NULL);
+        break;
+    case P_UPD_ASK:
+        draw_chrome(g_ask[0], NULL, 0);
+        draw_paras(g_ask[1], g_ask[2], g_ask[3], 0);
+        draw_items(it, n, LIST_Y1 - 2.0f * ROW_H, LIST_Y1);
+        draw_hints("Choose", "Back", NULL);
+        break;
     case P_S3D_NOTICE:
         draw_chrome(k_s3d_title, NULL, 0);
-        draw_paras(k_s3d1, k_s3d2, k_s3d3, 1);
+        draw_paras(pvr_c3d_stereo_stop_lasts() ? k_s3d1 : k_s3d1o, pvr_c3d_stereo_stop_lasts() ? k_s3d2 : k_s3d2o, k_s3d3,
+                   1);
         draw_items(it, n, LIST_Y1 - ROW_H, LIST_Y1);
         draw_hints("Go on", NULL, NULL);
         break;
-#endif /* SA_3D */
 #endif
     }
     bottom_ui_end();
@@ -1423,18 +1460,7 @@ static void draw_page(const Item *it, int n) {
 /* ---- commands ------------------------------------------------------------------------------- */
 
 /* warp_arm's refusal (r = -WARP_REF_*) as a sentence for the notice. */
-static const char *refusal(int r) {
-    switch (-r) {
-    case WARP_REF_BUSY: return "A warp is already under way.";
-    case WARP_REF_NOT_STORY: return "Warps start from a level or a field.";
-    case WARP_REF_NOT_OFFERED: return "This character cannot warp there.";
-    case WARP_REF_THERE: return "You are already there.";
-    case WARP_REF_HUNG: return "The game is stuck in a level start or load.";
-    case WARP_REF_RESTARTED:
-    case WARP_REF_ENDED: return "Warps are over until you start the game again.";
-    default: return "The warp cannot start now. Try again from a level or a field.";
-    }
-}
+static const char *refusal(int r) { return warp_why_text(warp_why_refused(-r, data_status())); }
 
 /* One page back (B, or a Back row); leaving the Settings pages for the first page saves them. */
 static void go_back(void) {
@@ -1536,6 +1562,22 @@ static int activate(const Item *x) {
     case IT_SETTINGS:
         push(P_SETTINGS);
         break;
+    case IT_UPD_ROW: /* the page that asks, with the warning that the game closes at the end */
+        if (!update_install_ask(g_ask[0], g_ask[1], g_ask[2], g_ask[3], g_ask[4], g_ask[5], UPD_TEXT_MAX)) break;
+        push(P_UPD_ASK);
+        M.warn_shown = M.warn_armed = 0;
+        break;
+    case IT_UPD_YES: { /* Update now: the install's page, its own loop; the Menu comes back after a failure */
+        cmd_note("update now");
+        int r = warpmenu_install_page(fr, 1);
+        if (r == WM_APT_EXIT) return WM_APT_EXIT;
+        while (M.depth) M.depth--;
+        page()->sel = 0;
+        break;
+    }
+    case IT_CHECK_NOW: /* the worker checks; this frame and every later one only look (the help shows the answer) */
+        if (settings_value(SK_UPDATE_CHECK) && update_check_now()) cmd_note("check now");
+        break;
     case IT_GROUP:
         push(P_SET_GROUP);
         page()->cat = x->arg;
@@ -1549,12 +1591,6 @@ static int activate(const Item *x) {
         break;
     case IT_SET: { /* A: a list goes to its next value (round), a stepper one step up (it stops at its maximum) */
         const SRow *r = &k_rows[x->arg];
-#ifdef SA_3D
-        if (r->key == SK_STEREO && s3d_retryable()) { /* "Stopped" or "Needs the SD card": try 3D again */
-            pvr_c3d_stereo_retry();
-            break;
-        }
-#endif /* SA_3D */
         row_apply(r, row_next(r, 1, r->opt != NULL));
         break;
     }
@@ -1590,12 +1626,6 @@ static int menu_input(u32 down, u32 rep, u32 held) {
         const Item *x = &it[p->sel];
         if (p->kind == P_SET_GROUP && x->id == IT_SET && x->enabled && (rep & (KEY_DLEFT | KEY_DRIGHT))) {
             const SRow *r = &k_rows[x->arg];
-#ifdef SA_3D
-            if (r->key == SK_STEREO && s3d_retryable()) { /* "Stopped" or "Needs the SD card": Right tries again */
-                if (rep & KEY_DRIGHT) pvr_c3d_stereo_retry();
-                return -1;
-            }
-#endif /* SA_3D */
             row_apply(r, row_next(r, (rep & KEY_DLEFT) ? -1 : 1, 0));
             return -1;
         }
@@ -1694,7 +1724,7 @@ int warpmenu_wants_open(u32 held, u32 down, u64 now) {
         g_sel_t0 = now;
     }
     if (!(held & KEY_SELECT) || (held & others)) g_sel_armed = 0;
-    if (g_sel_armed && now - g_sel_t0 >= (u64)WARPMENU_HOLD_MS) {
+    if (g_sel_armed && hold_passed(now, g_sel_t0, WARPMENU_HOLD_MS)) {
         g_sel_armed = 0;
         g_open_why = "SELECT";
         return 1;
@@ -1729,6 +1759,13 @@ static void close_masks(void) {
 
 int warpmenu_run(const WarpMenuCtx *ctx) {
     if (!g_ok) return WM_RESUME;
+#if SETTINGS_ON
+    if (ctx->update_page) {
+        aica_sync(); /* the sound as for the Menu (below) */
+        audio_pump(0, svcGetSystemTick());
+        return update_late_page(ctx->frame);
+    }
+#endif
     u64 t0 = svcGetSystemTick();
     u32 ph = g_hw_phase;
     memset(&M, 0, sizeof M);
@@ -1764,7 +1801,7 @@ int warpmenu_run(const WarpMenuCtx *ctx) {
         /* The save page's keys (A, B, Up, Down) count only once it has been on screen Q_SHOWN_MIN vblanks and they
          * were seen released; arming selects "No, go back". So the A that chose "Warp now", a held A or a quick
          * second A answer nothing. START, SELECT and ZL+ZR still close the menu. */
-        if (page()->kind == P_WARN && !M.warn_armed) {
+        if ((page()->kind == P_WARN || page()->kind == P_UPD_ASK) && !M.warn_armed) {
             if (M.warn_shown >= Q_SHOWN_MIN && !(held & (Q_KEYS | KEY_B))) {
                 M.warn_armed = 1;
                 page()->sel = 0;
@@ -1783,7 +1820,7 @@ int warpmenu_run(const WarpMenuCtx *ctx) {
         draw_page(it, n);
         pvr_c3d_present(0); /* no new TA frame: the top keeps its picture, the bottom shows the menu */
         gspWaitForVBlank();
-        if (page()->kind == P_WARN && M.warn_shown < Q_SHOWN_MIN) M.warn_shown++;
+        if ((page()->kind == P_WARN || page()->kind == P_UPD_ASK) && M.warn_shown < Q_SHOWN_MIN) M.warn_shown++;
         if (svcGetSystemTick() - flushed >= SYSCLOCK_ARM11) {
             hwlog_flush();
             flushed = svcGetSystemTick();
@@ -1894,7 +1931,6 @@ int warpmenu_question(u32 frame) {
     return -1;
 #endif
 }
-#ifdef SA_3D
 
 int warpmenu_s3d_notice(u32 frame) {
 #if SETTINGS_ON
@@ -1946,15 +1982,189 @@ int warpmenu_s3d_notice(u32 frame) {
     return -1;
 #endif
 }
-#endif /* SA_3D */
+
+const char *warpmenu_bullet(void) {
+    return bottom_ui_system_font() && bottom_ui_has_glyph(0x2022) ? "•" /* U+2022 in UTF-8 */ : "-";
+}
+
+#if SETTINGS_ON
+typedef struct {
+    const char *p2, *p3;
+} PageFit;
+static int page_fits(const char *p1, void *ctx) {
+    const PageFit *f = ctx;
+    float sc;
+    return paras_size(p1, f->p2 ? f->p2 : "", f->p3 ? f->p3 : "", 1, &sc);
+}
+#endif
+
+int warpmenu_update_page(u32 frame, const char *title, const char *p1, const char *p2, const char *p3,
+                         const char *ok_text, const char *ok2_text, int *ok) {
+    *ok = 0;
+#if SETTINGS_ON
+    if (!g_ok || !bottom_ui_system_font()) return -1;
+    u32 ph = g_hw_phase;
+    memset(&M, 0, sizeof M);
+    M.frame = frame;
+    M.st[0].kind = P_UPDATE;
+    /* the points that do not fit above the rows even at the smallest size are left out, the last first (the tool
+     * bounds them, the console's own font decides): the page never runs into its rows */
+    static char p1_fit[UPD_TEXT_MAX];
+    snprintf(p1_fit, sizeof p1_fit, "%s", p1 ? p1 : "");
+    PageFit pf = {p2, p3};
+    int cut = upd_points_trim(p1_fit, page_fits, &pf);
+    if (cut) hwlog_printf("update: page: %d point%s left out (no room on the page)\n", cut, cut > 1 ? "s" : "");
+    g_upd_txt[0] = title;
+    g_upd_txt[1] = p1_fit;
+    g_upd_txt[2] = p2;
+    g_upd_txt[3] = p3;
+    g_upd_txt[4] = ok_text;
+    g_upd_txt[5] = ok2_text;
+    g_hw_menu = 1; /* the watchdog's menu rule, as in the paused menu */
+    g_hw_phase = PH_MENU;
+    hidSetRepeatParameters(18, 5);
+    bottom_ui_show(1);
+    hidScanInput(); /* the first scan sees every held key as newly pressed: swallowed */
+    int ret = WM_RESUME, shown = 0, armed = 0, waited = 0;
+    for (;;) {
+        g_hw_beat++;
+        u64 t_apt = svcGetSystemTick();
+        if (!aptMainLoop()) {
+            ret = WM_APT_EXIT;
+            break;
+        }
+        if (svcGetSystemTick() - t_apt > SYSCLOCK_ARM11 / 4) armed = shown = waited = 0; /* as warpmenu_question */
+        hidScanInput();
+        /* the question's rule: A counts once the page has been on screen Q_SHOWN_MIN vblanks and A was seen released;
+         * a key that never reads released ends the page after Q_GIVE_UP (not marked as seen: shown again next time) */
+        if (!armed) {
+            if (shown >= Q_SHOWN_MIN && !(hidKeysHeld() & Q_KEYS)) armed = 1;
+            else if (shown >= Q_SHOWN_MIN && ++waited >= Q_GIVE_UP) break;
+        } else {
+            Item it[MAX_ITEMS];
+            int n = build_items(it);
+            u32 rep = hidKeysDownRepeat();
+            if (rep & KEY_UP) M.st[0].sel = step_sel(it, n, M.st[0].sel, -1);
+            if (rep & KEY_DOWN) M.st[0].sel = step_sel(it, n, M.st[0].sel, 1);
+            if (hidKeysDown() & KEY_A) {
+                *ok = 1 + (n > 1 ? M.st[0].sel : 0); /* 1: the first row (Not now, or OK); 2: Update now */
+                break;
+            }
+        }
+        if (!armed) M.st[0].sel = 0; /* the first row (Not now) until the keys count */
+        Item it[MAX_ITEMS];
+        int n = build_items(it);
+        draw_page(it, n);
+        pvr_c3d_present(0);
+        gspWaitForVBlank();
+        if (shown < Q_SHOWN_MIN) shown++;
+    }
+    bottom_ui_show(0);
+    close_masks(); /* the A stays away from the game until released */
+    if (waited >= Q_GIVE_UP) g_mask_stick = 0; /* a pad that never centres would otherwise stay dead (as the question) */
+    g_hw_menu = 0;
+    g_hw_phase = ph;
+    for (int i = 0; i < 6; i++) g_upd_txt[i] = NULL; /* the caller's buffers end with its call */
+    return ret;
+#else
+    (void)frame;
+    (void)title;
+    (void)p1;
+    (void)p2;
+    (void)p3;
+    (void)ok_text;
+    (void)ok2_text;
+    return -1;
+#endif
+}
+
+#if SETTINGS_ON
+/* Update now's page (update.c's step 2): the state's title and text, the bar, and when the step has ended one row.
+ * Drawn from update_install_view every vblank; B stops a download or a check, A on the row leaves (closes the game
+ * after an install). The row's A counts by the question's rule (on screen Q_SHOWN_MIN vblanks, A seen released). */
+static void draw_install(const UpdInstView *v, const UpdTextArgs *a, int sel) {
+    g_light = 0;
+    bottom_ui_begin();
+    draw_chrome(v->title, NULL, 0);
+    float y = text_wrap(14.0f, LIST_Y0 + 1.0f + bottom_ui_cap_height(SC_NOTE) + 3.0f, SW - 28.0f, v->body, SC_NOTE, C_TEXT);
+    if (v->bar) { /* the bar: its frame, then the part done */
+        float y0 = y + 6.0f, y1 = y0 + 12.0f, x0 = 14.0f, x1 = SW - 14.0f;
+        double f = a->total ? (double)a->done / (double)a->total : 0.0;
+        if (f > 1.0) f = 1.0;
+        bottom_ui_rect(x0, y0, x1, y1, 0xFFFFFF26u, 0xFFFFFF26u);
+        bottom_ui_rect(x0 + 1.0f, y0 + 1.0f, x0 + 1.0f + (float)((x1 - x0 - 2.0f) * f), y1 - 1.0f, C_SEL_T, C_SEL_B);
+    }
+    if (v->row) {
+        float ry = LIST_Y1 - ROW_H, b = baseline_in(ry, ROW_H, SC_ROW);
+        if (sel) {
+            bottom_ui_rect(6.0f, ry + 1.0f, SW - 6.0f, ry + ROW_H - 1.0f, C_SEL_T, C_SEL_B);
+            bottom_ui_rect(6.0f, ry + 1.0f, 9.0f, ry + ROW_H - 1.0f, C_ACCENT, C_ACCENT);
+        }
+        bottom_ui_text(ROW_X, b, v->row, SC_ROW, sel ? C_WHITE : C_TEXT, 0);
+        draw_hints(v->closes ? "Close" : "Go on", NULL, NULL);
+    } else if (v->b_stops)
+        draw_hints(NULL, "Stop", NULL);
+    bottom_ui_end();
+}
+
+int warpmenu_install_page(u32 frame, int in_menu) {
+    if (!g_ok || !bottom_ui_system_font()) return WM_RESUME;
+    u32 ph = g_hw_phase;
+    if (!in_menu) { /* from the start's page: the Menu's rules for the watchdog and the bottom screen */
+        g_hw_menu = 1;
+        g_hw_phase = PH_MENU;
+        bottom_ui_show(1);
+    }
+    hwlog_printf("ui: frame %lu update now\n", (unsigned long)frame);
+    update_install_begin();
+    hidScanInput();
+    int ret = WM_RESUME, shown = 0, armed = 0;
+    UpdInstView v;
+    for (;;) {
+        g_hw_beat++;
+        if (!aptMainLoop()) {
+            update_install_exit();
+            ret = WM_APT_EXIT;
+            break;
+        }
+        hidScanInput();
+        int st = update_install_view(&v);
+        (void)st;
+        if (!v.row) armed = shown = 0;
+        else if (!armed && shown >= Q_SHOWN_MIN && !(hidKeysHeld() & KEY_A)) armed = 1;
+        if (v.row && armed && (hidKeysDown() & KEY_A)) {
+            ret = v.closes ? WM_APT_EXIT : WM_RESUME;
+            if (v.closes) hwlog_printf("update: install done: the game closes\n");
+            break;
+        }
+        if (v.b_stops && (hidKeysDown() & KEY_B)) update_install_stop();
+        UpdTextArgs a;
+        memset(&a, 0, sizeof a);
+        update_install_progress(&a.done, &a.total);
+        draw_install(&v, &a, armed);
+        pvr_c3d_present(0);
+        gspWaitForVBlank();
+        if (v.row && shown < Q_SHOWN_MIN) shown++;
+    }
+    hwlog_flush();
+    if (!in_menu) {
+        bottom_ui_show(0);
+        close_masks();
+        g_hw_menu = 0;
+        g_hw_phase = ph;
+    }
+    return ret;
+}
+#endif /* SETTINGS_ON */
 
 /* The scene skip's hint (core/game/sceneskip.h): "START: skip" for 4 s from the moment a press would be taken (a new
  * scene or movie that can be skipped in this session), and for 3 s after any other button; never with the
  * Menu open (no badge is drawn then), a save note or a red line (they come first), while the warp machine drives
  * the game or holds the player's buttons (a warp as another character through its story's opening: warp_busy() is
  * 0 there but drive_input is 1, and START does nothing), in attract mode, or for a scene or movie
- * that cannot be skipped here (own save: not a proven scene, or a movie not open). Wall time (the 50 Hz option
- * counts no fields here). */
+ * that cannot be skipped here (own save: not a proven scene, or a movie not open). In a warp's destination the
+ * machine no longer drives, so the scene that plays on arriving has the hint from its first field (warp_busy).
+ * Wall time (the 50 Hz option counts no fields here). */
 static int skip_hint(void) {
     static u32 ctx = 0xFFFFFFFFu;
     static u64 until;
@@ -1995,7 +2205,7 @@ void warpmenu_badge(u32 frame) {
     if (!g_ok) return;
 #if SETTINGS_ON
     if (g_bnote && frame - g_bnote_fr < g_bnote_len) { /* a save made at a close */
-        bottom_ui_badge(g_bnote, g_bnote_col);
+        bottom_ui_badge(g_bnote, g_bnote_col, 0);
         return;
     }
     g_bnote = NULL;
@@ -2015,7 +2225,22 @@ void warpmenu_badge(u32 frame) {
         s = note;
         col = 0xFFC34DFFu;
     }
-    bottom_ui_badge(s, col);
+#if SETTINGS_ON
+    /* the update check's note ("Version 0.5.1 is out: see the Menu"), once a session, 6 s: only on a quiet line (never
+     * over a red line, any warp's line, a save note, or the scene skip's hint and note); it waits for such a moment,
+     * and its 6 s start then */
+    else if (!s[0]) {
+        const char *un = update_note_due();
+        if (un) {
+            update_note_shown();
+            s = un;
+            col = C_ACCENT;
+        }
+    }
+#endif
+    /* the bottom screen goes dark with the top one, this line too; but a warp's loading notice and the red lines (a game
+     * that is stuck, a warp that failed, the log) are there for a player who looks at a dark screen */
+    bottom_ui_badge(s, col, col == 0xFF7A70FFu || !strcmp(s, "Loading..."));
 }
 
 /* ---- the stop page (main.c: the game's CPU lost in empty memory, core sh4.h cpu_lost_field) ------------------------

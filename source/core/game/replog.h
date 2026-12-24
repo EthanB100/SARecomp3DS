@@ -31,6 +31,16 @@
  * proven). A checkpoint hashes the CPU with its instruction count, which the rule changes inside a wait, so a replay
  * runs in the recording's state; a log without the line was made before the rule: off.
  *
+ * The sphere query's far triangles (core/natives/trifar_guest.h): the first "fast: trifar on|off" line (have_trifar,
+ * trifar; a log without it was made before the rule: off). They change the instruction count too, so a level's load can
+ * end a field sooner with them, and every input recorded after it would come a field off: a replay runs in the
+ * recording's state (replog_trifar_state). A key that names the other state holds, to compare the two on one recording;
+ * the checkpoints then compare without the CPU's hash (replog_hash_ok).
+ *
+ * The work of the step that is not drawn (core/natives/hidden.h): the first "fast: hidden on|off" line (have_hidden,
+ * hidden; none: off), and a replay runs in that state, for the same reason. In the other one some words of main RAM that
+ * nothing reads are not the recording's either: the checkpoints then compare sound RAM alone.
+ *
  * The first game: line is kept. At the first boundary it is compared with
  * this run's (g_replog_game_now, set by gameid.c at boot): the snapshot and
  * file hashes, IP.BIN's product, version and area, the SONICAD hash and
@@ -68,6 +78,8 @@ typedef struct RepLog {
     int have_lag, lag_mode;
     u32 lsw_ok, lsw_bad;
     int have_proven, proven; /* the first "fast: proven waits on|off" line (core fast.h): the rule's state */
+    int have_trifar, trifar; /* the first "fast: trifar on|off" line (core natives/trifar_guest.h) */
+    int have_hidden, hidden; /* the first "fast: hidden on|off" line (core natives/hidden.h) */
     RepSkip *skip; /* the scene skips' records (sceneskip.h) */
     u32 nskip, cskip, iskip, skip_ok, skip_bad, movie_stops;
     u32 seq;
@@ -106,6 +118,22 @@ int replog_line(RepLog *r, const char *line);
 void replog_finish(RepLog *r);
 /* The hash checkpoints of boundary `frame` (*n of them, 0 if none). Call with ascending frames. */
 const RepHash *replog_hashes(RepLog *r, u32 frame, u32 *n);
+/* One of them against this run's hashes: CPU, main RAM, sound RAM. without: 1 without the CPU's (this run counts other
+ * instructions than the recorded one, as the state of the far triangles differs, and that hash has the count in it),
+ * 2 without main RAM's too (the state of the work of the step that is not drawn differs). */
+static inline int replog_hash_ok(const RepHash *h, u32 cpu, u32 ram, u32 aram, int without) {
+    return (without >= 1 || h->h[0] == cpu) && (without >= 2 || h->h[1] == ram) && h->h[2] == aram;
+}
+/* The far triangles' state of a run, and that of the work of the step that is not drawn. key: 0 or 1 where a config
+ * file or the environment names it, else -1; recorded:
+ * the log's state, -1 without its line; dflt: the state of a run that is no replay and names nothing. */
+static inline int replog_trifar_state(int key, int replaying, int recorded, int dflt) {
+    return key >= 0 ? key != 0 : replaying ? recorded > 0 : dflt;
+}
+/* 1 for a replay in the other state than its recording's (what the checkpoints leave out: replog_hash_ok). */
+static inline int replog_trifar_no_cpu(int state, int replaying, int recorded) {
+    return replaying && state != (recorded > 0);
+}
 /* Boundary `frame`: arrival checks, then the logged pokes. report() gets a line
  * (no newline) per arrival check and per bad poke (and, at the first call, a
  * game: difference). Returns the mismatches. */

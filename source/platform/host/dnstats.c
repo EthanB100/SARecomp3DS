@@ -65,6 +65,7 @@ static const char *dn_bname(unsigned k) {
         "cws_open", "cws_close_out", "cws_close_end", "cws_split", "cws_len2", "cws_len3_4", "cws_len5_8",
         "cws_len9_16", "cws_len17plus",
         "lt_nonfinite_passes", "lt_nan_positions", "lt_alias_normals_out", "lt_alias_out_out", "lt_alias_lut_out",
+        "tx_once_calls", "tx_once_strips", "tx_once_verts", "tx_once_ram_strips",
         "txm_calls", "txm_runs", "txm_strips", "txm_verts", "txm_nok_bit_off", "txm_nok_qacr", "txm_nok_window",
         "txmb0_none", "txmb1_count_read", "txmb2_n_range", "txmb3_unused", "txmb4_slice", "txmb5_sq_address",
         "txmb6_output_ram", "txmb7_list_ram", "txmb8_test_exit", "txmb9_last_strip",

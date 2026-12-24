@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate source/core/hw/gameid_tab.h: the boot identity constants of Sonic
-Adventure PAL v1.003 (source/core/hw/gameid.c, docs/MODS.md).
+Adventure, the European release (source/core/hw/gameid.c, docs/MODS.md).
 
 usage: python -I tools/disc/mkgameid.py --gdi FILE [--content DIR] [--cold DIR] [--out FILE]
 
@@ -19,7 +19,7 @@ source/core/hw/gameid_tab.h (through a temporary file renamed when whole; "-" pr
     (for the log when an image differs) and the instruction count of its stop (coldboot-cpu.txt's
     "instructions"), which the apps' first start checks and stops at (source/core/hw/coldboot.c). Without
     --cold these keep the values of the header there now (read before anything is written).
-Refuses a disc whose IP.BIN is not product MK-5100050 version V1.003.
+Refuses a disc whose IP.BIN is not the European release's (product MK-5100050 and its version).
 """
 import argparse
 import os
@@ -86,7 +86,7 @@ def main():
     ip = t.sector(gdls.TRACK_LBA)
     hw, area, product, version = ip[0:16], ip[0x30:0x38], ip[0x40:0x4A], ip[0x4A:0x50]
     if product != b"MK-5100050" or version != b"V1.003":
-        sys.exit("disc is %r %r area %r: not Sonic Adventure PAL v1.003" % (product, version, area))
+        sys.exit("disc is %r %r area %r: not the European Sonic Adventure (PAL, MK-5100050)" % (product, version, area))
     pvd = t.sector(gdls.TRACK_LBA + 16)
     if pvd[1:6] != b"CD001":
         sys.exit("no ISO9660 volume descriptor")

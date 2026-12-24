@@ -1,11 +1,199 @@
 # Changelog
 
+## 0.5.0 - 2026-12-25
+
+Less work for the same game, one game for flat and 3D, and updates from the game itself. Install it over 0.2.0: your
+save and settings stay. Earlier versions cannot tell you about updates.
+
+- **Speed.** On a New 3DS XL, along the hardware test's own route through five of the slowest acts, the main processor
+  needs on average about 36% less time for a picture than without this version's speed work: 34.0 ms instead of 56.3 in
+  Sky Deck 3, 25.5 instead of 36.1 in Final Egg 2, 17.6 instead of 26.8 in Speed Highway 3, 29.9 instead of 44.9 in
+  Windy Valley 1 and 29.4 instead of 51.6 in Windy Valley 2 ([docs/PERFORMANCE.md](docs/PERFORMANCE.md) says how this
+  was measured; full speed is 33.4 ms a picture, and play takes longer than this route). The game still does not run at
+  full speed everywhere. You see and play the same game, but by the game's own clock a change of level or section may
+  now and then end 1/60 of a second sooner. The figures here are of a test version of 24 December, before the last parts
+  of the speed work.
+- **The last fight, Perfect Chaos,** no longer drops to half its speed in the seconds after each hit, when hundreds of
+  small sprites are on the screen. In one whole fight on a New 3DS XL (with a test version of 24 December) its slowest
+  second now shows about 20 pictures; before, it was 13 (30 is full speed).
+- **Less delay from a button to the picture:** about 16 ms on average in five slow acts (9 to 22), worked out from a
+  console's log and not yet measured on one. Each picture is drawn while the game works on the next one, instead of when
+  its turn on the screen comes. The same pictures are shown in the same order. `present_early=0` in `config.txt` turns
+  it off.
+- **A shorter start.** The film with the company's name begins about three and a half seconds sooner (3.4 in an
+  emulator; not yet measured on a console). The game shows a black picture for four seconds before it, and this version
+  does not wait them out. `start_wait=1` in `config.txt` brings the wait back.
+- **3D in the one game, on the 3D slider.** On a console with a 3D screen the slider turns the top screen's 3D on and
+  sets how deep it looks, from gentle just above its bottom (4.5 pixels per eye at infinity) to strongest at its top (15
+  pixels; the strongest step of 0.2.0-3d was 12), in a straight line; all the way down the picture is flat. In Sky Chase
+  it is always flat: in 3D the aiming markers stood in front of their targets. There is no 3D setting. The screen's
+  depth is chosen by scene, and nothing comes out of the screen. With Supersampling on (Off by default), the pictures
+  drawn while the slider is up are drawn without it. A New 2DS XL, or a console whose model cannot be read, makes no 3D
+  and shows no text about it (not tried on a 2DS).
+- **"Sonic Adventure 3D" (0.2.0-3d) is retired.** Install this version, start it once, then delete Sonic Adventure 3D;
+  the save and settings are shared. What you chose in its rows 3D, Depth, Pop-out and Screen is not used any more, "3D:
+  Off" included: the slider decides. If that game froze on its last 3D picture, 3D is off for one start here, a page
+  says so, and the next start tries it.
+- **800 pixels across with the 3D slider down.** The flat picture uses the top screen's full 800 pixels across instead
+  of 400, for sharper edges and small text (with Supersampling on, not yet seen on a console). The game changes between
+  this and 3D by itself, also while you play. In an emulator it stays at 400 pixels, because Azahar's window shows only
+  the left half of the 800; `top800=0` in `config.txt` keeps 400 on a console too.
+- **The game looks for updates.** At each start it asks GitHub for one small signed file. If a newer version is out, a
+  page says so once for each version, with up to four points on what changed (these are not yet seen on a console), and
+  the Menu keeps a reminder for up to 14 days after the last answer that named it. The start does not wait for the
+  answer: the page comes when the answer does, as long as you are not playing yet (seen in an emulator, not yet on a
+  console); a film or a demo is not interrupted. Once you play, a short note points to the Menu instead, and the page
+  follows at the next start. If the check cannot run or finish, a short note says why. The game sends nothing about you
+  (GitHub sees your internet address, as for any web page), and with wireless off it does not connect. Settings > Game >
+  Check for updates turns the check off; Check now, below it, asks again (not yet seen on a console). More in the README
+  under "Privacy".
+- **Update now**, in the Menu and (when this start got an answer) on that page, downloads the new version from GitHub,
+  installs it through the console's installer only if its size and SHA-256 are those in the signed file, and closes the
+  game; you start it again from the HOME Menu. It does so only when you choose it, and only in the release CIA installed
+  as a title. Your save, settings and logs stay. If the download or its check fails, nothing is installed. The page says
+  how large the download is and that it may take 5 to 10 minutes. If you stop it or the network does, what came so far
+  stays on the SD card, and a later Update now to the same version goes on from there.
+- **Item boxes.** The picture that slides in when a box breaks is no longer blurred by the 3D object drawn before it.
+  The blur was reported where Sonic runs down the building in Speed Highway, and there the pictures are now sharp on a
+  console. The rule covers these pictures in every stage and with every screen setting; `mipflat=0` in `config.txt`
+  turns it off.
+- **The HUD on the top screen** is drawn larger, if you moved it there: 140%, or less where a part would leave the
+  picture or meet another (`hud_top_scale` in `config.txt`).
+
+Smaller things:
+
+- The sound stops at once, with a short fade, when you open the Menu or the HOME Menu or close the lid, and fades in
+  again when you go on (not yet heard on a console). Before, the way back from the HOME Menu could begin with a crack,
+  and after a visit to the Menu a fifth of a second of the music was often missing.
+- Froggy on Sand Hill and in Big's stages stays with Pictures Off too, over black (before, Off hid him). In Big's stages
+  he is now as large as on Sand Hill and turns as smoothly (before, smaller and in 12 steps a second), and he turns
+  about the middle of his body, in the middle of the screen or of the room the HUD leaves.
+- Big's fishing display and Egg Viper's long gauge stay in one piece on the top screen (not yet seen on a console).
+  Before, with the HUD on the bottom screen, the fishing number and the crank, and that gauge's filling, were shown
+  there without the rest.
+- In fights with a longer boss gauge (Chaos 2, 4 and 6 and Perfect Chaos, for example) the word "Target:" lay on the
+  time on the bottom screen. There it now stands above the gauge's right end, and there is clear space between the gauge
+  and the time (the clear space not yet seen on a console).
+- In Sky Chase the score and the Tornado's gauge now go where the rest of the HUD goes: to the bottom screen, or larger
+  on the top one (not yet seen on a console). Before, they stayed small on the top screen, and the lives could lie on
+  the gauge's name.
+- The red arrows on the floor in Sky Deck, act 3, no longer flicker from some views. The rule covers every see-through
+  picture that lies on a floor or a wall; `tnear=0` in `config.txt` turns it off.
+- A long sentence on the bottom screen's status line is shown in two lines. Before, it was shrunk to fit one.
+- Whenever a warp cannot be asked for (in the game's menus, in Trial, during a title-screen demo, while a warp is under
+  way, ...), the Menu says why in one sentence (not yet seen on a console).
+- Settings: the help above the rows has room for the longest help a row of the page can show, so the rows stay in place,
+  and "N changed" stays on a row after you leave the Settings pages only while the change waits for the next start (not
+  yet checked on a console).
+- A warp as Knuckles into a story not yet started ends his opening movie by itself, about 15 seconds sooner there (seen
+  on the PC and in an emulator, not yet on a console).
+- START works in the cutscene a warp arrives in. Some places begin with a cutscene: Red Mountain 1, Chaos 6, Egg Viper
+  and Perfect Chaos as Sonic, for example. START now counts there from the first moment (the cutscene ends one and a
+  half to two seconds in at the earliest), and the hint on the bottom screen shows at once. Before, a press in the
+  cutscene's first minute did nothing. While it plays, the Menu's Warp page offers the places again; a warp chosen there
+  starts when you can move.
+- The Warp page's remark on Perfect Chaos said "cutscenes, no fight". That was wrong: two cutscenes come first (3
+  minutes 54 seconds at full speed; START skips them), then the fight.
+- The Warp page no longer offers "Twinkle Park 2 (Amy)" to Sonic: there the picture stayed black and he died at once,
+  every time. It stays on Amy's page.
+- Your own pictures on the bottom screen get their memory when the game starts. Before, they stayed away until the next
+  start if memory was short in the moment one was needed.
+- From one stage to the next, between two acts and before a new try the bottom screen no longer flashes up. It went dark
+  with the top screen, came back bright while that one was black or showed the stage's card, then went dark once more.
+  Now all of it goes dark with the top screen, the place's name too, and the new place's name comes when the top screen
+  fades in, together with your own picture of the place if you have added one. On the way from an adventure field into a
+  stage, and from one area of a field to the next, it goes dark with the top screen too.
+- After a warp the bottom screen could keep your own picture of the place you left under the new place's name for about
+  two seconds (seen in an emulator). The new picture now shows as soon as it is loaded.
+- When `postpal-main-ram.bin` on the SD card is cut short, the screen says what to do: delete it, and the next start
+  makes it again from your disc. The message for a disc of another release no longer offers a way to skip the check.
+- Holding START and SELECT to quit, SELECT for the Menu or a finger on the touch screen no longer ends too early when
+  the console's clock steps back a little in that moment.
+- The game's messages, the documents and the disc tools name the disc as the European release (it is the only European
+  disc) instead of a version number.
+- With "Tails follows Sonic" On the game could stand still as an act begins (found on the PC, in Red Mountain 1, in one
+  of three tries; not seen on a console): Tails was put into the act from a place far above it, and the game looked for
+  obstacles all the way down. It no longer looks where nothing can be hit.
+- The game closes also when the console's sound chip no longer answers. Before, it would have waited for it without end.
+  Nobody has seen that happen.
+- Loads and the start read less from the SD card (on a New 3DS XL a level load was about 2 seconds shorter, and a start
+  about 1 second from the second one on): the game keeps a packed copy of its start-up image beside it
+  (`postpal-main-ram.packed`, 4.3 MB, made once, by a start that takes some seconds longer for it), keeps files that
+  every level load reads again in memory, and reads long files in larger pieces. `start_copy=0`, `gd_keep=0` and
+  `gd_big=0` in `config.txt` turn these off.
+- Where the speed comes from: the game comes to the same results with less work. `config.txt` can turn each part off but
+  the last two ([docs/CONFIG.md](docs/CONFIG.md), "Speed switches"):
+  - what a moving character can hit among the floors and walls around it (`trifar=0`);
+  - the light on models that change their shape, the steps around the drawing of every model, and the angles
+    (`onepass=0`); cutting the triangles that reach behind the camera (`njclip=0`);
+  - the drawing work in a step of the game that is not drawn, which is left out: when a picture takes two fields, the
+    game moves everything twice and draws it once (`hidden_draw=0`);
+  - small steps (`routines=0`): drawing small sprites such as dust and sparks, which objects of the level appear, stay
+    or touch each other, the pieces of a level that can move (water, lifts, doors, rubble), finding a joint in a
+    skeleton, walking along a path, and copying, unpacking and looking things up while a level loads;
+  - the small sums that every movement needs, thousands of them for each picture (`leaves=0`);
+  - the new searches through the lists of items and motions (`walkcf=7`);
+  - what lies outside the picture: the graphics chip threw it away, now it never gets it (`offscreen=0`);
+  - the triangles of the models, whose corner points went through a buffer and were copied several times, and now go
+    straight to their places (`njdraw=3`);
+  - some of the game's routines, which run as one translated piece each instead of many small ones (`whole=0`);
+  - the thread that hands the sound to the console's sound processor, which now runs on another processor core
+    (`ndsp_core=0`), and the top screen's finished pictures, which now lie in the graphics chip's own memory, except with
+    Supersampling on (`fbvram=0`);
+  - the game's main memory, which now lies at the address that the game itself uses, so that every look into it takes
+    fewer steps;
+  - the program's own code, which lies in a new order, so that the processor waits less for it.
+
+For contributors:
+
+- There is no 3D build any more: `./build.sh` makes the game, `./build.sh --hwtest` the hardware test, and `--3d` is
+  refused.
+- `tools/make_set.sh` has two new steps: `hidden` makes the table of the drawing work that is left out, `whole` the
+  routines that run as one piece ([docs/design/whole-functions.md](docs/design/whole-functions.md)). Run it again over a
+  set made for an earlier version: it adds both and keeps every step whose input has not changed. Without them the game
+  does all the work, block by block, as before.
+- `tools/layout/order_regen.sh` makes the new order of the code, from counts of the game's own pictures
+  ([docs/design/code-order.md](docs/design/code-order.md)). Without it the game works, a little slower.
+- On the 3DS main RAM lies at `0x0C000000`, the address the game knows it by. A PC runner built with
+  `EXTRA_CFLAGS=-DSA_GUEST_RAM` has it there too, so that the gates run the same way
+  ([docs/design/fixed-tables.md](docs/design/fixed-tables.md)).
+- A recording names whether it was made with `trifar` and with `hidden_draw`, and a replay runs the same way.
+- The hardware test's key `keymix` turns every speed switch on or off anew for each picture, so that one replay says
+  what each of them saves (`tools/reports/keymix.py`, `tools/yardstick.sh --keymix`); with `keymix=2` or `3` it says
+  what a millisecond of work on the second core costs the main core, for six kinds of work. The test also prints a hash
+  of the top screen's command words per field, counts of the 3D entry points and what longer reads from the SD card cost
+  (`probe:`), and its key `top_switch` changes between the flat picture and 3D by itself.
+- `stripjob=1` lets the second core make the triangles of the models' strips. It is off, because on a console it gained
+  nothing: both cores share one memory ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
+- The switch `stripidx` ([docs/CONFIG.md](docs/CONFIG.md)) is built and off: the graphics chip draws solid triangles
+  from where their corner points were first written. In the one replay that a New 3DS XL has drawn with it, it saved
+  about 0.5 ms a picture on the main core and about 0.9 ms on the chip, but it takes up to 3.3 MB more memory.
+- A shorter drawing command for the graphics chip was tried in the hardware test. On a New 3DS XL 3 of 40 test lists came
+  out wrong with it, so the game keeps the long one.
+- The log's `aud:` line says how often the sound chip called and how many calls got no answer in time
+  ([docs/CONSOLE_TESTING.md](docs/CONSOLE_TESTING.md)). `tools/packaging/build_cia.sh` refuses a program in which
+  something new could write to video memory (`vramcheck.py`), and `tools/azahar/novram.sh` makes a test title in which
+  Azahar shows such a write ([docs/TESTING.md](docs/TESTING.md), "Other checks").
+- The log says how long each step of the start takes (`boot:`), how deep the 3D is when that changes, what the top
+  screen was driven at and why, how each step of a download went, and one line for each request of a download (its host,
+  the times, the bytes and the result).
+- Compiled files are kept outside the checkout and used again by every build of the PC runner and of the 3DS apps as
+  long as nothing that goes into them has changed ([docs/BUILDING.md](docs/BUILDING.md), "Kept objects";
+  `SA_OBJCACHE=0` builds without them). `tests/run.sh` runs two checks at a time, and `tools/gates.sh` has `--jobs`.
+- The state lines of the PC checks have a new hash, which also sees two or three changed signs. Reference lines made
+  before still work: a new runner prints the older hash beside the new one for them.
+- The game-data check refuses private keys. The new gates `first-start`, `stripjob`, `stripidx`, `offscreen`, `trifar`,
+  `hidden`, `called-forms`, `pairs-forge` and `whole-shadow` and the new host checks are in
+  [docs/TESTING.md](docs/TESTING.md). In this version `whole-shadow` ends with `FAIL`: a false alarm of the check itself,
+  explained there.
+
 ## 3D version, v0.2.0-3d - 2026-12-08
 
 A separate release of 0.2.0 with the top screen in stereoscopic 3D: `sarecomp3ds-3d.cia`, "Sonic Adventure 3D",
 installs beside the normal game and shares its save and settings. The 3D slider sets the depth; the Menu has a 3D
 group (3D, Depth, Pop-out, Screen); a guard turns 3D off if a 3D picture ever fails to finish. It is the same game as
-0.2.0; with 3D on it runs about 5% slower. Built with `./build.sh --3d`; the normal app is built without it.
+0.2.0; with 3D on it runs on average about 5% slower (five heavy stages). Built with `./build.sh --3d`; the normal app
+is built without it.
 
 ## 0.2.0 - 2026-12-08
 
@@ -19,8 +207,9 @@ scanning the README's QR code. Playing needs only your disc.
 - The first start prepares the game from your disc, once, and keeps the result on the SD card.
 - The bottom screen: the HUD, boss gauges, race displays, place names, your own picture per level; Froggy turns
   there on Sand Hill and in Big's stages.
-- The Menu (hold SELECT, or ZL+ZR): Warp to any stage as any character on a temporary save, and Settings. The
-  bottom screen says "Loading..." while a warp waits.
+- The Menu (hold SELECT, or ZL+ZR): Warp, as any of the six characters, to the stages and bosses of that character's
+  story and to the adventure fields, on a temporary save; and Settings. The bottom screen says "Loading..." while a
+  warp waits.
 - START skips every story movie and almost every cutscene after a warp. On your own save it skips every story movie
   but one (on the Egg Carrier) and, of the cutscenes, at most the first scene of Sonic's, Tails', Knuckles', Amy's
   and Big's story, when your saved story state matches a save it was checked on (confirmed on a real save for

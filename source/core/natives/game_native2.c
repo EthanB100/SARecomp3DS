@@ -17,6 +17,8 @@
  *    unit per call, about 80 calls a gameplay field).
  *  - The libm atan2 errno wrapper 0x8C10D038 and atan2 0x8C10E5E0, both with the
  *    atan core inline (one unit per call, about 90 calls a gameplay field).
+ *  - The vertex normals of a morphed mesh, 0x8C0563AC, in one pass over its
+ *    faces (one unit per call; onepass.h).
  *
  * The contract is the one of ninja_native.c and game_native.c (read their
  * header comments): segments with fixed SH-4 instruction counts that run only
@@ -54,7 +56,9 @@
 #include "core/sh4_ops.h"
 #include "core/natives/native_common.h"
 #include "core/natives/walkcf.h" /* g2_walk in closed form: the switch and the host's proof hooks (empty on the 3DS) */
+#include "core/natives/onepass.h" /* the routines answered in one go (g_onepass) */
 #include "core/video/drawglue.h"
+#include "core/whole.h" /* the called forms */
 #ifndef __3DS__
 #include "platform/host/dnstats.h" /* SA_DN_STATS (host only) */
 #define DNX(...) __VA_ARGS__
@@ -134,12 +138,13 @@ static u32 g_g2_test_rng = 11;
 #define ST_CHK_SLOT(A, tgt) do { if (STOP_NOW()) LEAVE_SLOT(A, tgt); } while (0)
 
 /* Host profiling (SA_GAME_NATIVE_STATS=1, shared with game_native.c). */
-enum { G2_MESH, G2_WALK, G2_MODEL, G2_KCTX, G2_ATAN, G2_SCALBN, G2_ASIN, G2_ATAN2, G2_ATAN2W, G2_COUNT };
+enum { G2_MESH, G2_WALK, G2_MODEL, G2_KCTX, G2_ATAN, G2_SCALBN, G2_ASIN, G2_ATAN2, G2_ATAN2W, G2_NORMALS, G2_COUNT };
 #ifndef __3DS__
 static const char *const k_g2_name[G2_COUNT] = {"mesh 8C0376D0", "walk 8C02D368", "model 8C03700C",
                                                 "kamui ctx 8C605CEC", "atanf 8C10EEC4", "scalbn 8C10E6F8", "asinf 8C10E4EC",
-                                                "atan2 8C10E5E0", "atan2 wrapper 8C10D038"};
+                                                "atan2 8C10E5E0", "atan2 wrapper 8C10D038", "normals 8C0563AC"};
 static u64 g_g2_insns[G2_COUNT], g_g2_calls[G2_COUNT], g_g2_steps[G2_COUNT], g_g2_lookups;
+static u64 g_g2_ctx_ops;    /* the Kamui context calls done instruction by instruction (g2_kctx_ops) */
 #define G2_STAT(id, n) (g_g2_insns[id] += (u64)(n), g_g2_calls[id]++, \
     (id) == G2_MESH ? (void)DN_ADD(DN_MS_INSN, (n)) : (id) == G2_MODEL ? (void)DN_ADD(DN_MD_INSN, (n)) : (void)0)
 #define G2_STEPSTAT(id) (g_g2_steps[id]++)
@@ -150,6 +155,7 @@ static void g2_report(void) {
     for (int i = 0; i < G2_COUNT; i++)
         printf("  %-18s %llu in %llu runs, %llu single steps\n", k_g2_name[i], (unsigned long long)g_g2_insns[i],
                (unsigned long long)g_g2_calls[i], (unsigned long long)g_g2_steps[i]);
+    printf("  kamui ctx: %llu of its runs instruction by instruction\n", (unsigned long long)g_g2_ctx_ops);
 }
 #else
 #define G2_STAT(id, n) ((void)0)
@@ -173,9 +179,12 @@ static void g2_selftest(Sh4 *c, G2Core core, int id);
     link void name(Sh4 *c) { g2_selftest(c, name##_core, (id)); }           \
     static void name##_core(Sh4 *restrict c)
 #define G2_CHAIN(c) return
+#define G2_CHAIN_AT(c, to) do { (c)->pc = (to); return; } while (0)
 #else
 #define G2_BLOCK_L(link, name, id) link void name(Sh4 *restrict c)
 #define G2_CHAIN(c) RECOMP_RET(c)
+/* the same to a constant PC of the game's own code: no return address, its front-cache slot is known */
+#define G2_CHAIN_AT(c, to) do { (c)->pc = (to); RECOMP_NEXT(c); } while (0)
 #endif
 #define G2_BLOCK(name, id) G2_BLOCK_L(static, name, id)
 #define G2_STAGE_BLOCK(name, id) G2_BLOCK_L(G2_STAGE_LINK, name, id)
@@ -205,6 +214,15 @@ static void g2_selftest(Sh4 *c, G2Core core, int id);
     NATIVE_INSNS(c, left0 - left); \
     G2_STAT(id, left0 - left); \
     if (G2_DG_RET(id)) return; \
+    G2_CHAIN(c); \
+} while (0)
+
+/* The exit of a routine answered whole, n (> 0) instructions: on to pr. */
+#define G2_DONE(id, n) do { \
+    c->pc = c->pr; \
+    c->slice_left -= (s32)(n); \
+    NATIVE_INSNS(c, (n)); \
+    G2_STAT(id, (n)); \
     G2_CHAIN(c); \
 } while (0)
 
@@ -636,9 +654,11 @@ out:
     DG_STAGE((k), fn, (ret), m_ret2, G2_MESH, WH_F_G2_MESH); \
 } while (0)
 
-G2_STAGE_BLOCK(g2_mesh, G2_MESH) {
+#include "core/natives/onepass_draw.h" /* ms_run: the loop in one pass */
+
+/* The loop step by step, from any of its entries. */
+static __attribute__((noinline)) void g2_mesh_steps(Sh4 *restrict c) {
     s32 left0 = c->slice_left;
-    DNX(DN(DN_MS_RUN);)
     if (UNLIKELY(c->fpscr & (FPSCR_PR | FPSCR_SZ))) { g2_step(c); return; }
     s32 left = left0;
     u32 pc = c->pc;
@@ -1010,6 +1030,16 @@ dg_gone: /* a strip routine ran as a stage and left elsewhere: its state is publ
 #endif
 }
 
+G2_STAGE_BLOCK(g2_mesh, G2_MESH) {
+    DNX(DN(DN_MS_RUN);)
+    if (LIKELY(ONEPASS_ON(ONEPASS_SETS) && !TEST_EXIT() && !(c->fpscr & (FPSCR_PR | FPSCR_SZ))) && LIKELY(ms_enter(c))) {
+        if (G2_DG_RET(G2_MESH)) return;
+        G2_CHAIN(c);
+        return;
+    }
+    RECOMP_MUSTTAIL return g2_mesh_steps(c);
+}
+
 /* ==== Collision list walks (0x8C02D368 / 0x8C02D3B6) ========================
  *
  * Two loops of one function over a list of 24-byte records (link at +0 / +4,
@@ -1031,117 +1061,35 @@ dg_gone: /* a strip routine ran as a stage and left elsewhere: its state is publ
  *
  * No store: every taken backward branch calls idle_check.
  *
- * In closed form (game_native.h g_walkcf_on bit WCF_WALK; docs/design/natives.md, "The list walks
- * in closed form"): a run that enters at a continue point (where the exact test returns, and where the generated
- * blocks of a loop's first record branch after a failed test) is answered by one host loop over the records
- * (wcf_walktry) and one write of what the walk leaves, under the conditions of the key searches (game_native.c,
- * above gn_listc): the bit; not a census build; not a random test exit; every word read inside main RAM, one
- * mirror; at most WCF_MAX backward branches; the whole walk fits the slice; the first backward branch resets the
- * idle detector, or there is none. A record costs 4 (the link) + 6 (the head), then 0 (the bound), 6 (test 1
- * fails), 11 (test 2 fails) or 16 (test 3 fails, or all pass: the call). The float state is not a formula: the
- * same helpers on locals, in the same order, so the last record leaves fr0-fr2 and fr15 as the node-by-node walk
- * does (which of them are still raw included). m = the non-zero links followed (the backward branches):
- *   the list's end: cost sum + 4; r12 = 0, T = 1; loop A goes on in the walk's branch to the epilogue, loop B in it
- *   the bound at record k: cost sum + 10; r12 = k + 20, fr0-fr2 its raw floats, fr15 the record's before; T = the
- *                          compare (A 0, B 1); the walk's epilogue
- *   the exact test at record k: cost sum + 26; r12 = k + 24, fr0-fr2 the three sums, fr15 its radius + fr11, T = 0;
- *                          the walk's call segment (it sets pr)
+ * In closed form (game_native.h g_walkcf_on bit WCF_WALK; docs/design/natives.md, "The searches in closed form"): a run
+ * that enters at a continue point (where the exact test returns, and where the generated blocks of a loop's first record
+ * branch after a failed test) is answered by one host loop over the records and one write of what the walk leaves, the
+ * branch and the epilogue, or the call's own two instructions, included; a run that enters at the epilogue is that write
+ * alone. The conditions are those of the searches in game_native.c ("The searches in closed form") and one more: the
+ * records lie at multiples of four (their floats are loaded into the FPU directly). A record costs 4 (the link) + 6 (the
+ * head), then 0 (the bound), 6 (test 1 fails), 11 (test 2 fails) or 16 (test 3 fails, or all pass: the call). The float
+ * state is not a formula: the same helpers on locals, in the same order, so the last record leaves fr0-fr2 and fr15 as the
+ * walk does (which of them are still raw included). m = the non-zero links followed (the backward branches):
+ *   the list's end: sum + 4 (loop A 2 more) + 12; T = 1
+ *   the bound at record k: sum + 10 + 12; fr0-fr2 its raw floats; T = the compare (A 0, B 1)
+ *                          both through the epilogue: fr12-fr15, pr and r11-r14 from the stack, r0, out at pr
+ *   the exact test at record k: sum + 26 + 2; r12 = k + 24, fr0-fr2 the three sums, fr15 its radius + fr11, T = 0,
+ *                          pr = the continue point, out at 0x8C02D410
  * and the idle detector as idle_after leaves it, its snapshot (m >= 5) holding branch j's r12 (the j-th record)
- * and T = 0. Every other register, pr, the store count, stop and irq_dirty are untouched. The heads (re-entries
- * after a cut) and the epilogue entry make no attempt. */
+ * and T = 0. Every other register, the store count, stop and irq_dirty are untouched. The heads (re-entries
+ * after a cut) make no attempt.
+ *
+ * How long a walk may be: as long as the slice, up to WK_LIMIT instructions (a list that never ends must not hold the
+ * loop). The instructions are given to the loop in pieces, and where one is used up (WK_REFILL) the last four records move
+ * to the other end of the array they are kept in: a long walk needs no more stack than a short one. */
 #define WK_A     0x8C02D368u
 #define WK_A_NX  0x8C02D398u
 #define WK_B     0x8C02D3B6u
 #define WK_B_NX  0x8C02D3E6u
 #define WK_END   0x8C02D3EEu
+#define WK_TEST  0x8C02D410u
 
-/* One attempt at a continue point of loop b (head its head PC): returns 0 (declined: nothing written) or the ending
- * (1 the list's end, 2 the bound, 3 the exact test) with the answer written, *pleft charged and *pm = m. */
-FORCEINLINE int wcf_walktry(Sh4 *restrict c, const int b, const u32 head, s32 *pleft, u32 *pm) {
-    u32 *const r = c->r, *const fr = c->fr;
-    const s32 left = *pleft;
-    WCX(wcf_run(WCF_W_WALK, b));
-    if (!((g_walkcf_on & WCF_WALK) && WCF_ALLOWED && !TEST_EXIT())) {
-        WCX(wcf_decline(WCF_W_WALK, b, WCF_D_SWITCH, c, NULL));
-        return 0;
-    }
-    WCF_ENTRY();
-    u32 f0 = fr[0], f1 = fr[1], f2 = fr[2], f15 = fr[15], rec, m = 0, sp = 0, p = 0;
-    const f32 lim = u2f(fr[b ? 6 : 7]), qx = u2f(fr[8]), qy = u2f(fr[9]), qz = u2f(fr[10]), mg = u2f(fr[11]);
-    const u32 off = b ? 4u : 0u;
-    /* no backward branch at all when the first one would not reset the detector */
-    const u32 cap = idle_resets(c, head) ? WCF_MAX : 0u;
-    u32 a = r[12] - 24u + off;   /* the link word of the record just left */
-    s32 cost = 0;
-    int how, t = 0, why;
-    for (;;) {
-        if (UNLIKELY(!ram_in(a, 4))) { why = WCF_D_MEMORY; goto decline; }
-        memcpy(&rec, MEM_RAM_PTR(a), 4);
-        cost += 4;
-        if (!rec) { how = 1; p = 0; break; }
-        if (UNLIKELY(m == cap)) { why = cap ? WCF_D_CAP : WCF_D_DETECTOR; goto decline; }
-        if (UNLIKELY(!ram_in(rec, 24))) { why = WCF_D_MEMORY; goto decline; }
-        if (NOFIT(left < cost + 6) && !WCF_PLANT(1)) { why = WCF_D_SLICE; goto decline; }
-        m++;
-        if ((m & 3u) == 1u) sp = rec;   /* branches 1, 5, 9, ...: the detector's snapshot passes */
-        const u8 *q = MEM_RAM_PTR(rec);
-        /* head: r12 += 8 ; fr0, fr1, fr2 = [r12+] ; fcmp/gt fr2,fr7 (A: leave when clear) or fr2,fr6 (B: when set) */
-        memcpy(&f0, q + 8, 4);
-        memcpy(&f1, q + 12, 4);
-        memcpy(&f2, q + 16, 4);
-        cost += 6;
-        t = lim > u2f(f2);
-        if (b ? t : !t) { how = 2; p = rec + 20u; break; }
-        /* +12: fr15 = [r12+] + fr11 ; fr0 = (fr0 - fr8)^2 ; fr0 > fr15: the next record */
-        u32 rad;
-        memcpy(&rad, q + 20, 4);
-        f15 = f2u(g2_fadd(u2f(rad), mg));
-        f0 = f2u(g2_fsub(u2f(f0), qx));
-        f0 = f2u(g2_fmul(u2f(f0), u2f(f0)));
-        cost += 6;
-        a = rec + off;
-        if (u2f(f0) > u2f(f15)) continue;
-        /* +24: fr1 = (fr1 - fr9)^2 + fr0 */
-        f1 = f2u(g2_fsub(u2f(f1), qy));
-        f1 = f2u(g2_fmul(u2f(f1), u2f(f1)));
-        f1 = f2u(g2_fadd(u2f(f1), u2f(f0)));
-        cost += 5;
-        if (u2f(f1) > u2f(f15)) continue;
-        /* +34: fr2 = (fr2 - fr10)^2 + fr1 */
-        f2 = f2u(g2_fsub(u2f(f2), qz));
-        f2 = f2u(g2_fmul(u2f(f2), u2f(f2)));
-        f2 = f2u(g2_fadd(u2f(f2), u2f(f1)));
-        cost += 5;
-        if (u2f(f2) > u2f(f15)) continue;
-        how = 3;
-        p = rec + 24u;
-        break;
-    }
-    cost += WCF_PLANT(3);
-    if (NOFIT(left < cost) && !WCF_PLANT(1)) { why = WCF_D_SLICE; goto decline; }
-    WCF_REF(cost);
-    if (m && idle_after(c, head, m)) {   /* the snapshot of branch j: r12 = the j-th record, T = 0 */
-        c->idle_snap[12] = sp ^ (u32)WCF_PLANT(2);
-        c->idle_snap[16] &= ~1u;
-    }
-    r[12] = p;
-    fr[0] = f0;
-    fr[1] = f1;
-    fr[2] = f2;
-    fr[15] = f15;
-    SET_T(c, how == 1 ? 1 : how == 2 ? t : 0);
-    *pleft = left - cost;
-    *pm = m;
-    WCX(wcf_answer(WCF_W_WALK, b, WCF_CELL(WCF_W_WALK, b, how - 1, m), m, cost));
-    WCF_CMP(WCF_W_WALK, WCF_CELL(WCF_W_WALK, b, how - 1, m),
-            how == 1 ? (b ? WK_END : 0x8C02D3A0u) : how == 2 ? WK_END : head + 44u, left - cost, cost);
-    return how;
-decline:
-    WCF_DECL(WCF_W_WALK, b, why);
-    return 0;
-}
-
-G2_BLOCK(g2_walk, G2_WALK) {
+static __attribute__((noinline)) void g2_walk_steps(Sh4 *restrict c) {
     const s32 left0 = c->slice_left;
     if (UNLIKELY(c->fpscr & (FPSCR_PR | FPSCR_SZ))) { g2_step(c); return; }
     s32 left = left0;
@@ -1154,24 +1102,12 @@ G2_BLOCK(g2_walk, G2_WALK) {
         else if (pc == WK_A_NX || pc == WK_B_NX) DN_W(3, DN_WERES);
         else if (pc == WK_END) DN_W(3, DN_WENEXT);)
     switch (pc) {
-    case WK_A_NX:
-    case WK_B_NX: { /* a continue point: the closed form (above), else the walk node by node from here */
-        b = pc == WK_B_NX;
-        head = b ? WK_B : WK_A;
-        nx = pc;
-        u32 m;
-        const int x = wcf_walktry(c, b, head, &left, &m);
-        if (!x) goto next;
-        DNX(dn_nodes = m; if (m) { DN_W(3, DN_WFB); DN_W(3, DN_WFBRESET); DN_WADD(3, DN_WBACK, m); })
-        if (x == 3) goto call;
-        if (x == 1 && !b) goto a_bra;
-        goto end;
-    }
-    case WK_END: WCX(wcf_run(WCF_W_WALK, 0); wcf_noatt(WCF_W_WALK, 0);) goto end; /* counted under loop A */
+    case WK_A_NX: b = 0; goto next;
+    case WK_B_NX: b = 1; goto next;
+    case WK_END: goto end;
     case WK_B: b = 1; break;
     default: b = 0; break;
     }
-    WCX(wcf_run(WCF_W_WALK, b); wcf_noatt(WCF_W_WALK, b);)   /* a head: a re-entry after a cut, no attempt */
     for (;;) {
         head = b ? WK_B : WK_A;
         nx = b ? WK_B_NX : WK_A_NX;
@@ -1214,7 +1150,6 @@ G2_BLOCK(g2_walk, G2_WALK) {
         if (u2f(fr[2]) > u2f(fr[15])) { SETT(1); goto next; }
         SETT(0);
         /* bsr 8C02D410 ; nop (2): leave to the exact test */
-    call:
         SEG(head + 44u, 2);
         c->pr = nx;
         left -= 2;
@@ -1233,7 +1168,6 @@ G2_BLOCK(g2_walk, G2_WALK) {
             SETT(1);
             if (!b) {
                 /* 0x8C02D3A0: bra 8C02D3EE ; nop (2) */
-            a_bra:
                 SEG(0x8C02D3A0u, 2);
                 left -= 2;
             }
@@ -1260,6 +1194,233 @@ out:
     DNX(dn_walk_exit(3, c, pc, r[12], dn_nodes, dn_x, left0 - left);)
     WCX(wcf_fam(WCF_W_WALK, left0 - left);)
     G2_EXIT(G2_WALK);
+}
+
+#ifndef __3DS__
+/* SA_DN_STATS (host): a run answered in closed form, counted as the walk itself counts one. p0: r12 before it. */
+static inline void wk_dn(const Sh4 *c, u32 p0, u32 to, u32 m, int x, s32 cost) {
+    if (g_dn_walk[3].cut_pc == c->pc && g_dn_walk[3].cut_ptr == p0) DN_W(3, DN_WEMID);
+    else if (c->pc == WK_END) DN_W(3, DN_WENEXT);
+    else DN_W(3, DN_WERES);
+    if (m) { DN_W(3, DN_WFB); DN_W(3, DN_WFBRESET); DN_WADD(3, DN_WBACK, m); }
+    dn_walk_exit(3, c, to, c->r[12], m, x == 2 ? 1 : 2, cost);
+}
+#endif
+
+/* A record's offset in its mirror, rotated by two: at most WK_TOP when the record is aligned and all inside (one compare). */
+#define WK_ROT(o) ((o) >> 2 | (o) << 30)
+#define WK_TOP ((RAM_SIZE - 24u) >> 2)
+typedef f32 __attribute__((may_alias)) WkF32;
+#define WK_F(p) (*(const WkF32 *)(p))
+typedef struct __attribute__((may_alias)) WkW3 { u32 w[3]; } WkW3;
+typedef struct __attribute__((may_alias)) WkW4 { u32 w[4]; } WkW4;
+
+/* 0x8C02D3EE: fmov.s @r15+,fr12-fr15 ; lds.l @r15+,pr ; mov.l @r15+,r11-r14 ; mov.l #8C02D54C,r0 ; rts ; mov.l @r0,r0 (12),
+ * the PC and the charge left to the caller. wk_stack: the nine words lie in main RAM at a multiple of four. */
+#define wk_stack(sp) LIKELY(MEM_RAM(sp) && WK_ROT((sp) & (RAM_SIZE - 1u)) <= ((RAM_SIZE - 36u) >> 2))
+static inline __attribute__((always_inline)) void wk_epilogue(Sh4 *restrict c) {
+    const u32 *const s = (const u32 *)__builtin_assume_aligned(MEM_RAM_PTR(c->r[15]), 4);
+    *(WkW4 *)&c->fr[12] = *(const WkW4 *)s;
+    c->pr = wcf_rd((const u8 *)(s + 4));
+    c->r[15] += 36u;
+    DNX(const u32 r13 = c->r[13];)
+    *(WkW4 *)&c->r[11] = *(const WkW4 *)(s + 5);
+    DNX(if (WCF_PLANT(5)) c->r[13] = r13;)
+    c->r[0] = wcf_rd(g_ram_arr + 0x02D54Cu);
+}
+
+/* The most instructions of a walk, 65,536: up to WCF_MAX records, as many as the other searches take, when each costs the least,
+ * 16, and fewer when more of its tests are made. And those given to the loop at a time: a piece. Its records' addresses go to
+ * the stack from the top down, next to the caller's frame. The detector's snapshot needs one of the last WK_KEPT. */
+#define WK_LIMIT (16 * (s32)WCF_MAX)
+#define WK_PIECE (16 * 128)
+#define WK_KEPT 4
+_Static_assert(WK_PIECE >= 26 * 2 * WK_KEPT, "a used-up piece has moved on by more than the records kept (26 instructions at most each)");
+/* The compiler charges where the walk does (no older budget kept beside the new one). */
+#define WK_KEEP(x) __asm__("" : "+r"(x))
+
+/* The piece is used up (left < 0 right after a record's first charge): the next one, or no_slice when the limit is reached. */
+#define WK_REFILL() do { \
+    const s32 n_ = rest < WK_PIECE ? rest : WK_PIECE; \
+    left += n_; \
+    rest -= n_; \
+    if (left < 0) goto no_slice; \
+    moved += (u32)(top - w) - WK_KEPT; \
+    memcpy(top - WK_KEPT, w + WCF_PLANT(6), 4 * WK_KEPT); \
+    w = top - WK_KEPT; \
+} while (0)
+
+/* The loop over the records from rec on (OFF the link's place, LEAVE the head's way out: test T = fr7 or fr6 > z). It goes
+ * to outside (rec is no record the plain loads cover: 0 is the list's end), bound, no_slice or, all three tests passed, on. */
+#define WK_RECORDS(OFF, LEAVE) \
+    for (;;) { \
+        const u32 o = rec - base; \
+        if (UNLIKELY(WK_ROT(o) > WK_TOP)) { WCF_LEAVE(); goto outside; } \
+        q = h + o; \
+        *--w = rec; \
+        /* head: r12 += 8 ; fr0, fr1, fr2 = [r12+] ; fcmp/gt fr2,fr7 (A: leave when clear) or fr2,fr6 (B: when set) */ \
+        z = WK_F(q + 16); \
+        if (UNLIKELY(LEAVE)) { WCF_LEAVE(); goto bound; } \
+        left -= 16; /* the link, the head and test 1 */ \
+        if (UNLIKELY(left < 0)) { WCF_LEAVE(); WK_REFILL(); } \
+        WK_KEEP(left); \
+        /* +12: fr15 = [r12+] + fr11 ; fr0 = (fr0 - fr8)^2 ; fr0 > fr15: the next record */ \
+        reach = g2_fadd(WK_F(q + 20), mg); \
+        d0 = g2_fsub(WK_F(q + 8), qx); \
+        d0 = g2_fmul(d0, d0); \
+        rec = wcf_rd(q + (OFF)); \
+        if (LIKELY(d0 > reach)) continue; \
+        /* +24: fr1 = (fr1 - fr9)^2 + fr0 */ \
+        d1 = g2_fsub(WK_F(q + 12), qy); \
+        d1 = g2_fmul(d1, d1); \
+        d1 = g2_fadd(d1, d0); \
+        left -= 5; \
+        WK_KEEP(left); \
+        if (d1 > reach) continue; \
+        /* +34: fr2 = (fr2 - fr10)^2 + fr1 */ \
+        d2 = g2_fsub(z, qz); \
+        d2 = g2_fmul(d2, d2); \
+        d2 = g2_fadd(d2, d1); \
+        left -= 5; \
+        WK_KEEP(left); \
+        if (!(d2 > reach)) break; \
+    }
+
+/* From a continue point (nothing written before every test has passed). */
+static __attribute__((noinline)) void g2_walk_closed(Sh4 *restrict c) {
+    u32 *const r = c->r, *const fr = c->fr;
+    const u32 pc = c->pc;
+    const int b = pc == WK_B_NX;            /* loop B */
+    int why = WCF_D_MEMORY;
+    if (UNLIKELY(!b && pc != WK_A_NX)) { WCX(wcf_noatt(WCF_W_WALK, pc == WK_B)); goto steps; }
+    WCF_ENTRY();
+    {
+        const u8 *const h = g_ram_arr, *q = h;
+        const u32 at = r[12] - 24u, base = at & 0xFF000000u;    /* the record just left */
+        const f32 qx = u2f(fr[8]), qy = u2f(fr[9]), qz = u2f(fr[10]), mg = u2f(fr[11]);
+        const s32 limit = c->slice_left < WK_LIMIT && !WCF_PLANT(1) ? c->slice_left : WK_LIMIT;
+        s32 left = limit < WK_PIECE ? limit : WK_PIECE, rest = limit - left;    /* of the piece; not given yet */
+        u32 seen[WK_PIECE / 16 + WK_KEPT], *const top = seen + WK_PIECE / 16 + WK_KEPT;
+        u32 *w = top, moved = 0, rec;           /* the records, one a backward branch; those no longer in the array */
+        f32 z, reach, d0, d1, d2;
+        int x, t;                               /* the ending: 0 the list's end, 1 the bound, 2 the exact test; T there */
+        if (UNLIKELY(!ram_in(at, 8))) goto decline;
+        if (b) {
+            const f32 lim = u2f(fr[6]);
+            rec = wcf_rd(h + (at - base) + 4u);
+            WK_RECORDS(4u, lim > z)
+        } else {
+            const f32 lim = u2f(fr[7]);
+            rec = wcf_rd(h + (at - base));
+            WK_RECORDS(0u, !(lim > z))
+        }
+        left -= 2;                              /* bsr 8C02D410 ; nop */
+        x = 2;
+        t = 0;
+        goto fits;
+    no_slice:
+        why = limit < c->slice_left ? WCF_D_CAP : WCF_D_SLICE;
+        goto decline;
+    bound:
+        left -= 10 + 12;
+        x = 1;
+        t = b;
+        goto stack;
+    outside:
+        if (UNLIKELY(rec)) goto decline;
+        left -= b ? 4 + 12 : 4 + 2 + 12;
+        x = 0;
+        t = 1;
+    stack:
+        if (UNLIKELY(!wk_stack(r[15]))) goto decline;
+        d0 = d1 = d2 = reach = 0.0f;            /* (not this ending's) */
+    fits:;
+        const s32 cost = limit - rest - left + WCF_PLANT(3);    /* (the ending's own may lie past the piece) */
+        if (NOFIT(c->slice_left < cost) && !WCF_PLANT(1)) { why = WCF_D_SLICE; goto decline; }
+        const u32 m = moved + (u32)(top - w);
+        if (LIKELY(m)) {
+            why = WCF_D_DETECTOR;
+            if (UNLIKELY(!idle_resets(c, pc - (WK_A_NX - WK_A)))) goto decline;     /* the loop's head */
+        }
+        WCF_REF(cost);
+        DNX(const u32 dn_p0 = r[12];)
+        if (x == 2) {
+            fr[0] = f2u(d0);
+            fr[1] = f2u(d1);
+            fr[2] = f2u(d2);
+            if (!WCF_PLANT(4)) fr[15] = f2u(reach);
+        } else if (x == 1) *(WkW3 *)fr = *(const WkW3 *)__builtin_assume_aligned(q + 8, 4);
+        else if (m) {                           /* the list's end: what the last record's tests left */
+            reach = g2_fadd(WK_F(q + 20), mg);
+            d0 = g2_fsub(WK_F(q + 8), qx);
+            d0 = g2_fmul(d0, d0);
+            d1 = WK_F(q + 12);
+            d2 = WK_F(q + 16);
+            if (!(d0 > reach)) {
+                d1 = g2_fsub(d1, qy);
+                d1 = g2_fmul(d1, d1);
+                d1 = g2_fadd(d1, d0);
+                if (!(d1 > reach)) {
+                    d2 = g2_fsub(d2, qz);
+                    d2 = g2_fmul(d2, d2);
+                    d2 = g2_fadd(d2, d1);
+                }
+            }
+            fr[0] = f2u(d0);
+            fr[1] = f2u(d1);
+            fr[2] = f2u(d2);
+        }
+        if (LIKELY(m)) {
+            const u32 j = idle_after(c, pc - (WK_A_NX - WK_A), m);
+            if (j) {                            /* the snapshot of branch j: r12 = the j-th record, T = 0 */
+                c->idle_snap[12] = w[m - j] ^ (u32)WCF_PLANT(2);
+                c->idle_snap[16] &= ~1u;
+            }
+        }
+        SET_T(c, t);
+        if (x == 2) {
+            r[12] = (u32)(q - h) + base + 24u;
+            c->pr = pc;                         /* the continue point */
+        } else wk_epilogue(c);
+        DNX(wk_dn(c, dn_p0, x == 2 ? WK_TEST : c->pr, m, x, cost);)
+        WCX(wcf_answer(WCF_W_WALK, b, WCF_CELL(WCF_W_WALK, b, x, m), m, cost); wcf_fam(WCF_W_WALK, cost);)
+        WCF_CMP(WCF_W_WALK, WCF_CELL(WCF_W_WALK, b, x, m), x == 2 ? WK_TEST : c->pr, c->slice_left - cost, cost);
+        c->slice_left -= cost;
+        NATIVE_INSNS(c, cost);
+        G2_STAT(G2_WALK, cost);
+        if (x == 2) G2_CHAIN_AT(c, WK_TEST);
+        c->pc = c->pr;
+        G2_CHAIN(c);
+    }
+decline:
+    WCF_DECL(WCF_W_WALK, b, why);
+steps:;
+    RECOMP_MUSTTAIL return g2_walk_steps(c);
+}
+
+G2_BLOCK(g2_walk, G2_WALK) {
+    WCX(const int b = c->pc == WK_B_NX || c->pc == WK_B;)
+    if (UNLIKELY(c->fpscr & (FPSCR_PR | FPSCR_SZ))) goto steps;
+    WCX(wcf_run(WCF_W_WALK, b));
+    if (UNLIKELY(!(g_walkcf_on & WCF_WALK) || !WCF_ALLOWED || TEST_EXIT())) {
+        WCX(wcf_decline(WCF_W_WALK, b, WCF_D_SWITCH, c, NULL));
+        goto steps;
+    }
+    if (c->pc != WK_END) RECOMP_MUSTTAIL return g2_walk_closed(c);
+    if (UNLIKELY(NOFIT(c->slice_left < 12) || !wk_stack(c->r[15]))) { WCX(wcf_noatt(WCF_W_WALK, 0)); goto steps; }
+    WCF_REF(12);                            /* the epilogue alone */
+    DNX(const u32 dn_p0 = c->r[12];)
+    wk_epilogue(c);
+    DNX(wk_dn(c, dn_p0, c->pr, 0, 1, 12);)
+    WCX(wcf_noatt(WCF_W_WALK, 0); wcf_fam(WCF_W_WALK, 12);)
+    WCF_CMP(WCF_W_WALK, WCF_CELL(WCF_W_WALK, 0, 1, 0), c->pr, c->slice_left - 12, 12);
+    c->pc = c->pr;
+    c->slice_left -= 12;
+    NATIVE_INSNS(c, 12);
+    G2_STAT(G2_WALK, 12);
+    G2_CHAIN(c);
+steps:;
+    RECOMP_MUSTTAIL return g2_walk_steps(c);
 }
 
 /* ==== Ninja model draw entries (0x8C03700C / 0x8C037098 / 0x8C037108) =======
@@ -1513,9 +1674,9 @@ out:
     if (!T_IS(c)) { SEG((start) + 8u, 2); left -= 2; pc = c->pr; goto out; } \
 } while (0)
 
-G2_BLOCK(g2_model, G2_MODEL) {
+/* The entries step by step, from any of their PCs. */
+static __attribute__((noinline)) void g2_model_steps(Sh4 *restrict c) {
     s32 left0 = c->slice_left;
-    DNX(DN(DN_MD_RUN); if (c->pc == 0x8C03700Cu || c->pc == 0x8C037098u || c->pc == 0x8C037108u) DN(DN_MD_ENTRY);)
     if (UNLIKELY(c->fpscr & (FPSCR_PR | FPSCR_SZ))) { g2_step(c); return; }
     s32 left = left0;
     u32 pc = c->pc;
@@ -1706,14 +1867,43 @@ dg_gone: /* a stage left elsewhere: its state is published */
 #endif
 }
 
+G2_BLOCK(g2_model, G2_MODEL) {
+    DNX(DN(DN_MD_RUN); if (c->pc == 0x8C03700Cu || c->pc == 0x8C037098u || c->pc == 0x8C037108u) DN(DN_MD_ENTRY);)
+    if (LIKELY(ONEPASS_ON(ONEPASS_MODEL) && !TEST_EXIT() && !(c->fpscr & (FPSCR_PR | FPSCR_SZ)))) {
+        const u32 pc = c->pc;
+        if (pc == 0x8C03700Cu || pc == 0x8C037098u) {
+            /* nothing is drawn while this word is set: rts */
+            const u32 hidden = mem_read32(0x8C754E08u);
+            if (hidden && FITS(c->slice_left >= 6)) {
+                c->r[0] = hidden;
+                SETT(0);
+                c->pc = c->pr;
+                c->slice_left -= 6;
+                NATIVE_INSNS(c, 6);
+                G2_STAT(G2_MODEL, 6);
+                G2_CHAIN(c);
+                return;
+            }
+        }
+        if (LIKELY(md_run(c))) {
+            G2_CHAIN(c);
+            return;
+        }
+    }
+    RECOMP_MUSTTAIL return g2_model_steps(c);
+}
+
 /* ==== Kamui context save / restore (0x8C605CEC / 0x8C605D4A) ================
  *
  * Leaf functions around a model or sprite draw: copy the polygon parameter
  * words between 0x8C890044 and the current context ([0x8C88FBF4] + 0x90,
  * [0x8C88FC14]); bit 14 of [0x8C88F56C] picks which words go where. One
  * segment per call (41 / 42 and 41 / 43 instructions), only if the longer
- * path fits; the sh4_ops.h handlers with their opcodes; every store checked. */
-G2_STAGE_BLOCK(g2_kctx, G2_KCTX) {
+ * path fits: the words copied at once (onepass.h kx_copy), or, when that does
+ * not cover the call, g2_kctx_ops: the sh4_ops.h handlers with their opcodes,
+ * every store checked. */
+static __attribute__((noinline)) void g2_kctx_ops(Sh4 *restrict c) {
+    DNX(g_g2_ctx_ops++;)
     const s32 left0 = c->slice_left;
     s32 left = left0;
     u32 pc = c->pc;
@@ -1827,6 +2017,20 @@ restore:
     pc = c->pr;
 out:
     G2_EXIT(G2_KCTX);
+}
+
+G2_STAGE_BLOCK(g2_kctx, G2_KCTX) {
+    const s32 left0 = c->slice_left;
+    if (LIKELY(ONEPASS_ON(ONEPASS_CONTEXT) && !TEST_EXIT())) {
+        const s32 n = kx_copy(c, c->pc == 0x8C605D4Au, left0);
+        if (LIKELY(n)) {
+            const s32 left = left0 - n;
+            const u32 pc = c->pr;
+            G2_EXIT(G2_KCTX);
+            return;
+        }
+    }
+    RECOMP_MUSTTAIL return g2_kctx_ops(c);
 }
 
 /* ==== libm atanf core (0x8C10EEC4), split, poly and scalbn inline ==========
@@ -2093,7 +2297,7 @@ G2_BLOCK(g2_scalbn, G2_SCALBN) {
 #define LM_HALF   0x8C16013Cu
 #define LM_ATAN_PR 0x8C10E5A8u /* asin's return address of its call of the atan core */
 
-G2_BLOCK(g2_asin, G2_ASIN) {
+static __attribute__((noinline)) void g2_asin_out(Sh4 *restrict c) {
     const s32 left0 = c->slice_left;
     s32 left = left0;
     u32 pc = c->pc;
@@ -2332,7 +2536,7 @@ static inline s32 lm_atan2_run(Sh4 *c, const s32 left, const int wrap) {
     return (s32)o.N;
 }
 
-G2_BLOCK(g2_atan2, G2_ATAN2) {
+static __attribute__((noinline)) void g2_atan2_out(Sh4 *restrict c) {
     const s32 left0 = c->slice_left;
     s32 left = left0;
     u32 pc = c->pc;
@@ -2343,7 +2547,7 @@ G2_BLOCK(g2_atan2, G2_ATAN2) {
     G2_EXIT(G2_ATAN2);
 }
 
-G2_BLOCK(g2_atan2w, G2_ATAN2W) {
+static __attribute__((noinline)) void g2_atan2w_out(Sh4 *restrict c) {
     const s32 left0 = c->slice_left;
     s32 left = left0;
     u32 pc = c->pc;
@@ -2354,11 +2558,56 @@ G2_BLOCK(g2_atan2w, G2_ATAN2W) {
     G2_EXIT(G2_ATAN2W);
 }
 
+/* The arcs in one pass (onepass_arc.h); every call it does not cover goes to the forms above. */
+#include "core/natives/onepass_arc.h"
+
+#define G2_ARC(name, id, out, call) \
+G2_BLOCK(name, id) { \
+    if (LIKELY(ar_ready(c))) { \
+        const s32 n = (call); \
+        if (LIKELY(n)) G2_DONE(id, n); \
+    } \
+    RECOMP_MUSTTAIL return out(c); \
+}
+G2_ARC(g2_asin, G2_ASIN, g2_asin_out, ar_asin(c))
+G2_ARC(g2_atan2, G2_ATAN2, g2_atan2_out, ar_atan2(c, 0))
+G2_ARC(g2_atan2w, G2_ATAN2W, g2_atan2w_out, ar_atan2(c, 1))
+
+/* ==== The vertex normals of a morphed mesh (0x8C0563AC) in one pass ========
+ *
+ * A leaf, one unit per call: vn_call (onepass.h, which describes the routine, the counts and what is declined). The
+ * routine's inner loop is a native of its own (game_native.c gn_normals at 0x8C0565A4), which a declined call still runs. */
+
+/* The game's own code at c->pc: the generated block a lookup would give without this native, else one interpreted
+ * instruction (as ninja_native.c's native_fallback). Never from a stage of the fused draw (drawglue.h DG_NO_FALLBACK). */
+#ifndef G2_SELFTEST
+static void g2_own_code(Sh4 *c) {
+    const RecompFront *f = recomp_lookup_fit(c->pc, c->slice_left);
+    if (f) { WH_SET(c, WH_GET(f)); RECOMP_MUSTTAIL return f->fn(c); }
+    WH_SET(c, WH_INT);
+    sh4_step1(c);
+}
+#endif
+
+G2_BLOCK(g2_normals, G2_NORMALS) {
+    const s32 left0 = c->slice_left;
+    s32 left = left0;
+    u32 pc = c->pc;
+    if (LIKELY(ONEPASS_ON(ONEPASS_NORMALS) && !(c->fpscr & (FPSCR_PR | FPSCR_SZ)) && !TEST_EXIT())) {
+        const s32 n = vn_call(c, left);
+        if (LIKELY(n)) { pc = c->pr; left -= n; }
+    }
+#ifndef G2_SELFTEST /* (the self-test replays one run: there a declined call is one interpreted instruction) */
+    if (UNLIKELY(left == left0)) { G2_STEPSTAT(G2_NORMALS); RECOMP_MUSTTAIL return g2_own_code(c); }
+#endif
+    G2_EXIT(G2_NORMALS);
+}
+
 /* ---- table ---------------------------------------------------------------- */
 
 /* One hashed range (FNV-1a) per family: its code and literal pools. */
 typedef struct G2Range { u32 lo, bytes, hash; } G2Range;
-enum { R_MESH, R_WALK, R_MODEL, R_KCTX, R_ATAN, R_SCAL, R_LMSP, R_ASIN, R_ATAN2, R_WRAP, R_COUNT };
+enum { R_MESH, R_WALK, R_MODEL, R_KCTX, R_ATAN, R_SCAL, R_LMSP, R_ASIN, R_ATAN2, R_WRAP, R_NORMALS, R_COUNT };
 static const G2Range k_g2_ranges[R_COUNT] = {
     {0x8C037460u, 0x530u, 0x017F2055u},   /* mesh-set loop and its subroutines, 0x8C037460-0x8C03798F */
     {0x8C02D368u, 0x0A8u, 0xDB938337u},   /* list walks, 0x8C02D368-0x8C02D40F */
@@ -2370,6 +2619,7 @@ static const G2Range k_g2_ranges[R_COUNT] = {
     {0x8C10E4ECu, 0x0F4u, 0x977C5D5Fu},   /* asinf and its pool, 0x8C10E4EC-0x8C10E5DF */
     {0x8C10E5E0u, 0x058u, 0x05D3F207u},   /* atan2 and its pool, 0x8C10E5E0-0x8C10E637 */
     {0x8C10D038u, 0x050u, 0x249BE674u},   /* atan2's errno wrapper and its pool, 0x8C10D038-0x8C10D087 */
+    {0x8C0563ACu, 0x2A6u, 0xFE6E89FAu},   /* the vertex normals of a morphed mesh, 0x8C0563AC-0x8C056651 */
 };
 static u32 g_g2_epoch[R_COUNT];
 static u8 g_g2_ok[R_COUNT];
@@ -2389,6 +2639,7 @@ typedef struct G2Block {
 #define ASIN R_ASIN, g2_asin
 #define AT2  R_ATAN2, g2_atan2
 #define AT2W R_WRAP, g2_atan2w
+#define NORM R_NORMALS, g2_normals
 
 /* Sorted by pc. */
 static const G2Block k_g2[] = {
@@ -2400,6 +2651,7 @@ static const G2Block k_g2[] = {
     {0x8C037752u, MESH}, {0x8C037756u, MESH}, {0x8C037786u, MESH}, {0x8C03778Au, MESH}, {0x8C0377A4u, MESH},
     {0x8C0377AAu, MESH}, {0x8C0377AEu, MESH}, {0x8C0377C2u, MESH}, {0x8C0377C8u, MESH}, {0x8C0377FAu, MESH},
     {0x8C037816u, MESH}, {0x8C037836u, MESH}, {0x8C037852u, MESH}, {0x8C037858u, MESH},
+    {0x8C0563ACu, NORM},
     {0x8C10D038u, AT2W}, {0x8C10E4ECu, ASIN}, {0x8C10E5E0u, AT2}, {0x8C10E6F8u, SCAL}, {0x8C10EEC4u, ATAN},
     {0x8C605CECu, KCTX}, {0x8C605D4Au, KCTX},
 };
@@ -2415,14 +2667,15 @@ static int g_g2_bits_ready;
 #ifdef SA_HWTEST
 /* the fine where kind of an entry (where.h): by the family's range */
 static const u8 k_g2_wh[R_COUNT] = {WH_F_G2_MESH, WH_F_G2_WALK, WH_F_G2_MODEL, WH_F_G2_KCTX, WH_F_G2_ATAN,
-                                    WH_F_G2_SCALBN, WH_F_G2_ATAN, WH_F_G2_ASIN, WH_F_G2_ATAN2, WH_F_G2_ATAN2W};
+                                    WH_F_G2_SCALBN, WH_F_G2_ATAN, WH_F_G2_ASIN, WH_F_G2_ATAN2, WH_F_G2_ATAN2W,
+                                    WH_F_G2_NORMALS};
 #endif
 
 int game_native2_lookup(u32 pc, RecompFront *fe) {
     if (pc - k_g2[0].pc > k_g2[G2_N - 1].pc - k_g2[0].pc || !g_native_enabled) return 0;
 #ifndef __3DS__
     /* SA_GAME_NATIVE2_MASK=bits: only these families (1 mesh, 2 walks, 4 model entries, 8 Kamui context,
-     * 16 atanf, 32 scalbn, 128 asinf, 256 atan2, 512 atan2's wrapper), for A/B runs */
+     * 16 atanf, 32 scalbn, 128 asinf, 256 atan2, 512 atan2's wrapper, 1024 the vertex normals), for A/B runs */
     static int stats_init;
     static unsigned fam_mask = ~0u;
     if (!stats_init) {
@@ -2430,7 +2683,9 @@ int game_native2_lookup(u32 pc, RecompFront *fe) {
         const char *v = getenv("SA_GAME_NATIVE_STATS"); /* on unless unset or "0" (host_env.h's rule) */
         if (v && strcmp(v, "0")) atexit(g2_report);
         if (getenv("SA_GAME_NATIVE2_MASK")) fam_mask = (unsigned)strtoul(getenv("SA_GAME_NATIVE2_MASK"), NULL, 0);
-        wcf_env(); /* the list walks' switches (walkcf.h), also in a -DNO_NATIVE_GAME build */
+        wcf_env(); /* the searches' switches (walkcf.h), also in a -DNO_NATIVE_GAME build */
+        const char *o = getenv("SA_ONEPASS");           /* a mask of the routines answered in one go (game_native2.h) */
+        if (o) g_onepass = (int)strtol(o, NULL, 0) & ONEPASS_BUILT;
     }
 #endif
     if (UNLIKELY(!g_g2_bits_ready)) {
@@ -2470,22 +2725,111 @@ int game_native2_lookup(u32 pc, RecompFront *fe) {
     return 1;
 }
 
+#if WHOLE_BUILT
+/* ---- the called forms, for the whole functions (whole.h WholeCalled) ----
+ * What the blocks above answer in one go, without their ways out. A call that needs their steps is refused with nothing written.
+ * The self-test's builds have none: there every call goes to the blocks, which it compares with the interpreter. */
+#ifndef G2_SELFTEST
+#define G2C_DONE(id, left, n) do { NATIVE_INSNS(c, (n)); G2_STAT(id, (n)); return (left) - (n); } while (0)
+
+/* 0x8C10D038 (g2_atan2w, and g2_atan2w_out for what the arc in one pass does not cover) */
+static __attribute__((noinline)) s32 g2c_atan2w_out(Sh4 *restrict c, s32 left) {
+    if (UNLIKELY((c->fpscr & (FPSCR_PR | FPSCR_SZ)) || TEST_EXIT())) return WHOLE_REFUSED;
+    const s32 n = lm_atan2_run(c, left, 1);
+    if (UNLIKELY(!n)) return WHOLE_REFUSED;
+    G2C_DONE(G2_ATAN2W, left, n);
+}
+static s32 g2c_atan2w(Sh4 *restrict c, s32 left) {
+    c->slice_left = left; /* ar_ready asks it */
+    if (LIKELY(ar_ready(c))) {
+        const s32 n = ar_atan2(c, 1);
+        if (LIKELY(n)) G2C_DONE(G2_ATAN2W, left, n);
+    }
+    return g2c_atan2w_out(c, left);
+}
+
+/* 0x8C10E4EC (g2_asin): the arc in one pass; what it does not cover (above 1, no number) goes to the block */
+static s32 g2c_asin(Sh4 *restrict c, s32 left) {
+    c->slice_left = left;
+    if (UNLIKELY(!ar_ready(c))) return WHOLE_REFUSED;
+    const s32 n = ar_asin(c);
+    if (UNLIKELY(!n)) return WHOLE_REFUSED;
+    G2C_DONE(G2_ASIN, left, n);
+}
+
+/* 0x8C605CEC and 0x8C605D4A (g2_kctx) */
+FORCEINLINE s32 g2c_kctx(Sh4 *restrict c, s32 left, const int restore) {
+    if (UNLIKELY(!WHOLE_KEY(ONEPASS_ON(ONEPASS_CONTEXT)) || TEST_EXIT())) return WHOLE_REFUSED;
+    const s32 n = kx_copy(c, restore, left);
+    if (UNLIKELY(!n)) return WHOLE_REFUSED;
+    G2C_DONE(G2_KCTX, left, n);
+}
+static s32 g2c_kctx_load(Sh4 *restrict c, s32 left) { return g2c_kctx(c, left, 0); }
+static s32 g2c_kctx_store(Sh4 *restrict c, s32 left) { return g2c_kctx(c, left, 1); }
+
+/* The model draw (g2_model): md_run tells its entries by c->pc, so each has a form that writes it. A draw whose stage left
+ * elsewhere, or whose slice wants the steps, has written the state of that place, in the middle of the draw: the game goes on
+ * there, and the caller leaves (one draw in thirty where it is commonest). */
+static __attribute__((noinline)) s32 g2c_model(Sh4 *restrict c, s32 left, u32 pc) {
+    DNX(DN(DN_MD_RUN); DN(DN_MD_ENTRY);)
+    if (UNLIKELY(!WHOLE_KEY(ONEPASS_ON(ONEPASS_MODEL)) || TEST_EXIT() || (c->fpscr & (FPSCR_PR | FPSCR_SZ)))) return WHOLE_REFUSED;
+    if (pc != 0x8C037108u) {
+        const u32 hidden = mem_read32(0x8C754E08u);     /* nothing is drawn while this word is set: rts */
+        if (hidden && left >= 6) {
+            c->r[0] = hidden;
+            SETT(0);
+            G2C_DONE(G2_MODEL, left, 6);
+        }
+    }
+    const u32 ret = c->pr;
+    c->pc = pc;
+    c->slice_left = left;
+    const int done = md_run(c);
+    if (LIKELY(c->pc == ret)) return c->slice_left;
+    return !done && c->pc == pc ? WHOLE_REFUSED : WHOLE_LEFT;
+}
+static s32 g2c_model0(Sh4 *restrict c, s32 left) { return g2c_model(c, left, 0x8C03700Cu); }
+static s32 g2c_model1(Sh4 *restrict c, s32 left) { return g2c_model(c, left, 0x8C037098u); }
+static s32 g2c_model2(Sh4 *restrict c, s32 left) { return g2c_model(c, left, 0x8C037108u); }
+#endif
+
+const WholeCalledRow k_g2_called[] = {
+#ifndef G2_SELFTEST
+    {g2_model, g2c_model0, 0x8C03700Cu}, {g2_model, g2c_model1, 0x8C037098u}, {g2_model, g2c_model2, 0x8C037108u},
+    {g2_atan2w, g2c_atan2w, 0}, {g2_asin, g2c_asin, 0},
+    {g2_kctx, g2c_kctx_load, 0x8C605CECu}, {g2_kctx, g2c_kctx_store, 0x8C605D4Au},
+#endif
+    {NULL, NULL, 0},
+};
+#endif /* WHOLE_BUILT */
+
 /* ---- host self-test --------------------------------------------------------- */
 
 #ifdef G2_SELFTEST
 /* Sampled runs of each family (the first SA_G2_FIRST, default 256, then
- * every SA_G2_EVERY-th, default 4096) run natively, then again in the
- * interpreter from the state before; the program goes on from the
- * interpreter's state. Compared: the CPU (every register, T, macl, mach, pr,
- * fpul, fr/xf, pc, slice, stop), main RAM, the store queues, QACR0/1, the
- * store counter's advance, c->irq_dirty, the idle detector (the rules of
- * g2st_idle_cmp) and every store-queue flush (address, target, the 8 words). A run
- * that hit watched code, or whose c->irq_dirty changed through hardware it
- * touched, cannot be replayed and is skipped. */
+ * every SA_G2_EVERY-th, default 4096; SA_G2_ONLY=names: of those families
+ * alone, as g2_normals) run natively, then again in the interpreter from the
+ * state before; the program goes on from the interpreter's state. Compared:
+ * the CPU (every register, T, macl, mach, pr, fpul, fr/xf, pc, slice, stop),
+ * main RAM, the store queues, QACR0/1, the store counter's advance,
+ * c->irq_dirty, the idle detector (the rules of g2st_idle_cmp) and every
+ * store-queue flush (address, target, the 8 words). A run that hit watched
+ * code, or whose c->irq_dirty changed through hardware it touched, cannot be
+ * replayed and is skipped.
+ * g2_normals answers a whole routine and mostly does not fit the exact
+ * engine's one-line slices: its checks run in a slice long enough and are then
+ * taken back, and the call goes on natively in the slice it has.
+ * SA_G2_LIGHT=1: every other run is checked too, of the families that write
+ * only words known before the run (g2st_windows): those words' surroundings
+ * in place of all of main RAM (g2_light). */
 static const char *const k_g2st_name[G2_COUNT] = {"g2_mesh", "g2_walk", "g2_model", "g2_kctx", "g2_atan",
-                                                   "g2_scalbn", "g2_asin", "g2_atan2", "g2_atan2w"};
-static struct { u32 calls, checks, fails, skips; u64 insns; } g_g2st[G2_COUNT];
+                                                   "g2_scalbn", "g2_asin", "g2_atan2", "g2_atan2w", "g2_normals"};
+static struct { u32 calls, checks, fails, skips, single; u64 insns; } g_g2st[G2_COUNT];
+#define G2ST_LONG 0x20000000
 static u32 g_g2st_every = 4096, g_g2st_first = 256, g_g2st_reported;
+static const char *g_g2st_only;
+static int g_g2st_light;                                /* SA_G2_LIGHT=1: g2_light */
+static struct { u32 runs, fails, skips; } g_g2st_l[G2_COUNT];
 static u8 *g_g2st_ram0, *g_g2st_ram1;
 static int g_g2st_on; /* inside a checked run: flushes are logged */
 
@@ -2527,9 +2871,13 @@ static void g2st_ref_step(Sh4 *c) {
 
 static void g2st_report(void) {
     for (int k = 0; k < G2_COUNT; k++)
-        printf("selftest %-16s calls %10u insns %12llu checks %7u fails %u skips %u\n", k_g2st_name[k],
+        printf("selftest %-16s calls %10u insns %12llu checks %7u fails %u skips %u single %u\n", k_g2st_name[k],
                (unsigned)g_g2st[k].calls, (unsigned long long)g_g2st[k].insns, (unsigned)g_g2st[k].checks,
-               (unsigned)g_g2st[k].fails, (unsigned)g_g2st[k].skips);
+               (unsigned)g_g2st[k].fails, (unsigned)g_g2st[k].skips, (unsigned)g_g2st[k].single);
+    for (int k = 0; k < G2_COUNT; k++)
+        if (g_g2st_l[k].runs)
+            printf("selftest: %u light checks of %s, %u fails, %u skips\n", (unsigned)g_g2st_l[k].runs, k_g2st_name[k],
+                   (unsigned)g_g2st_l[k].fails, (unsigned)g_g2st_l[k].skips);
 }
 
 #define G2ST_CMP(field) do { if (a->field != b->field) { if (g_g2st_reported < 40) printf("  %s: native %08X interp %08X\n", #field, (unsigned)a->field, (unsigned)b->field); bad = 1; } } while (0)
@@ -2581,6 +2929,91 @@ static int g2st_idle_cmp(const G2Idle *a, const G2Idle *b) {
     return bad;
 }
 
+/* The windows of main RAM that hold every word a run of family k from the state c can write; returns how many (0: the
+ * family has no such list and takes no light check). */
+typedef struct { u32 at, n; } G2Win;
+#define G2ST_LW 8
+#define G2ST_LBYTES 0x12000u
+static void g2st_window(G2Win *w, u32 *n, u32 a, u32 bytes) {
+    const u32 o = OP_OFF(a);
+    w[(*n)++] = (G2Win){o < RAM_SIZE - bytes ? o : RAM_SIZE - bytes, bytes};
+}
+static u32 g2st_word(u32 o) { u32 v; memcpy(&v, g_ram_arr + OP_OFF(o), 4); return v; }
+static u32 g2st_windows(const Sh4 *c, int k, G2Win *w) {
+    u32 n = 0;
+    if (k == G2_KCTX) {         /* the two ends of the copies, the pointers, the flags */
+        g2st_window(w, &n, KX_P - 32u, 96);
+        g2st_window(w, &n, KX_PA - 32u, 96);
+        g2st_window(w, &n, KX_FL - 32u, 96);
+        g2st_window(w, &n, g2st_word(KX_PA) + 0x90u - 40u, 96);
+        g2st_window(w, &n, g2st_word(KX_PB) - 32u, 96);
+    } else if (k == G2_MESH || k == G2_MODEL) {
+        /* the draw's own words, the stack, the vertices (their alpha), the line of each list that a header can go to */
+        const u32 nv = g2st_word(c->r[4] + 8u);
+        g2st_window(w, &n, c->gbr - 32u, 0xC0);
+        g2st_window(w, &n, 0x8C890040u, 0x40);
+        g2st_window(w, &n, 0x8C6733C0u, 0x20);
+        g2st_window(w, &n, c->r[15] - 32u, 64);
+        g2st_window(w, &n, g2st_word(c->gbr + 60u), nv < 0x1000u ? 16u * nv + 128u : 0x10080u);
+        for (u32 i = 0; i < 2; i++) {
+            const u32 l = g2st_word(0x8C890054u + 4u * i);
+            if ((l >> 26 & 7u) == 3u) g2st_window(w, &n, (l & ~31u) - 32u, 96);
+        }
+    } else if (k == G2_ASIN || k == G2_ATAN2 || k == G2_ATAN2W) {       /* the frame, errno */
+        g2st_window(w, &n, c->r[15] - 128u, 160);
+        g2st_window(w, &n, 0x8C000000u + AR_ERR - 16u, 48);
+    }
+    return n;
+}
+
+/* One run against the interpreter without the 16 MB: the windows in their place. */
+static void g2_light(Sh4 *c, G2Core core, int k) {
+    G2Win w[G2ST_LW];
+    static u8 w0[G2ST_LBYTES], w1[G2ST_LBYTES];
+    u32 sq0[16], sq1[16], at = 0;
+    const u32 nw = g2st_windows(c, k, w);
+    if (!nw) { core(c); return; }
+    for (u32 i = 0; i < nw; at += w[i++].n) memcpy(w0 + at, g_ram_arr + w[i].at, w[i].n);
+    memcpy(sq0, g_sq, sizeof sq0);
+    const u32 qa0 = g_p4[0][14], qb0 = g_p4[0][15], steps0 = g_g2st_steps, flushes0 = g_g2st_flushes;
+    const Sh4 c0 = *c;
+    g_g2st_nlog[0] = g_g2st_nlog[1] = 0;
+    g_g2st_on = 1;
+    core(c);
+    g_g2st_on = 0;
+    const Sh4 c1 = *c;
+    g_g2st_l[k].runs++;
+    const int stop_only = c1.stop && g_g2st_steps == steps0 && g_g2st_flushes == flushes0;
+    if (c1.code_gen != c0.code_gen || (c1.irq_dirty != c0.irq_dirty && !stop_only)) { g_g2st_l[k].skips++; return; }
+    G2Idle idle1, idle2;
+    g2st_idle(c, &idle1);
+    at = 0;
+    for (u32 i = 0; i < nw; at += w[i++].n) memcpy(w1 + at, g_ram_arr + w[i].at, w[i].n);
+    at = 0;
+    for (u32 i = 0; i < nw; at += w[i++].n) memcpy(g_ram_arr + w[i].at, w0 + at, w[i].n);
+    memcpy(sq1, g_sq, sizeof sq1);
+    const u32 qa1 = g_p4[0][14], qb1 = g_p4[0][15];
+    memcpy(g_sq, sq0, sizeof sq0);
+    g_p4[0][14] = qa0;
+    g_p4[0][15] = qb0;
+    *c = c0;
+    const s32 ran = c0.slice_left - c1.slice_left;
+    g_g2st_on = 1;
+    while (c0.slice_left - c->slice_left < ran && !c->stop) g2st_ref_step(c);
+    g_g2st_on = 0;
+    g2st_idle(c, &idle2);
+    int bad = g2st_compare(&c1, c) | (c1.mem_stores != c->mem_stores) | (c1.irq_dirty != c->irq_dirty) |
+              g2st_idle_cmp(&idle1, &idle2);
+    bad |= memcmp(sq1, g_sq, sizeof sq1) != 0 || qa1 != g_p4[0][14] || qb1 != g_p4[0][15];
+    bad |= g_g2st_nlog[0] != g_g2st_nlog[1] ||
+           memcmp(g_g2st_log[0], g_g2st_log[1], (g_g2st_nlog[0] < G2_FLUSH_MAX ? g_g2st_nlog[0] : G2_FLUSH_MAX) * sizeof(G2Flush));
+    at = 0;
+    for (u32 i = 0; i < nw; at += w[i++].n) bad |= memcmp(w1 + at, g_ram_arr + w[i].at, w[i].n) != 0;
+    if (bad && g_g2st_l[k].fails++ < 40)
+        printf("selftest MISMATCH %s (light) at %08X (run %u, %d insns)\n", k_g2st_name[k], (unsigned)c0.pc,
+               (unsigned)g_g2st_l[k].runs, (int)ran);
+}
+
 static void g2_selftest(Sh4 *c, G2Core core, int k) {
     if (!g_g2st_ram0) {
         g_g2st_ram0 = (u8 *)malloc(RAM_SIZE);
@@ -2589,16 +3022,19 @@ static void g2_selftest(Sh4 *c, G2Core core, int k) {
         if (getenv("SA_G2_EVERY")) g_g2st_every = (u32)atoi(getenv("SA_G2_EVERY"));
         if (getenv("SA_G2_FIRST")) g_g2st_first = (u32)atoi(getenv("SA_G2_FIRST"));
         if (!g_g2st_every) g_g2st_every = 1;
+        g_g2st_only = getenv("SA_G2_ONLY");
+        g_g2st_light = getenv("SA_G2_LIGHT") && atoi(getenv("SA_G2_LIGHT"));
         atexit(g2st_report);
     }
     const u32 n = g_g2st[k].calls++;
-    if (!(n < g_g2st_first || n % g_g2st_every == 0)) {
+    if (!(n < g_g2st_first || n % g_g2st_every == 0) || (g_g2st_only && !strstr(g_g2st_only, k_g2st_name[k]))) {
         const s32 before = c->slice_left;
-        core(c);
+        if (g_g2st_light && !(g_g2st_only && !strstr(g_g2st_only, k_g2st_name[k]))) g2_light(c, core, k);
+        else core(c);
         g_g2st[k].insns += (u64)(before - c->slice_left);
         return;
     }
-    const Sh4 c0 = *c;
+    Sh4 c0 = *c;
     u32 sq0[16], sq1[16];
     memcpy(sq0, g_sq, sizeof(sq0));
     const u32 qa0 = g_p4[0][14], qb0 = g_p4[0][15];
@@ -2610,6 +3046,9 @@ static void g2_selftest(Sh4 *c, G2Core core, int k) {
     const u64 ix0 = c->idle_exits;
     u32 isnap0[IDLE_WORDS];
     memcpy(isnap0, c->idle_snap, sizeof(isnap0));
+    const int whole = k == G2_NORMALS;                  /* checked in a long slice, then taken back (above) */
+    if (whole) c->slice_left = G2ST_LONG;
+    const Sh4 cw = *c;
     const u32 steps0 = g_g2st_steps, flushes0 = g_g2st_flushes;
     g_g2st_nlog[0] = g_g2st_nlog[1] = 0;
     g_g2st_on = 1;
@@ -2621,17 +3060,24 @@ static void g2_selftest(Sh4 *c, G2Core core, int k) {
      * or only through the block's own stop (idle_check): a stop with no
      * interpreted instruction and no flush is checked too */
     const int stop_only = c1.stop && g_g2st_steps == steps0 && g_g2st_flushes == flushes0;
-    if (c->code_gen != gen0 || (irq1 != irq0 && !stop_only)) { g_g2st[k].skips++; return; }
+    if (c->code_gen != gen0 || (irq1 != irq0 && !stop_only)) {
+        g_g2st[k].skips++;
+        if (!whole) return;
+        c0.code_gen = c->code_gen;                      /* (what a watched line's write did stays done) */
+        c0.irq_dirty = irq1;
+        goto back;
+    }
     G2Idle idle1;
     g2st_idle(c, &idle1);
     const u32 ms1 = c->mem_stores;
     memcpy(sq1, g_sq, sizeof(sq1));
     const u32 qa1 = g_p4[0][14], qb1 = g_p4[0][15];
     memcpy(g_g2st_ram1, g_ram_arr, RAM_SIZE);
-    const s32 ran = c0.slice_left - c1.slice_left;
+    const s32 ran = cw.slice_left - c1.slice_left;
     g_g2st[k].insns += (u64)ran;
+    if (ran == 1) g_g2st[k].single++;
     /* the reference: the interpreter from the same state, for as many instructions */
-    *c = c0;
+    *c = cw;
     memcpy(g_sq, sq0, sizeof(sq0));
     g_p4[0][14] = qa0;
     g_p4[0][15] = qb0;
@@ -2645,7 +3091,7 @@ static void g2_selftest(Sh4 *c, G2Core core, int k) {
     memcpy(c->idle_snap, isnap0, sizeof(isnap0));
     c->irq_dirty = irq0;
     g_g2st_on = 1;
-    while (c0.slice_left - c->slice_left < ran && !c->stop) g2st_ref_step(c);
+    while (cw.slice_left - c->slice_left < ran && !c->stop) g2st_ref_step(c);
     g_g2st_on = 0;
     g_g2st[k].checks++;
     int bad = g2st_compare(&c1, c);
@@ -2691,7 +3137,12 @@ static void g2_selftest(Sh4 *c, G2Core core, int k) {
             printf("selftest MISMATCH %s at %08X (call %u, %d insns)\n", k_g2st_name[k], (unsigned)c0.pc, (unsigned)n, (int)ran);
         fflush(stdout);
     }
-    /* continue from the interpreter's state */
+    if (!whole) return; /* continue from the interpreter's state */
+back:
+    *c = c0;
+    memcpy(g_ram_arr, g_g2st_ram0, RAM_SIZE);
+    memcpy(g_sq, sq0, sizeof(sq0));
+    core(c);
 }
 #endif /* G2_SELFTEST */
 

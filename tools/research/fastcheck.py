@@ -152,7 +152,7 @@ VARS = [
 CLOCK_FUNCS = {0x8C10B9C0: "RTC copy", 0x8C10BCD6: "RTC read", 0x8C06C0C2: "TMU1 sample", 0x8C06C118: "TMU1 callback",
                0x8C06C0F2: "lag check (TMU1)", 0x8C65D690: "ADX server (sound status)", 0x8C668404: "ADX TMU0 stamp",
                0x8C09DEA4: "task-runner meters (TMU1)"}
-SPREAD_REGIONS = {"bss_p", "bss_obj", "bss_d", "bss_lvl", "heap", "heap_b", "data_0", "bss_mode", "rand"}
+SPREAD_REGIONS = {"bss_p", "bss_p_b", "bss_obj", "bss_d", "bss_lvl", "heap", "heap_b", "data_0", "bss_mode", "rand"}
 # r3 only (from boot in the test mode): the overlay slots and the heap between them hold other leftovers of menus and
 # movies (docs/design/step-hash.md "Known limits"); r2 compares them (they hold the live heap, TIKAL_PROG and the Chao overlay)
 R3_EXCLUDE = {"ovl_0", "ovl_1", "ovl_2", "ovl_3", "ovl_4", "ovl_5"}

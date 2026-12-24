@@ -309,7 +309,7 @@ int pvr_tex_decode_yuv_pica(const PvrFrame *f, u32 tcw, u32 tsp, u32 *dst) {
 }
 
 /* Movies draw a 320x448 picture from the 512x512 texture (u to 319.5/512, v to 448/512, clamped): the 3DS
- * backend passes the texels its draws can reach (pvr_c3d.c yuv_need) and only those are decoded. */
+ * backend passes the texels its draws can reach (pvr_yuv_need.h) and only those are decoded. */
 int pvr_tex_decode_yuv_pica_part(const PvrFrame *f, u32 tcw, u32 tsp, u32 *dst, u32 cols, u32 rows) {
     TexInfo ti;
     tex_info(f, tcw, tsp, &ti);

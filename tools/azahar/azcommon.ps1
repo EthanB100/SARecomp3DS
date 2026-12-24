@@ -28,8 +28,9 @@
 #   Set-AzRunConfig PATH BASE LINES TAG / Restore-AzRunConfig RUN
 #                              a run's config.txt (or test_config.txt): the file at PATH is moved aside (Save-AzFile)
 #                              and PATH gets BASE's bytes (a file, or "" for none), then LINES, then card=0 (no run
-#                              opens your memory card) and log=1 (the drivers read the log, and the app's own default
-#                              may be log=0); Restore-AzRunConfig removes it and puts yours back
+#                              opens your memory card), log=1 (the drivers read the log, and the app's own default may
+#                              be log=0) and update_check=0 (no emulator run contacts GitHub);
+#                              Restore-AzRunConfig removes it and puts yours back
 #   Save-AzSettings P TAG / Restore-AzSettings RUN OUT
 #                              the play app's settings (settings.txt and a leftover settings.tmp) moved aside for a
 #                              run, so it runs on config.txt alone, and put back; a settings file the run made is
@@ -247,11 +248,15 @@ function Restore-AzFile([string]$Path, $Backup) {
 
 # A run's config file (the play app reads sdmc:/3ds/sarecomp/config.txt; the hardware test reads test_config.txt
 # there instead when it exists). Reads BASE first (it may be PATH itself), moves the file at PATH aside to
-# PATH.TAG-bak, and writes PATH: BASE's bytes unchanged, a newline, LINES, then card=0 and log=1 last (the last line of
-# a key wins). card=0: the app runs without a memory card, so no run plays on your vmu_a1.bin, whatever BASE or LINES
-# say. log=1: the drivers follow log.txt or a run folder, which the app writes only with the log on (the test builds
-# log anyway). Refuses (throws) when an earlier run's PATH.TAG-bak is still there: that file may be your config, and
-# it is never overwritten. Returns the state Restore-AzRunConfig needs.
+# PATH.TAG-bak, and writes PATH: BASE's bytes unchanged, a newline, LINES, then card=0, log=1 and update_check=0 last
+# (the last line of a key wins). card=0: the app runs without a memory card, so no run plays on your vmu_a1.bin,
+# whatever BASE or LINES say. log=1: the drivers follow log.txt or a run folder, which the app writes only with the
+# log on (the test builds log anyway). update_check=0: the play app's update check stays off, so no emulator run
+# contacts GitHub (settings.txt, whose line would win, is moved aside for every run: Save-AzSettings). Refuses (throws)
+# when an earlier run's PATH.TAG-bak is still there: that file may be your config, and it is never overwritten. Returns
+# the state Restore-AzRunConfig needs.
+# Nothing about the 800 dots: in an emulator the game draws 400 by itself, because Azahar's window shows only the first
+# 400 of 800 columns; a run that wants the 800 dots says top800=1 (the hardware test's screenshots have them all).
 function Set-AzRunConfig([string]$Path, [string]$Base = "", [string[]]$Lines = @(), [string]$Tag = "az") {
     $bak = "$Path.$Tag-bak"
     if (Test-Path -LiteralPath $bak) {
@@ -259,9 +264,11 @@ function Set-AzRunConfig([string]$Path, [string]$Base = "", [string[]]$Lines = @
     }
     $bytes = [byte[]]@()
     if ($Base) { $bytes = [IO.File]::ReadAllBytes($Base) }
+    $own = @($Lines | Where-Object { $_ })
+    $added = @("card=0", "log=1", "update_check=0")
     $moved = Save-AzFile $Path $Tag
-    $run = @{ Path = $Path; Bak = $moved }
-    $all = @($Lines | Where-Object { $_ }) + "card=0" + "log=1"
+    $run = @{ Path = $Path; Bak = $moved; Added = $added }
+    $all = $own + $added
     $add = "`n# added by tools/azahar for this run`n" + ($all -join "`n") + "`n"
     # a failed write: the partial file goes, yours is put back, and the error goes on to the driver
     try { [IO.File]::WriteAllBytes($Path, [byte[]]($bytes + [Text.Encoding]::ASCII.GetBytes($add))) }
@@ -295,11 +302,11 @@ function Restore-AzRunConfigs([hashtable]$Runs, [scriptblock]$Log) {
     return @($r | Where-Object { $_ })
 }
 
-# The line a driver logs for one of them: "NAME = BASE + LINES + card=0 + log=1" (and where yours went).
+# The line a driver logs for one of them: "NAME = BASE + LINES + the lines Set-AzRunConfig added" (and where yours went).
 function Get-AzRunConfigLine($Run, [string]$Base, [string[]]$Lines) {
     $name = Split-Path -Leaf $Run.Path
     $b = if ($Base) { $Base } else { "(no base)" }
-    $l = @($Lines | Where-Object { $_ }) + "card=0" + "log=1"
+    $l = @($Lines | Where-Object { $_ }) + $Run.Added
     $s = "$name = $b + " + ($l -join " + ")
     if ($Run.Bak) { $s += "; yours moved aside to $($Run.Bak)" }
     return $s

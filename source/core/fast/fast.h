@@ -62,6 +62,9 @@ int fast_init(void);
 void fast_start(void);
 /* the lag step (lagstep.h) is in effect: the frame and step waits' E points become heads (never stops) */
 void fast_epoints_on(void);
+/* the platform's, called at the game's step wait (0x8C0517F6: a picture's first logic step is done, the second waits for
+ * its time) when the E points are heads (fast_epoints_on). Inside sh4_run: it changes nothing of the guest's. NULL: none. */
+extern void (*g_fast_step_hook)(void);
 void fast_switch_request(void);
 extern int g_fast_switch;     /* set by fast_switch_request until dc_run_frame takes it */
 

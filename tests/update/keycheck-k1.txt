@@ -1,0 +1,5 @@
+sarecomp3ds-update 1 keycheck
+seq 1
+note this file proves that key k1 of source/platform/3ds/update_source.h pairs with its private half
+end
+sig k1 d5Xl76CQZ1Gd8ES23dgGPMV3q8UnTCV6IeWtHTbk8F26CyX60bc9Lji8UFzhN+L0h+/8d3MbGfuHUXBNVO7NCA==

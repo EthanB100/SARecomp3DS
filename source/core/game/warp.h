@@ -75,8 +75,9 @@ int warp_arm(u32 frame, int lv, int act, int via);
  * last-story word (SA_V_LAST_STORY, "last_story"), level and act 0,0 as its SetLevelAndAct leaves them ("prev_level",
  * "prev_act", "level", "act", where they differ) and game mode 0x10 (u32 0x8C7608B0, poke "story_start"); ch's
  * story starts from the card the game holds; whatever the game shows before that story's first level start (its
- * recap of the story so far) gets START every 60 boundaries, and at that first level start, before its opening
- * scenes, the warp is requested ("how start"). The presses replace the player's input from the pause on
+ * recap of the story so far) gets START every 60 boundaries, a story movie it plays before that level start
+ * (Knuckles' opening) gets START when warp_set_movie_end is on, for the scene skip to end it, and at that first level
+ * start, before its opening scenes, the warp is requested ("how start"). The presses replace the player's input from the pause on
  * (WarpStatus.drive_input, pad) and are lines ("press START (pause)", ...). It can be cancelled until the pause, and
  * again at the title with the player's buttons.
  * Once the game has taken the Quit (the commit) no time limit drops the warp: a limit only gives the buttons back
@@ -173,6 +174,14 @@ void warp_set_follower(int on);
  * not part of the save. Logged as "warp: frame N tails follows on|off" (a command line). */
 void warp_set_tails(int follows);
 
+/* The drive of a warp as another character ends a story movie of the opening it plays through (on: the play app and
+ * the PC runner's live sessions; off, the default: a session that never set it, so a recording from before the rule
+ * replays as it was made). While on, after the commit, with the save file reported closed (warp_set_file_open) and
+ * the buttons still the drive's, a story movie whose player has not been asked to stop gets the drive's START every
+ * PAUSE_EVERY boundaries, and the scene skip takes it as a player's press. Logged as "warp: frame N movie end on|off"
+ * (a command line). */
+void warp_set_movie_end(int on);
+
 /* Replays: apply a logged poke (with sa_write). Returns 1 when the value it
  * replaces was `old`, 0 on a mismatch (written anyway). */
 int warp_apply_logged(u32 addr, int size, u32 val, u32 old);
@@ -202,6 +211,9 @@ typedef struct WarpStatus {
                             goes on when the game gets there */
     u32 pad;             /* the buttons the drive presses in the next field (DC_BTN_*), as logged ("press ...") */
     int routing;         /* 1: on the way to the field a same-level warp goes through (or the drive's Chao garden) */
+    int landed;          /* 1 (state WARP_REQUESTED): the player is in the target, whose scene or intro still holds the
+                            controls; the machine only waits for them (the log's arrival line). For the player the
+                            warp is over: a new one may be armed (can_arm; it ends this one first, as arrived) */
     int drive_failed;    /* the last warp (idle, outcome WARP_OUT_FAILED) was a warp as another character whose drive
                             gave up before the game took the Quit: the WARP_DRIVE_* phase it was in (PAUSE, MENU,
                             QUIT); the player is where he was, as who he was, with his buttons. 0 otherwise */
@@ -218,6 +230,9 @@ typedef struct WarpStatus {
     int game_char;       /* the game's character now (u16 0x8C749308) */
     int can_arm;         /* a warp may be armed now (in a story, not a demo, not busy, not restarted, not hung) */
     int demo;            /* game mode 4/5 with the attract-demo flag set (the title's demos): no warps, no assists */
+    int on;              /* the machine is on (warp_init with warps offered) */
+    int bot;             /* the warp bot drives it (its requests leave a hung level start) */
+    u32 mode;            /* the game mode now (u32 0x8C... SA_V_GAMEMODE): why a warp cannot start (warp_why) */
     int lives, extras;
     int upgrades;        /* the upgrades assist's mode: WARP_UPG_* */
     int follower;        /* the follower setting (warp_set_follower) */
@@ -232,14 +247,29 @@ typedef struct WarpStatus {
     int played;          /* the last arrival has had gameplay (0: arrived without control, still watching) */
 } WarpStatus;
 void warp_status(WarpStatus *s);
-/* The machine drives the game now (the scene skip waits, core/game/sceneskip.h): a request in flight, its neutral
- * pad, the drive of a warp as another character pressing buttons, or the story start (game mode 0x10). An armed
- * warp that only waits for free play does not count. */
+/* Why a warp cannot be asked for now, one reason from one table (the Menu's Warp page says it in plain words;
+ * tests/warp_check.c pins every sentence). WarpStatus.can_arm is warp_why(s) == WARP_WHY_OK. The order is the
+ * order of the checks: off, ended, restarted, busy (not once landed), a character waiting for its story start,
+ * stuck, then the game mode (where the game is), then a title-screen demo. */
+enum { WARP_WHY_OK, WARP_WHY_OFF, WARP_WHY_ENDED, WARP_WHY_RESTARTED, WARP_WHY_BUSY, WARP_WHY_CHAR_PENDING,
+       WARP_WHY_HUNG, WARP_WHY_STARTING, WARP_WHY_MENUS, WARP_WHY_TRIAL, WARP_WHY_STORY_START, WARP_WHY_BETWEEN,
+       WARP_WHY_DEMO, WARP_WHY_NOT_OFFERED, WARP_WHY_THERE, WARP_WHY_OTHER, WARP_WHY_N };
+int warp_why(const WarpStatus *s);
+/* the reason of a refusal (WARP_REF_*, warp_arm and its kin), the status giving where the game is for NOT_STORY */
+int warp_why_refused(int ref, const WarpStatus *s);
+/* the player's sentence for a WARP_WHY_* ("" for OK) */
+const char *warp_why_text(int why);
+/* The machine drives the game now (the scene skip waits, core/game/sceneskip.h): a request in flight until its
+ * destination is reached, its neutral pad, the drive of a warp as another character pressing buttons, or the story
+ * start (game mode 0x10). An armed warp that only waits for free play does not count, nor a request that only waits
+ * for control in its destination: the scene that plays there is the player's from its first boundary, in the level's
+ * start (warp.c landed_step), in the target and in a field on the way alike. */
 int warp_busy(void);
 
 /* The status badge for the bottom screen ("" when there is none): "WARP WAIT",
- * "WARPING", "WARP OK" (180 boundaries after an arrival), "WARP REJECTED" /
- * "WARP FAILED" (300), "GAME STUCK", "STORY RESTARTED". */
+ * "WARPING", "WARP OK" (for 180 boundaries from the one the target was reached
+ * at, whatever scene plays there), "WARP REJECTED" / "WARP FAILED" (300),
+ * "GAME STUCK", "STORY RESTARTED". */
 const char *warp_badge(void);
 /* Short texts for menus and logs */
 const char *warp_refusal_text(int ref);

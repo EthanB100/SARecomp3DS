@@ -1,17 +1,17 @@
 #pragma once
-/* Host only: the proof instruments and counters of the collision list walks in closed form (core natives/walkcf.h,
- * game_native.h g_walkcf_on; docs/design/natives.md, "The list walks in closed form"). The natives call these through
- * the hooks of walkcf.h, which are empty on the 3DS.
+/* Host only: the proof instruments and counters of the searches in closed form (core natives/walkcf.h, game_native.h
+ * g_walkcf_on; docs/design/natives.md, "The searches in closed form"). The natives call these through the hooks of
+ * walkcf.h, which are empty on the 3DS.
  *
- *   SA_WALKCF=mask       which walks answer in closed form (0: none; default WCF_BUILT)
+ *   SA_WALKCF=mask       which searches answer in closed form (0: none; default WCF_BUILT)
  *   SA_WALK_ORACLE=1     the interpreter beside every answer, on a copy of the CPU, bounded by the slice as sh4_run
  *                        is: the answer's PC and slice and then the whole CPU struct (memcmp) must equal it; every
  *                        decline must have left every byte. "walk oracle:" lines at exit, with the compares per cell
- *   SA_WALK_FUZZ=n       the forged test (wcf_fuzz, called by main.c after boot, then exit): n forged searches per
- *                        built walk through the natives themselves against the interpreter, in both rounding modes
- *   SA_WALK_PLANT=k      a planted fault, to prove the instruments (1 the fit test skipped, 2 a snapshot word
- *                        wrong, 3 the cost one too high); never in a gate
- *   SA_GAME_NATIVE_STATS=1  also the "walkcf" counter lines at exit: per walk and entry the runs, answers, nodes,
+ *   SA_WALK_FUZZ=n       the forged test (wcf_fuzz, called by main.c after boot, then exit): n forged runs per
+ *                        search through the natives themselves against the interpreter, in both rounding modes
+ *   SA_WALK_SEED=n       other cases for it
+ *   SA_WALK_PLANT=k      a planted fault, to prove the instruments (walkcf.h WCF_PLANT); never in a gate
+ *   SA_GAME_NATIVE_STATS=1  also the "walkcf" counter lines at exit: per search and entry the runs, answers, nodes,
  *                        instructions, declines by cause; the answered share of the runs and of the family's
  *                        instructions */
 #include "core/natives/walkcf.h"
@@ -20,9 +20,9 @@
 extern int g_wcf_oracle, g_wcf_plant;
 
 typedef struct WcfCount { u64 runs, answers, nodes, insns, noatt, decl[WCF_ND]; } WcfCount;
-extern WcfCount g_wcf_n[WCF_NW][2];  /* per walk and entry */
+extern WcfCount g_wcf_n[WCF_NW][2];  /* per search and entry */
 extern u64 g_wcf_cells[WCF_NCELL];   /* answers per cell (WCF_CELL) */
-extern u64 g_wcf_fam[WCF_NW];        /* the walk's native: every instruction it charged */
+extern u64 g_wcf_fam[WCF_NW];        /* the search's native: every instruction it charged */
 
 /* Reads SA_WALKCF, SA_WALK_ORACLE, SA_WALK_PLANT once (game_native_lookup's first call, or the forged test). */
 void wcf_env(void);

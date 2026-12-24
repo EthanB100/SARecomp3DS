@@ -223,7 +223,7 @@ void recomp_links_field(void);     /* fast.c, every field: the host test SA_LINK
 #define RECOMP_LINK(c, fn, tgt, cost, nt, cold) do { \
     s32 sl_ = (c)->slice_left - (cost); \
     (c)->slice_left = sl_; \
-    if (LIKELY(sl_ >= (s32)(nt) && !(c)->irq_dirty)) { WH_SET((c), WH_V2); RECOMP_MUSTTAIL return fn(c); } \
+    WHOLE_LINK(c, tgt, cold) if (LIKELY(sl_ >= (s32)(nt) && !(c)->irq_dirty)) { WH_SET((c), WH_V2); RECOMP_MUSTTAIL return fn(c); } \
     cold; (c)->pc = (tgt); return; \
 } while (0)
 #else
@@ -323,7 +323,7 @@ void recomp_rl_report(void);        /* host main.c: the rlinks: lines at the end
 #define RL_HIT(c, e, k) 1
 #define RL_MISS(k) recomp_rl_miss
 #endif
-#define RECOMP_RPUSH(c, ret, blk) do { struct Sh4RetLink *pe_ = RL_ENTRY(c, (u32)(ret)); pe_->pc = (ret); pe_->fn = (blk); } while (0)
+#define RECOMP_RPUSH(c, ret, blk) do { struct Sh4RetLink *pe_ = RL_ENTRY(c, (u32)(ret)); pe_->pc = (ret); pe_->fn = WHOLE_PUSH(ret, blk); } while (0)
 #define RECOMP_RPOP_K(c, k) do { \
     const u32 rp_ = (c)->pc; \
     const struct Sh4RetLink *re_ = RL_ENTRY(c, rp_); \
@@ -399,4 +399,29 @@ void recomp_front_report(int top);
 /* Host test SA_LOOKUP_PROBE (recomp.c): lookups nobody asked for at field starts; the state lines must not move */
 void recomp_probe_field(void);
 void recomp_probe_report(void);
+extern int (*g_lookup_hook)(u32 pc, RecompFront *fe); /* asked first by every lookup when set (host: capture.c) */
+#endif
+
+#ifdef RECOMP_LINKS_ON
+/* Whole functions (whole.h). A generated set that has them also has this header, one line a mark: `#define WHOLE_ENTRY_<pc>
+ * 0, 1` for every entry that a RECOMP_LINK names, `#define WHOLE_BACK_<pc> 0, 1` for every return address that a RECOMP_RPUSH
+ * names (<pc> as the blocks write it). Such a link goes through the front cache, which holds the function's row, and such a
+ * return through whole_back (with the key at 0 nobody waits: the block itself, without a look-up). Only speed rests on the
+ * marks. The preprocessor chooses, and this stands at the file's end: where nothing is marked a block file's text is what it
+ * is without whole functions, down to the line numbers, so only the files that name a mark are compiled again. */
+#if defined(__has_include)
+#if __has_include("recomp_fast/recomp_whole_marks.h")
+#include "recomp_fast/recomp_whole_marks.h"
+#endif
+#endif
+#define WHOLE_2ND(a, b, ...) b
+#define WHOLE_MARK(x) WHOLE_2ND(x, 0, 0)
+#define WHOLE_CAT_(a, b) a##b
+#define WHOLE_CAT(a, b) WHOLE_CAT_(a, b)
+#define WHOLE_LINK(c, tgt, cold) WHOLE_CAT(WHOLE_LINK_, WHOLE_MARK(WHOLE_ENTRY_##tgt))(c, tgt, cold)
+#define WHOLE_LINK_0(c, tgt, cold)
+#define WHOLE_LINK_1(c, tgt, cold) { cold; (c)->pc = (tgt); RECOMP_NEXT(c); }
+#define WHOLE_PUSH(ret, blk) WHOLE_CAT(WHOLE_PUSH_, WHOLE_MARK(WHOLE_BACK_##ret))(blk)
+#define WHOLE_PUSH_0(blk) (blk)
+#define WHOLE_PUSH_1(blk) __extension__ ({ extern void whole_back(Sh4 *); extern int g_whole_on; g_whole_on ? whole_back : (blk); })
 #endif

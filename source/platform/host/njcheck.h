@@ -3,6 +3,9 @@
  * docs/design/natives.md, "Strips bound for a RAM list", "The clip walk's all-in runs" and "The lighting clamp in
  * integer"). ninja_native.c calls these only in host builds.
  *
+ *   SA_NJ_CLIP=mask    the bits of g_nj_clip (default NJC_DEFAULT; 0: the walk and the clipper segment by segment)
+ *   SA_OFFSCREEN=mask  the bits of g_offscreen (default 0 here, 7 in the apps): what lies outside the picture is not sent
+ *                      to the TA. At exit a line says what was left out
  *   SA_NJ_DRAW=mask    the bits of g_nj_draw (default NJD_DEFAULT; 0: the first pass, as before)
  *   SA_NJ_CHECK=1      (on by default in a -DNATIVE_SELFTEST build, the native-selftest gate's) the self-check:
  *                      sampled runs of the RAM sink (the first SA_NJ_FIRST, default 256, then every

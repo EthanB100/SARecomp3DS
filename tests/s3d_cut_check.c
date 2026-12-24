@@ -14,13 +14,19 @@
  * 5. Random triangles (a million): the pieces cover the parent (areas add up), keep its winding, lie on one side of
  *    the knee each, and with no shift draw the parent's picture (attributes at random points of each piece equal
  *    the parent's, within float precision); with the cut the brute error over the widened screen is at most eps for every piece and for
- *    every triangle left whole, at eps 0.12 and 0 and at S 6 and 12, Pop-out 0, 0.25, 0.5.
+ *    every triangle left whole, at eps 0.12 and 0 and at S 6, 12, 18 and 24, Pop-out 0, 0.25, 0.5. Long slivers
+ *    (a parent whose float coordinates alone move its weights by over 0.1 %) are counted, not judged, for the
+ *    winding and the parent's picture: without that, 3 samples of the second million (S 18 and 24) are off by up
+ *    to 0.8 % of a texture coordinate on slivers far under a pixel.
  * 6. The budget: triangles, vertices and extra batches (in place: two per run, after the parent: one per batch);
  *    past it (without the counting pass) the triangle is left whole and counted.
  * 7. The widened screen for random strengths, scales and pop-outs against a rectangle computed here.
  * 8. The seams of a mesh (shared vertices, bit for bit) that fits the budget, that does not fit it at eps, that no
  *    threshold fits, and that passes the batch budget alone: with the counting pass no edge is cut by one triangle
  *    and drawn whole by another; without it (the old way) the check finds such seams.
+ * 9. The same bend: for every full strength (the game's 15 and the PC tools'), pop-out and screen distance, the
+ *    shader's P' (pvr_s3d_vectors at 2,001 slider positions) is bit for bit pvr_s3d_pop_eff(P, S_full), and the
+ *    cut's knee (pvr_s3d_cut_setup at S_full) is (1 + that) / Zc.
  * Exit code: 1 if any check failed. */
 #include "core/video/pvr_s3d_cut.h"
 #include "s3d_brute.h"
@@ -305,9 +311,10 @@ static void check_shared(void) {
     printf("shared edges: %d edges cut from both triangles in opposite orders, %d differ in any bit\n", n, bad);
 }
 
-static void check_random(void) {
-    static const float Ss[2] = {6.0f, 12.0f}, Ps[3] = {0.0f, 0.25f, 0.5f}, Es[2] = {0.12f, 0.0f};
-    long ntri = 0, ncut = 0, nwhole_err = 0, npiece_err = 0, nflip = 0, nside = 0, narea = 0, nattr = 0;
+static void check_random(float s0, float s1) {
+    const float Ss[2] = {s0, s1};
+    static const float Ps[3] = {0.0f, 0.25f, 0.5f}, Es[2] = {0.12f, 0.0f};
+    long ntri = 0, ncut = 0, nwhole_err = 0, npiece_err = 0, nflip = 0, nside = 0, narea = 0, nattr = 0, nsliver = 0, nflip_sliver = 0;
     double worst_piece = 0, worst_whole = 0, worst_before = 0, worst_attr = 0;
     static PvrS3dCut c;
     for (int it = 0; it < 1000000; it++) {
@@ -338,12 +345,22 @@ static void check_random(void) {
         PvrS3dCutOut o;
         int np = pvr_s3d_cut_tri(&c, t, m, &w, &o);
         double A0 = sarea(&t[0], &t[1], &t[2]), asum = 0;
+        /* float coordinates: a sliver's area moves by up to about the float step times its perimeter */
+        double per = 0, mc = 1;
+        for (int j = 0; j < 3; j++) {
+            per += hypot((double)t[(j + 1) % 3].x - t[j].x, (double)t[(j + 1) % 3].y - t[j].y);
+            if (fabs(t[j].x) > mc) mc = fabs(t[j].x);
+            if (fabs(t[j].y) > mc) mc = fabs(t[j].y);
+        }
+        /* a parent whose float coordinates alone move its weights by more than 0.1 % (a long sliver): its float error,
+         * not the cut, decides a piece's winding and its flat picture there, so those two are only counted */
+        const int sliver = 1e-7 * per * mc > 1e-3 * fabs(A0);
         for (int k = 0; k < np; k++) {
             PvrVert q[3];
             for (int j = 0; j < 3; j++) q[j] = c.v[o.vfirst + c.idx[o.ifirst + k * 3 + j]];
             double a = sarea(&q[0], &q[1], &q[2]);
             asum += a;
-            if (a * A0 < 0 && fabs(a) > 1e-6 * fabs(A0)) nflip++;
+            if (a * A0 < 0 && fabs(a) > 1e-6 * fabs(A0)) *(sliver ? &nflip_sliver : &nflip) += 1;
             /* on one side of the knee (the knee's own vertices excepted) when every crossing edge was cut */
             int far = 0, nearv = 0;
             for (int j = 0; j < 3; j++) far += q[j].z < p.zl, nearv += q[j].z > p.zl;
@@ -359,6 +376,7 @@ static void check_random(void) {
             /* the flat picture: an attribute at a random point of the piece, through the piece and through the parent */
             if ((it & 15) == 0 && fabs(a) > 1.0) {
                 double r1 = frand(), r2 = frand();
+                if (sliver) { nsliver++; continue; } /* the last test of the piece */
                 if (r1 + r2 > 1) r1 = 1 - r1, r2 = 1 - r2;
                 double lq[3] = {1 - r1 - r2, r1, r2};
                 double px = lq[0] * q[0].x + lq[1] * q[1].x + lq[2] * q[2].x, py = lq[0] * q[0].y + lq[1] * q[1].y + lq[2] * q[2].y;
@@ -375,13 +393,6 @@ static void check_random(void) {
                 }
             }
         }
-        /* float coordinates: a sliver's area moves by up to about the float step times its perimeter */
-        double per = 0, mc = 1;
-        for (int j = 0; j < 3; j++) {
-            per += hypot((double)t[(j + 1) % 3].x - t[j].x, (double)t[(j + 1) % 3].y - t[j].y);
-            if (fabs(t[j].x) > mc) mc = fabs(t[j].x);
-            if (fabs(t[j].y) > mc) mc = fabs(t[j].y);
-        }
         if (fabs(asum - A0) > 1e-3 * (1 + fabs(A0)) + 1e-7 * per * mc) {
             if (narea < 5) printf("area: %.6f against %.6f, mask %d: (%.9g %.9g %.9g) (%.9g %.9g %.9g) (%.9g %.9g %.9g) zl %.9g\n", asum, A0, m,
                                   t[0].x, t[0].y, t[0].z, t[1].x, t[1].y, t[1].z, t[2].x, t[2].y, t[2].z, p.zl);
@@ -394,8 +405,9 @@ static void check_random(void) {
     CHECK(nside == 0, "random: %ld pieces on both sides of the knee", nside);
     CHECK(narea == 0, "random: %ld cut triangles whose pieces do not add up to them", narea);
     CHECK(nattr == 0, "random: %ld flat-picture samples differ (worst relative u/v %.3g)", nattr, worst_attr);
-    printf("random: %ld triangles, %ld cut; worst error before %.2f px, after: pieces %.5f, whole %.5f (eps 0.12 or 0); "
-           "flat picture within %.2g\n", ntri, ncut, worst_before, worst_piece, worst_whole, worst_attr);
+    printf("random at S %g and %g: %ld triangles, %ld cut; worst error before %.2f px, after: pieces %.5f, whole %.5f (eps 0.12 or 0); "
+           "flat picture within %.2g (%ld samples on slivers left out; %ld sliver pieces flipped)\n", s0, s1, ntri, ncut, worst_before, worst_piece,
+           worst_whole, worst_attr, nsliver, nflip_sliver);
 }
 
 static void check_budget(void) {
@@ -589,12 +601,45 @@ static void check_mesh(void) {
           "the batch budget: threshold %g (eps and 0.25 should not fit 400 extra batches)", c.eps_px);
 }
 
+/* 9. the shader and the cut bend on the same line at every slider position (pvr_s3d.h pvr_s3d_pop_eff) */
+static void check_same_bend(void) {
+    static const f32 pops[] = {0.0f, 0.1f, 0.25f, 0.33f, 0.5f, 0.75f, 0.9f};
+    static const f32 zcs[] = {10.0f, 14.0f, 20.0f, 28.0f, 30.0f, 40.0f, 45.0f, 50.0f, 56.0f, 70.0f, 100.0f};
+    long n = 0, bad = 0, knee = 0;
+    static const f32 fulls[] = {3.0f, 4.5f, 6.0f, 9.0f, 12.0f, 15.0f, 18.0f, 24.0f}; /* the game's 15 (PVR_S3D_S_MAX),
+                                                                                  * and the PC tools' strengths */
+    for (unsigned d = 0; d < sizeof fulls / sizeof *fulls; d++) {
+        const f32 sf = fulls[d];
+        for (unsigned ip = 0; ip < sizeof pops / sizeof *pops; ip++) {
+            const f32 pe = pvr_s3d_pop_eff(pops[ip], sf);
+            for (unsigned iz = 0; iz < sizeof zcs / sizeof *zcs; iz++) {
+                PvrS3dCutParams cp;
+                pvr_s3d_cut_setup(&cp, sf, zcs[iz], pe, PVR_S3D_CUT_EPS, 640.0f, 480.0f, 1.6f);
+                const f32 zl = (1.0f + pe) / zcs[iz];
+                if (memcmp(&cp.zl, &zl, sizeof zl)) knee++;
+                for (int k = 0; k <= 2000; k++) {
+                    const f32 px = sf * (f32)k / 2000.0f;
+                    f32 vec[PVR_S3D_NCLASS][4];
+                    pvr_s3d_vectors(px, +1, zcs[iz], pe, 1.0f, 0, vec);
+                    const f32 pps = -vec[PVR_S3D_WORLD][2];
+                    n++;
+                    if (memcmp(&pps, &pe, sizeof pe) && !(pps == 0.0f && pe == 0.0f)) bad++;
+                }
+            }
+        }
+    }
+    CHECK(!bad && !knee, "same bend: %ld of %ld slider positions with another P', %ld knees off", bad, n, knee);
+    printf("same bend: %ld slider positions over eight full strengths, the shader's P' the cut's at every one\n", n);
+}
+
 int main(void) {
+    check_same_bend();
     check_brute();
     check_made();
     check_point();
     check_shared();
-    check_random();
+    check_random(6.0f, 12.0f);
+    check_random(18.0f, 24.0f); /* a second million, as before (the game's 15: the same bend and the census proof) */
     check_budget();
     check_rect();
     check_mesh();

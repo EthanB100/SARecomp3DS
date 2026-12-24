@@ -148,6 +148,14 @@ static inline void load4(u32 a, f32 *w0, f32 *w1, f32 *w2, f32 *w3) {
     }
 }
 
+/* Reads and writes of a 4-byte aligned word of main RAM through a host
+ * pointer (f32 only so that the value can live in an FPU register; the bits
+ * pass through unchanged); a signed half. */
+static inline f32 ram_rdf(const u8 *p) { f32 v; memcpy(&v, __builtin_assume_aligned(p, 4), 4); return v; }
+static inline u32 ram_rdw(const u8 *p) { u32 v; memcpy(&v, __builtin_assume_aligned(p, 4), 4); return v; }
+static inline void ram_wrw(u8 *p, u32 v) { memcpy(__builtin_assume_aligned(p, 4), &v, 4); }
+static inline s32 ram_rds(const u8 *p) { s16 v; memcpy(&v, __builtin_assume_aligned(p, 2), 2); return v; }
+
 /* lds r0,fpul ; float fpul,frN ; fmul fr11,frN (FPSCR.PR = 0) */
 static inline u32 uv_scale(u32 fpul, u32 f11) {
     f32 v = (f32)(s32)fpul;
@@ -436,6 +444,14 @@ static NATIVE_NOINLINE u32 env_verts(Sh4 *restrict c, s32 *restrict pleft, u32 g
  * and the LAST segment each count one). */
 #define TXF_MAX 256u
 static u32 g_txf_w[TXF_MAX][8];   /* the run's TA vertex parameters, as the store queue holds them */
+_Static_assert(TXF_MAX <= TA_STRIPS_ROOM, "a fused run fits what ta_strips_room gives");
+
+/* Where a fused run is built: with stripidx or stripjob (ta.h) where the GPU or the job reads it, else g_txf_w and the
+ * caller's *len. With both off this costs a run the one test. */
+static inline u32 (*txf_room(u32 **len))[8] {
+    u32 (*const w)[8] = g_ta_stripidx | g_ta_stripjob ? ta_strips_room(len) : NULL;
+    return (u32 (*)[8])__builtin_assume_aligned(w ? w : g_txf_w, 4); /* said so, GCC keeps the stm of txf_strip */
+}
 
 /* The run's nv vertices to the TA: the whole strips through ta_strips, else (it
  * declines: a strip is open, the capture array is full, or ta_strip_fast() no
@@ -507,8 +523,8 @@ static NATIVE_NOINLINE int tx_fused(Sh4 *restrict c, s32 *restrict pleft, u32 ge
     if (STOP_NOW(gen)) return 0;
     const u32 gbr = c->gbr, f11 = c->fr[11];
     const u8 *const pv = MEM_RAM_PTR(r[9]), *const pc = MEM_RAM_PTR(r[3]); /* +16 / +4 per s16 index */
-    u32 (*const w)[8] = g_txf_w;
-    u32 len[TXF_MAX / 2];
+    u32 lbuf[TXF_MAX / 2], *len = lbuf;
+    u32 (*const w)[8] = txf_room(&len);
     const u32 r14_0 = r[14];
     u32 ip = r[8], uvp = r[1], r14 = r14_0, nv = 0, ns = 0, cnt = 0;
     DNX(unsigned dn_why = 0;)
@@ -569,7 +585,7 @@ static NATIVE_NOINLINE int tx_fused(Sh4 *restrict c, s32 *restrict pleft, u32 ge
     const u32 *const l1 = w[nv - 1], *const l0 = w[nv - 2];         /* both in the last strip (n >= 2) */
     const u32 a1 = r14 - 32u;
     u32 *const q1 = &g_sq[(a1 >> 2) & 8], *const q0 = &g_sq[((a1 >> 2) & 8) ^ 8];
-    for (int i = 0; i < 8; i++) { q1[i] = l1[i]; q0[i] = l0[i]; }
+    memcpy(q1, l1, 32); memcpy(q0, l0, 32);
     c->fr[0] = l1[1]; c->fr[1] = l1[2]; c->fr[2] = l1[3]; c->fr[3] = l1[6]; c->fr[4] = l1[7];
     c->fr[5] = l1[4]; c->fr[6] = l1[5];
     c->fpul = (u32)(s32)uv[1];                       /* the last vertex's v, as read before the counter's store */
@@ -610,8 +626,8 @@ static NATIVE_NOINLINE int tx_env_fused(Sh4 *restrict c, s32 *restrict pleft, u3
     const f32 x0 = u2f(xf[0]), x4 = u2f(xf[4]), x8 = u2f(xf[8]), x12 = u2f(xf[12]);
     const f32 y1 = u2f(xf[1]), y5 = u2f(xf[5]), y9 = u2f(xf[9]), y13 = u2f(xf[13]);
     const f32 h = u2f(mem_read32(0x8C038F14u));
-    u32 (*const w)[8] = g_txf_w;
-    u32 len[TXF_MAX / 2];
+    u32 lbuf[TXF_MAX / 2], *len = lbuf;
+    u32 (*const w)[8] = txf_room(&len);
     const u32 r14_0 = r[14];
     u32 ip = r[8], r14 = r14_0, nv = 0, ns = 0, cnt = 0;
     DNX(unsigned dn_why = 0;)
@@ -694,7 +710,7 @@ static NATIVE_NOINLINE int tx_env_fused(Sh4 *restrict c, s32 *restrict pleft, u3
     const u32 *const l1 = w[nv - 1], *const l0 = w[nv - 2];
     const u32 a1 = r14 - 32u;
     u32 *const q1 = &g_sq[(a1 >> 2) & 8], *const q0 = &g_sq[((a1 >> 2) & 8) ^ 8];
-    for (int i = 0; i < 8; i++) { q1[i] = l1[i]; q0[i] = l0[i]; }
+    memcpy(q1, l1, 32); memcpy(q0, l0, 32);
     c->fr[0] = l1[1]; c->fr[1] = l1[2]; c->fr[2] = l1[3]; c->fr[3] = l1[6]; c->fr[4] = l1[7];
     c->fr[5] = l1[4]; c->fr[6] = l1[5];
     r[0] = cnt;
@@ -850,6 +866,98 @@ static NATIVE_NOINLINE int tx_ram_fused(Sh4 *restrict c, s32 *restrict pleft, u3
     *pleft = left;
     return 1;
 }
+
+/* ---- strips of a model that lies outside the picture (offscreen.h; g_offscreen NJO_CLEAR) ---------------------
+ *
+ * What tx_fused does, and with env tx_env_fused, but for the vertices: they are neither made nor sent. The count words are
+ * read one after the other, for what each strip costs and how far r8, r1 and r14 move; what the last strip leaves in the
+ * registers and the store queues is made from its last two vertices, before its counter's store, as the game reads them.
+ * The model's draw has set g_nj_out.on. Taken where the fused form would take the strips (tx_fuse_ok or tx_env_fuse_ok held
+ * for this call; a strip fits what is left of the slice, its lists lie in main RAM, its addresses below the FIFO's end), and
+ * with the lists clear of the counter, whose stores are put together into one. Returns 0 with nothing changed when the first
+ * strip does not qualify, else what tx_fused does. NJ_PLANT(50..53): tests/offscreen_check.c's faults. */
+#if DG_BUILD
+static NATIVE_NOINLINE void tx_out_depth(const u8 *pv, const u8 *pi, u32 n) {
+    for (u32 k = 0; k < n; k++) ta_z_add(ram_rdw(pv + 16 * ram_rds(pi + 2u * k) + 8));
+}
+
+static NATIVE_NOINLINE int tx_out(Sh4 *restrict c, s32 *restrict pleft, u32 gen, int env) {
+    u32 *const r = c->r;
+    if (STOP_NOW(gen)) return 0;
+    const u8 *const pv = MEM_RAM_PTR(r[9]), *const pc = MEM_RAM_PTR(r[3]);
+    u8 *const g = MEM_RAM_PTR(c->gbr + 68u);
+    const u32 fixed = ram_rdw(g + 16), cnt0 = ram_rdw(g), co = (u32)(g - g_ram_arr), a0 = r[14];
+    const u32 io0 = r[8] & (RAM_SIZE - 1), uo0 = r[1] & (RAM_SIZE - 1);
+    const u32 ilim = io0 < co + 4u ? co : RAM_SIZE, ulim = env || uo0 >= co + 4u ? RAM_SIZE : co, up = env ? 0 : 4;
+    if (!MEM_RAM(r[8]) || !MEM_RAM(r[1]) || ((r[8] | r[1]) & 1u) || (a0 & 31u) || (a0 & 0xFC000000u) != 0xE0000000u ||
+        (a0 & 0x01FFFFFFu) >= 0x00800000u) return 0;
+    const u32 room = (0x00800000u - (a0 & 0x01FFFFFFu)) >> 5;       /* vertices */
+    const s32 per = env ? 39 : 30;
+    const int deep = !ta_z_has(g_nj_out.zlo, g_nj_out.zhi) && !NJ_PLANT(50);
+    u32 io = io0, nv = 0, ns = 0, n = 0, sp = 0;                    /* n, sp: the last strip's vertices and indices */
+    s32 left = *pleft;
+    do {
+        u32 m = fixed, o = io;
+        s32 cost = 10;                                              /* the head's 5, 6 or 8; 5 more; 30 or 39 a vertex */
+        if (!fixed) {
+            if (o + 2u > ilim) break;
+            const s32 h = ram_rds(g_ram_arr + o);
+            o += 2;
+            m = (u32)h & 0x7FFFu;
+            cost = h >= 0 || NJ_PLANT(51) ? 11 : 13;
+        }
+        if (m < 2 || m > room - nv || o + 2u * m > ilim || uo0 + up * (nv + m) > ulim) break;
+        cost += per * (s32)m;
+        if (NOFIT(cost > left)) break;
+        if (ns && TEST_EXIT()) break;                               /* test builds: hand some strips to the segments */
+        if (UNLIKELY(deep) && m > 2) tx_out_depth(pv, g_ram_arr + o, m);
+        sp = o;
+        n = m;
+        nv += m;
+        io = o + 2u * m;
+        left -= cost;
+    } while (++ns != cnt0);
+    if (ns == 0) return 0;
+    g_nj_out.tris += nv - 2u * ns;
+    u32 w[2][8];
+    ram_wrw(g, cnt0 - ns + 1u);                                     /* the counter as the last strip's reads find it */
+    if (!env) {
+        s16 uv[2] = {0, 0};
+        txf_strip(w[0], g_ram_arr + sp, g_ram_arr + uo0 + 4u * (nv - n), pv, pc, c->fr[11], n - 2u, n, uv);
+        c->fpul = (u32)(s32)uv[NJ_PLANT(52) ? 0 : 1];
+        c->mem_stores += 2u * ns;
+        r[1] += 4u * nv;
+    } else {
+        for (u32 k = 0; k < 2; k++) {
+            const s32 ix = ram_rds(g_ram_arr + sp + 2u * (n - 2u + k));
+            w[k][0] = k ? 0xF0000000u : 0xE0000000u;
+            memcpy(&w[k][1], pv + 16 * ix, 12);
+            env_uv(c, r[1] + 12u * (u32)ix, &w[k][4], &w[k][5]);
+            memcpy(&w[k][6], pv + 16 * ix + 12, 4);
+            memcpy(&w[k][7], pc + 4 * ix, 4);
+        }
+        c->mem_stores += nv;
+        r[6] = 0x8C038F14u;
+    }
+    const u32 r14 = a0 + 32u * nv, cnt = cnt0 - ns, h1 = ((r14 - 32u) >> 2) & 8u;
+    ram_wrw(g, cnt);
+    if (!NJ_PLANT(53)) { memcpy(&g_sq[h1], w[1], 32); memcpy(&g_sq[h1 ^ 8u], w[0], 32); }
+    c->fr[0] = w[1][1]; c->fr[1] = w[1][2]; c->fr[2] = w[1][3]; c->fr[3] = w[1][6]; c->fr[4] = w[1][7];
+    c->fr[5] = w[1][4]; c->fr[6] = w[1][5];
+    r[0] = cnt;
+    SET_T(c, cnt == 0);
+    r[8] += io - io0;
+    r[11] = 0xF0000000u;
+    r[12] = 0;
+    r[14] = r14;
+    *pleft = left;
+    return 1;
+}
+#define TX_OUT(c, pl, gen, env) (UNLIKELY(g_nj_out.on) && tx_out((c), (pl), (gen), (env)))
+#else
+#define TX_OUT(c, pl, gen, env) 0
+#endif
+
 /* Host: the self-check (SA_NJ_CHECK=1, platform/host/njcheck.c) runs sampled runs again in the interpreter. */
 #ifndef __3DS__
 #define TX_RAM_FUSED(c, pl, gen) njc_txram((c), (pl), (gen), tx_ram_fused)
@@ -857,7 +965,19 @@ static NATIVE_NOINLINE int tx_ram_fused(Sh4 *restrict c, s32 *restrict pleft, u3
 #define TX_RAM_FUSED(c, pl, gen) tx_ram_fused((c), (pl), (gen))
 #endif
 
+#include "core/natives/texstrips.h"     /* tx_once: a whole call in one piece */
+
+static NATIVE_NOINLINE void tx_steps(Sh4 *restrict c);
 NJ_STAGE void nj_tex_strips(Sh4 *restrict c) {
+    if (LIKELY((g_nj_draw & NJD_ONCE) && c->pc == TX_ENTRY && !(c->fpscr & (FPSCR_PR | FPSCR_SZ))) && LIKELY(tx_once(c))) {
+        if (DG_RET_TO_CALLER()) return;         /* called by the mesh loop as a stage (drawglue.h) */
+        RECOMP_RET(c);
+    }
+    RECOMP_MUSTTAIL return tx_steps(c);
+}
+
+/* The call in parts: from any of its entries, and whatever tx_once leaves. */
+static NATIVE_NOINLINE void tx_steps(Sh4 *restrict c) {
     const s32 left0 = c->slice_left;
     DNX(DN(DN_TX_RUN);)
     /* called as a stage (drawglue.h): return untouched instead of falling back (DG_NO_FALLBACK) */
@@ -912,7 +1032,8 @@ strip: /* 0x8C0379AC */
         fuse = !TXF_ENABLED ? 0 : tx_fuse_ok(c) ? 1 : tx_ram_ok(c) ? 2 : 0;
         DNX(if (fuse != 1) DN(DN_TX_NOFUSE); if (fuse == 2) DN(DN_TXM_CALL);)
     }
-    if ((fuse == 1 ? tx_fused(c, &left, gen) : fuse == 2 && TX_RAM_FUSED(c, &left, gen)) && r[0] == 0) {
+    if ((fuse == 1 ? TX_OUT(c, &left, gen, 0) || tx_fused(c, &left, gen) : fuse == 2 && TX_RAM_FUSED(c, &left, gen)) &&
+        r[0] == 0) {
         pc = TX_EXIT;
         goto ret;
     }
@@ -996,7 +1117,7 @@ estrip: /* 0x8C037A6E */
     pc = TX_ESTRIP;
     DNX(dn_tx_lists(c);)
     if (fuse < 0) fuse = TXF_ENABLED && tx_env_fuse_ok(c);
-    if (fuse == 1 && tx_env_fused(c, &left, gen) && r[0] == 0) {   /* whole strips, up to the last one's dt r0 */
+    if (fuse == 1 && (TX_OUT(c, &left, gen, 1) || tx_env_fused(c, &left, gen)) && r[0] == 0) { /* whole strips, up to the last one's dt r0 */
         pc = TX_EEXIT;
         goto ret;
     }
@@ -1099,12 +1220,6 @@ static inline int ram_span(u32 a, u32 len) {
  * all checked this way needs no exit after them. */
 static inline int no_watch(u32 a, u32 len) { return ram_unwatched(a & (RAM_SIZE - 1), len); }
 
-/* Reads and writes of a 4-byte aligned word of main RAM through a host
- * pointer (f32 only so that the value can live in an FPU register; the bits
- * pass through unchanged). */
-static inline f32 ram_rdf(const u8 *p) { f32 v; memcpy(&v, __builtin_assume_aligned(p, 4), 4); return v; }
-static inline u32 ram_rdw(const u8 *p) { u32 v; memcpy(&v, __builtin_assume_aligned(p, 4), 4); return v; }
-static inline void ram_wrw(u8 *p, u32 v) { memcpy(__builtin_assume_aligned(p, 4), &v, 4); }
 
 /* ---- 0x8C037294: transform and project the model's points ---------------
  *
@@ -2043,6 +2158,20 @@ static NATIVE_NOINLINE u32 cw_run(Sh4 *restrict c, s32 *restrict pleft, u32 gen,
 #define CW_RUN(c, pl, gen, pnp, pa0) cw_run((c), (pl), (gen), (pnp), (pa0))
 #endif
 
+/* The clipper's records: 3 inputs, then the outputs, at most 4 (0 or 2
+ * crossing edges, and a vertex with z > 1 is never on the near side of a
+ * crossing), so they end at 0x8C8FFFD8; the next line can be stage code */
+#define CL_REC   0x8C8FFEC0u
+#define CL_REC_N (3 * 40 + 4 * 40)
+#if DG_BUILD
+#define NC_ALL_OUT g_nj_out.on      /* the model lies outside the picture (offscreen.h) */
+#define NC_SOME_OUT ((g_offscreen & NJO_CUT) && g_ta_640)
+#else
+#define NC_ALL_OUT 0
+#define NC_SOME_OUT 0
+#endif
+#include "core/natives/nearclip.h" /* the walk and the clipper as plain code (g_nj_clip) */
+
 NJ_STAGE void nj_clip_walk(Sh4 *restrict c) {
     s32 left0 = c->slice_left;
     DNX(DN(DN_CW_RUN); g_dn_cw_opened = 0;)
@@ -2053,6 +2182,10 @@ NJ_STAGE void nj_clip_walk(Sh4 *restrict c) {
     u32 pc = c->pc;
     u32 np = 0, a0 = 0;          /* NJD_CWRUN: vertices appended and not yet sent (g_txf_w), the first one's address */
     int cwok = -1, cwback = 0;   /* cw_run_ok once it is needed (again after a clipper stage); a run just stopped */
+    NcK nk;
+    int nck = -1;                               /* NJC_CUT, NJC_WALK: nc_ready once it is needed */
+    const int cut = g_nj_clip & NJC_CUT, plain = g_nj_clip & NJC_WALK;
+    int drop = g_nj_clip & NJC_DROP ? -1 : 0;   /* NJC_DROP: cw_windows_ok once it is needed */
     /* gbr+0x44..0x53 (strip counter, window colours) are stored to on every
      * triangle: checked once, so those stores need no exit */
     if (!ram_span(gbr + 68u, 16) || !no_watch(gbr + 68u, 16)) goto out;
@@ -2100,6 +2233,14 @@ NJ_STAGE void nj_clip_walk(Sh4 *restrict c) {
 strip: /* 0x8C037CFA */
     pc = CW_STRIP;
     if (NOFIT(left < 44) || TEST_EXIT()) goto out;
+    if (plain) {                                    /* NJC_WALK: every plain strip from here */
+        if (nck < 0) nck = nc_ready(c, &nk);
+        if (nck) {
+            if (UNLIKELY(NC_ALL_OUT) ? nc_walk_out(c, &nk, gen, &left) : nc_walk(c, &nk, gen, &left)) { pc = c->pr; goto out; }
+            if (NOFIT(left < 44) || TEST_EXIT()) goto out;
+        }
+    }
+    NC_SEEN(c, left);
     DNX(DN(DN_CW_STRIP);)
     {
         s32 cost;
@@ -2156,6 +2297,15 @@ tri: /* 0x8C037D5A */
         }
     }
     cwback = 0;
+    NC_SEEN(c, left);
+    if (drop && !r[6] && (r[7] & 17u) && (r[7] & 34u)) {   /* v0 and v1 out, no strip open: the dropped ones at once */
+        if (drop < 0) drop = cw_windows_ok(c, gbr);
+        if (drop) {
+            const u32 k = cw_drop(c, &left);
+            if (k == CW_SEND) goto send;
+            if (k && (NOFIT(left < 92) || TEST_EXIT())) goto out;   /* this head's tests again */
+        }
+    }
     DNX(DN(DN_CW_TRI);)
     {
         u32 o = sext16(mem_read16(r[4])) << 2;      /* v2: mov.w @r4+,r0 ; shll2 r0 */
@@ -2223,10 +2373,20 @@ tri: /* 0x8C037D5A */
                 c->pr = CW_POST;
                 pc = 0x8C037EE0u;
                 left -= cost + 3;
+                if (cut && nck < 0) nck = nc_ready(c, &nk);
+                if (cut && nck && nc_clip(c, &nk, gen, &left)) goto post;   /* NJC_CUT: a plain triangle at once */
 #if DG_BUILD
                 {
                     const int d = cw_dg_clip(c, pc, &left, left0, gen, gbr);
-                    if (d > 0) { left0 = left; cwok = -1; goto post; }   /* the run's tests again after the clipper */
+                    if (d > 0) {
+                        /* What was tested through r0 to r7 is tested again: with SR.RB clear at the call they are the
+                         * other bank's now. nc_ready holds only with the bank set, and then the clipper gives back what
+                         * it saw. */
+                        left0 = left;
+                        cwok = -1;
+                        if (drop && !NJ_PLANT(35)) drop = -1;
+                        goto post;
+                    }
                     if (d < 0) goto dg_gone;
                 }
 #endif
@@ -2340,11 +2500,6 @@ dg_gone: /* the clipper ran as a stage and left elsewhere: its state is publishe
 #define CL_RET2  0x8C03828Eu
 #define CL_BYTES 0x3CCu        /* 0x8C037EE0-0x8C0382AB, literal pools included */
 #define CL_HASH  0x5C7F6A2Du
-/* 3 input records, then the outputs: at most 4 (0 or 2 crossing edges, and
- * a vertex with z > 1 is never on the near side of a crossing), so the
- * records end at 0x8C8FFFD8; the next line can be stage code */
-#define CL_REC   0x8C8FFEC0u
-#define CL_REC_N (3 * 40 + 4 * 40)
 
 #define FRF(n) u2f(fr[n])
 #define FRS(n, v) (fr[n] = f2u(v))

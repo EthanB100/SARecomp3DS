@@ -5,6 +5,7 @@ usage: sh4recomp.py <trace.satb> [more.satb ...] [--min-count N] [--out source/r
                     [--hot-min H] [--klib-min K] [--pieces 8 --piece-min M]
                     [--manifest manifest.csv] [--budget-kb N] [--report-dir build]
                     [--check-fold] [--funcs FILE] [--tier-rules FILE]
+       sh4recomp.py --whole LIST --out source/recomp_fast   (whole functions: tools/recomp/sh4gen_whole.py)
 
 --funcs FILE adds the function tier (tools/recomp/sh4gen_func.py): the functions the
 list names (tools/recomp/sh4func_prof.py makes it from a block profile), each as one
@@ -375,7 +376,9 @@ def install_set(new_dir, out_dir):
     stay). Each file is replaced in one rename and recomp_table.c goes last:
     a run stopped in between leaves block files whose names (code hashes)
     the table lacks or misses, which fails the link rather than building
-    without tables. Stale files of the old set are removed after the table."""
+    without tables. Stale files of the old set are removed after the table,
+    its whole functions too (sh4gen_whole.py; the marks for the blocks with
+    them): they were made for that set and are made again for this one."""
     os.makedirs(out_dir, exist_ok=True)
     new = sorted(f for f in os.listdir(new_dir) if f.startswith("recomp_") and f.endswith(".c"))
     if "recomp_table.c" not in new:
@@ -385,13 +388,16 @@ def install_set(new_dir, out_dir):
         os.replace(os.path.join(new_dir, f), os.path.join(out_dir, f))
     keep = set(new) | {"recomp_table.c"}
     for f in os.listdir(out_dir):
-        if f.startswith("recomp_") and f.endswith(".c") and f not in keep:
+        if (f.startswith("recomp_") and f.endswith(".c") and f not in keep) or f == "recomp_whole_marks.h":
             os.remove(os.path.join(out_dir, f))
     shutil.rmtree(new_dir)
 
 
 def main():
     args = sys.argv[1:]
+    if "--whole" in args:   # whole functions beside a finished fast set: nothing below runs (tools/recomp/sh4gen_whole.py)
+        import sh4gen_whole
+        return sh4gen_whole.main(args)
     min_count = 1
     fpu_min = 2000   # v2: blocks run at least this often get an FPU-mode-specialised copy
     check_fold = False  # only report the constant FPU operations (sh4gen_v2.py), write nothing

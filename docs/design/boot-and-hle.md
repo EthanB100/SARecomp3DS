@@ -17,6 +17,34 @@ The game starts from a RAM snapshot taken right after the PAL 50/60 Hz screen, n
    Without the interrupt masks the game spins forever at `0x8C051794`, waiting for a vblank counter.
 4. The video mode is applied ([video-timing.md](video-timing.md)).
 
+## The packed copy
+
+Reading 16 MB takes about 1.6 s of a start on the console. A third of the image is empty and the rest packs well, so the app
+keeps a packed copy beside it (`postpal-main-ram.packed`, 4.3 MB; `source/core/hw/snapcopy.c`, whose header has the
+format). The first start that reads the `.bin` makes it: packed one MiB at a time, written as a `.tmp`, read back, unpacked
+and compared with the memory it came from, then renamed. The copy names its `.bin` by size and time stamp; when either
+differs, or the copy is cut short or damaged (each part has a hash), it is deleted, the `.bin` is read and a new one made.
+Only an image whose hash is known (the one prepared from the disc, the PC installer's) gets a copy: a byte read wrongly in
+the start that makes it can't stay for good, and a mod's `.bin` is read itself every time. Without room or a time stamp
+there is no copy, and only the log says so. The hash of the whole image, which the `game:` line
+shows, comes from the copy, so it isn't computed at every start. `start_copy=0` turns it off; host `SA_SNAPCOPY=<file>`.
+
+## The black start
+
+The game's first 206 fields run in its 50 Hz mode and take 4.1 s on a Dreamcast. The app needs about 0.6 s for them (on a
+New 3DS XL); the frame limiter used to sleep the rest. With `start_wait=0`, the default, it does not
+(`source/core/game/start_rush.h`): these fields run one behind the other, and the film with the company's name begins
+about 3.5 s sooner. Counted on the PC, field by field: every picture before field 217 is black, the film's first picture
+is decoded in field 207, and the first voice of the sound chip starts in field 215. The rule ends for the session with
+field 206, the first film picture or the first voice, whichever comes first. A replay and a recording keep their pace.
+
+The game counts fields, so it does the same work in the same fields either way. Only the sound side runs by real time in
+the app ([sound.md](sound.md)), so here the game runs ahead of the sound program for the first time. Simulated on the PC
+(`SA_AUDIO_CLOCK=real SA_START_RUSH=1`), at three speeds of the processor and of the SD card: the film begins in field 207
+with and without the rule, the game's memory is equal in every field up to 214, and every picture of the film comes in
+the same field. From the first voice on, memory differs as it does between two starts without the rule. The log line
+`boot: the first film picture in field N, S s after the first field began` says what a console did.
+
 ## Without a snapshot: the preparation from the disc
 
 When the content folder holds no `postpal-main-ram.bin` (the file certainly absent: one that is there but cannot be

@@ -22,6 +22,8 @@
 #include "core/fast/fast.h"
 #include "core/hw/hle.h"
 #include "core/game/scene.h"
+#include "core/game/start_rush.h"
+#include "core/natives/movie_native.h"
 #include "core/sh4.h"
 
 void host_wav_put(const s16 *buf, u32 n); /* main.c: SA_WAV */
@@ -210,7 +212,10 @@ void rtsim_field_end(u32 field) {
     if (g_rtsim_on) {
         double now = g_Wf0 + (double)(g_cpu.cycles - g_i0) * g_spi + (double)(gd_sectors() - g_sec0) * g_gd_sps;
         double floor = g_Wf0 + (double)dc_fast_field_cycles() * 44100.0 / 200e6;
-        g_Wf0 = now > floor ? now : floor;
+        /* SA_START_RUSH=1: the app's black start without waiting (core/game/start_rush.h) */
+        static int over = -1;
+        if (over < 0) over = !(getenv("SA_START_RUSH") && atoi(getenv("SA_START_RUSH")) > 0);
+        g_Wf0 = now > floor || (!over && start_rush(&over, field, movie_native_pictures(), aica_stats()->key_ons)) ? now : floor;
         g_i0 = g_cpu.cycles;
         g_sec0 = gd_sectors();
     }

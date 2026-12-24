@@ -669,6 +669,8 @@ int movie_native_interp(Sh4 *c) {
     return 1;
 }
 
+u32 movie_native_pictures(void) { return (u32)(g_rs.pictures + g_rs.fallbacks); }
+
 void movie_native_report(void) {
     if (g_movie_native <= 0 && !g_rs.pictures && !g_rs.fallbacks) return;
     dc_log("mn: summary calls %llu pictures %llu fails %llu compared %llu exact %llu consumed-mismatch %llu "

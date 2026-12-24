@@ -158,9 +158,14 @@ AccessControlInfo:
   # Services (max 34): what the app and libctru open. APT:U (applet, CPU time), cfg:u (the console model), dsp::DSP
   # (sound), fs:USER (the SD card), gsp::Gpu (graphics), hid:USER and ir:rst (buttons; libctru's hidInit opens ir:rst
   # for ZL, ZR and the C-stick), mcu::HWC and ptm:u (the battery line), ptm:sysm (the New 3DS clock and L2), and
-  # gsp::Lcd (the screens' own service: nothing opens it today; kept from the template). No network, camera,
-  # microphone, friends, SpotPass, StreetPass, notification, title-management or NVRAM service.
+  # gsp::Lcd (the screens' own service: nothing opens it today; kept from the template), and for the update check
+  # only (source/platform/3ds/update.c): ac:u (is the console online), soc:U (the update check's HTTPS requests to GitHub) and ssl:C
+  # (random numbers for its encryption), and am:net (the system's installer: Update now installs the release file the
+  # signed manifest names over this game, nothing else). build_cia.sh removes those four from the hardware tests. No
+  # camera, microphone, friends, SpotPass, StreetPass, notification or NVRAM service.
   ServiceAccessControl:
+    - ac:u
+    - am:net
     - APT:U
     - cfg:u
     - dsp::DSP
@@ -172,6 +177,8 @@ AccessControlInfo:
     - mcu::HWC
     - ptm:sysm
     - ptm:u
+    - soc:U
+    - ssl:C
 
 SystemControlInfo:
   SaveDataSize: 0KB

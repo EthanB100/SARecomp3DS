@@ -23,46 +23,43 @@ static const char *const w_clock[] = {"emulated", "real"};
 static const char *const w_video[] = {"60", "50"}; /* the game's 60 Hz and 50 Hz modes (hw.h video) */
 
 /* words NULL: a number min..max. The words are ones config.txt's value parser takes (hwsys.c cfg_key), value = min +
- * the word's index. grid 1: only min + a multiple of step is a value (cfg_key takes no other either). */
+ * the word's index. */
 typedef struct SKey {
     const char *name;
     short min, max, step;
     const char *const *words;
-#ifdef SA_3D
-    short grid;
-#endif /* SA_3D */
+    int apply; /* SETTINGS_APPLY_* (settings.h): every key has one */
 } SKey;
+#define A_LIVE SETTINGS_APPLY_LIVE
+#define A_CLOSE SETTINGS_APPLY_CLOSE
+#define A_NEXT SETTINGS_APPLY_NEXT
+#define A_LIVEIF SETTINGS_APPLY_LIVEIF
 static const SKey k_keys[SK_COUNT] = {
-    [SK_ASPECT] = {"aspect", 0, 1, 1, w_aspect},
-    [SK_SSAA] = {"ssaa", -1, 1, 1, w_ssaa},
-    [SK_TEXT_FILTER] = {"text_filter", 0, 1, 1, w_bool},
-    [SK_MIPS] = {"mips", 0, 1, 1, w_bool},
-    [SK_HUD] = {"hud", 0, 2, 1, w_hud},
-    [SK_HUD_GAUGE] = {"hud_gauge", 0, 1, 1, w_gauge},
-    [SK_BOTTOM_BG] = {"bottom_bg", 0, 1, 1, w_bool},
-    [SK_BOTTOM_DIM] = {"bottom_dim", 10, 100, 10, NULL},
-    [SK_BOTTOM_PROGRESS] = {"bottom_progress", 0, 1, 1, w_bool},
-    [SK_BOTTOM_NAMES] = {"bottom_names", 0, 1, 1, w_bool},
-    [SK_BOTTOM_RINGS] = {"bottom_rings", 0, 1, 1, w_bool},
-    [SK_AUDIO_GAIN_DB] = {"audio_gain_db", 0, 12, 1, NULL},
-    [SK_BUTTONS] = {"buttons", 0, 1, 1, w_bool},
-    [SK_LOG] = {"log", 0, 1, 1, w_bool},
-    [SK_RECORD] = {"record", 0, 1, 1, w_bool},
-    [SK_AUDIO_CLOCK] = {"audio_clock", 0, 1, 1, w_clock},
-    [SK_BOTTOM_FPS] = {"bottom_fps", 0, 1, 1, w_bool},
-    [SK_KEEP_SPEED] = {"keep_speed", 0, 1, 1, w_bool},
-    [SK_TAILS_FOLLOWS] = {"tails_follows", 0, 1, 1, w_bool},
-    [SK_VIDEO] = {"video", 0, 1, 1, w_video},
-#ifdef SA_3D
-    /* the 3D build's keys (hw.h): 3D on or off, the depth step, the pop-out in percent (Off, Low, High), the look */
-    [SK_STEREO] = {"stereo", 0, 1, 1, w_bool},
-    [SK_STEREO_DEPTH] = {"stereo_depth", 1, 4, 1, NULL},
-    [SK_STEREO_POP] = {"stereo_pop", 0, 50, 25, NULL, 1},
-    [SK_STEREO_LOOK] = {"stereo_look", 0, 2, 1, NULL},
-#endif /* SA_3D */
+    [SK_ASPECT] = {"aspect", 0, 1, 1, w_aspect, A_NEXT},
+    [SK_SSAA] = {"ssaa", -1, 1, 1, w_ssaa, A_NEXT},
+    [SK_TEXT_FILTER] = {"text_filter", 0, 1, 1, w_bool, A_LIVE},
+    [SK_MIPS] = {"mips", 0, 1, 1, w_bool, A_NEXT},
+    [SK_HUD] = {"hud", 0, 2, 1, w_hud, A_LIVE},
+    [SK_HUD_GAUGE] = {"hud_gauge", 0, 1, 1, w_gauge, A_CLOSE},
+    [SK_BOTTOM_BG] = {"bottom_bg", 0, 1, 1, w_bool, A_LIVEIF},
+    [SK_BOTTOM_DIM] = {"bottom_dim", 10, 100, 10, NULL, A_LIVE},
+    [SK_BOTTOM_PROGRESS] = {"bottom_progress", 0, 1, 1, w_bool, A_LIVEIF},
+    [SK_BOTTOM_NAMES] = {"bottom_names", 0, 1, 1, w_bool, A_LIVEIF},
+    [SK_BOTTOM_RINGS] = {"bottom_rings", 0, 1, 1, w_bool, A_LIVE},
+    [SK_AUDIO_GAIN_DB] = {"audio_gain_db", 0, 12, 1, NULL, A_LIVE},
+    [SK_BUTTONS] = {"buttons", 0, 1, 1, w_bool, A_LIVE},
+    [SK_LOG] = {"log", 0, 1, 1, w_bool, A_NEXT},
+    [SK_RECORD] = {"record", 0, 1, 1, w_bool, A_NEXT},
+    [SK_AUDIO_CLOCK] = {"audio_clock", 0, 1, 1, w_clock, A_NEXT},
+    [SK_BOTTOM_FPS] = {"bottom_fps", 0, 1, 1, w_bool, A_LIVE},
+    [SK_KEEP_SPEED] = {"keep_speed", 0, 1, 1, w_bool, A_LIVE},
+    [SK_TAILS_FOLLOWS] = {"tails_follows", 0, 1, 1, w_bool, A_LIVE},
+    [SK_VIDEO] = {"video", 0, 1, 1, w_video, A_NEXT},
+    [SK_UPDATE_CHECK] = {"update_check", 0, 1, 1, w_bool, A_NEXT},
 };
 
 static int ok_id(int id) { return id >= 0 && id < SK_COUNT; }
+int settings_apply(int id) { return ok_id(id) ? k_keys[id].apply : SETTINGS_APPLY_NONE; }
 
 /* ASCII, any case (no strcasecmp: the PC test's C runtime may not have it) */
 static int same_key(const char *a, const char *b) {
@@ -84,14 +81,7 @@ const char *settings_key_name(int id) { return ok_id(id) ? k_keys[id].name : NUL
 int settings_min(int id) { return ok_id(id) ? k_keys[id].min : 0; }
 int settings_max(int id) { return ok_id(id) ? k_keys[id].max : 0; }
 int settings_step(int id) { return ok_id(id) ? k_keys[id].step : 1; }
-#ifndef SA_3D
 int settings_valid(int id, int v) { return ok_id(id) && v >= k_keys[id].min && v <= k_keys[id].max; }
-#else /* SA_3D */
-int settings_valid(int id, int v) {
-    return ok_id(id) && v >= k_keys[id].min && v <= k_keys[id].max &&
-           (!k_keys[id].grid || (v - k_keys[id].min) % k_keys[id].step == 0);
-}
-#endif /* SA_3D */
 
 const char *settings_word(int id, int v, char *buf, int cap) {
     if (cap <= 0) return buf;
@@ -213,6 +203,14 @@ int settings_dirty(void) { return s_dirty; }
 
 int settings_changed_now(int id) { return ok_id(id) && mark_value(id) != s_launch[id]; }
 int settings_launch_value(int id) { return ok_id(id) ? s_launch[id] : 0; }
+void settings_marks_settle(int (*waits)(int id)) {
+    for (int i = 0; i < SK_COUNT; i++) {
+        const int a = k_keys[i].apply;
+        if (a == SETTINGS_APPLY_LIVE || a == SETTINGS_APPLY_CLOSE ||
+            (a == SETTINGS_APPLY_LIVEIF && (settings_value(i) == 0 || !waits || !waits(i))))
+            s_launch[i] = mark_value(i);
+    }
+}
 
 int settings_count_differs(void) {
     int n = 0;
@@ -312,12 +310,7 @@ int settings_cfg_get(const HwConfig *c, int id) {
     case SK_KEEP_SPEED: return c->keep_speed;
     case SK_TAILS_FOLLOWS: return c->tails_follows;
     case SK_VIDEO: return c->video == 50;
-#ifdef SA_3D
-    case SK_STEREO: return c->stereo;
-    case SK_STEREO_DEPTH: return c->stereo_depth;
-    case SK_STEREO_POP: return c->stereo_pop;
-    case SK_STEREO_LOOK: return c->stereo_look;
-#endif /* SA_3D */
+    case SK_UPDATE_CHECK: return c->update_check;
     }
     return 0;
 }
@@ -425,22 +418,24 @@ void settings_boot_done(int log_src, int record_line) {
 void settings_boot_log(void) {
     static const char *const src[3] = {"none", "config.txt", "settings.txt"};
     const char *ls = src[s_log_src >= 0 && s_log_src <= 2 ? s_log_src : 0];
-#ifndef SA_3D
-    char line[640];
-#else /* SA_3D */
-    char line[768]; /* 24 keys, each with its config.txt value (the log cuts a line at HWLOG_LINE_MAX) */
-#endif /* SA_3D */
+    char line[SETTINGS_LOG_LINE]; /* every key with its config.txt value (settings.h; tests/settings_check.c) */
     int n = 0;
     switch (s_state) {
     case ST_READ:
         n = snprintf(line, sizeof line, "sys: settings file settings.txt keys %d:", settings_count_set());
         for (int i = 0; i < SK_COUNT && n > 0 && n < (int)sizeof line; i++) {
             if (!s_set[i]) continue;
-            char a[16], b[16];
+            char a[16], b[16], piece[96];
             /* config.txt's value outside the table (audio_clock without a line: -1) is the build's default */
-            n += snprintf(line + n, sizeof line - (size_t)n, " %s=%s(config %s)", k_keys[i].name,
-                          settings_word(i, s_val[i], a, sizeof a),
-                          settings_valid(i, s_cfg[i]) ? settings_word(i, s_cfg[i], b, sizeof b) : "default");
+            int k = snprintf(piece, sizeof piece, " %s=%s(config %s)", k_keys[i].name,
+                             settings_word(i, s_val[i], a, sizeof a),
+                             settings_valid(i, s_cfg[i]) ? settings_word(i, s_cfg[i], b, sizeof b) : "default");
+            if (k < 0 || k >= (int)sizeof piece) continue;
+            if (n + k > SETTINGS_LOG_CHUNK) { /* the log cuts a line at HWLOG_LINE_MAX: go on in a second line */
+                hwlog_printf("%.*s\n", n, line);
+                n = snprintf(line, sizeof line, "sys: settings file settings.txt keys (continued):");
+            }
+            n += snprintf(line + n, sizeof line - (size_t)n, "%s", piece);
         }
         break;
     case ST_NONE: n = snprintf(line, sizeof line, "sys: settings file none"); break;

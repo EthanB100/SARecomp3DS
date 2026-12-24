@@ -1,10 +1,29 @@
-"""Minimal CIA -> NCCH -> ExHeader dumper (unencrypted CIAs only). Usage: python -I ciainfo.py file.cia"""
+"""Minimal CIA -> NCCH -> ExHeader dumper (unencrypted CIAs only).
+
+Usage: python -I ciainfo.py file.cia [--services play|hwtest]
+  --services: also check the access list (tools/packaging/build_cia.sh passes it): play, the play app, must ask
+  for exactly the 15 services of cia/sarecomp3ds.rsf; hwtest, the hardware test, for those 11 without the update
+  check's ac:u, am:net, soc:U and ssl:C. Any other list stops with an error."""
 import struct, sys
+
+SERVICES_HWTEST = ['APT:U', 'cfg:u', 'dsp::DSP', 'fs:USER', 'gsp::Gpu', 'gsp::Lcd', 'hid:USER', 'ir:rst', 'mcu::HWC',
+                   'ptm:sysm', 'ptm:u']
+SERVICES = {'hwtest': SERVICES_HWTEST, 'play': SERVICES_HWTEST + ['ac:u', 'am:net', 'soc:U', 'ssl:C']}
 
 def al(x, a=64):
     return (x + a - 1) & ~(a - 1)
 
-d = open(sys.argv[1], 'rb').read()
+args = sys.argv[1:]
+expect = None
+if '--services' in args:
+    i = args.index('--services')
+    if i + 1 >= len(args) or args[i + 1] not in SERVICES:
+        sys.exit('ciainfo: --services needs play or hwtest')
+    expect = args[i + 1]
+    del args[i:i + 2]
+if len(args) != 1:
+    sys.exit(__doc__)
+d = open(args[0], 'rb').read()
 hdr, typ, ver, certsz, tiksz, tmdsz, metasz, contsz = struct.unpack_from('<IHHIIIIQ', d, 0)
 off = al(hdr) + al(certsz) + al(tiksz) + al(tmdsz)
 print('CIA header %#x cert %#x tik %#x tmd %#x meta %#x content %#x (content at %#x)' % (hdr, certsz, tiksz, tmdsz, metasz, contsz, off))
@@ -46,6 +65,12 @@ fsacc = struct.unpack_from('<Q', d, a + 0x30 + 0x18)[0] & 0xFFFFFFFFFFFFFF
 print('  fs access %#x otherattr %#x' % (fsacc, d[a + 0x30 + 0x1F]))
 svcs = [d[a + 0x50 + 8 * i:a + 0x58 + 8 * i].rstrip(b'\0').decode() for i in range(34)]
 print('  services (%d): %s' % (sum(1 for s in svcs if s), ' '.join(s for s in svcs if s)))
+if expect:
+    have, want = sorted(s for s in svcs if s), sorted(SERVICES[expect])
+    if have != want:
+        sys.exit('error: the access list is not the %s list of %d services: extra %s, missing %s' % (
+            expect, len(want), sorted(set(have) - set(want)) or 'none', sorted(set(want) - set(have)) or 'none'))
+    print('  services: the %s list, %d of 34' % (expect, len(want)))
 k = e + 0x370
 descs = struct.unpack_from('<28I', d, k)
 allowed = []

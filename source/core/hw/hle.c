@@ -267,6 +267,9 @@ static const GdTrack *g_gd_last_t;
 static long g_gd_last_end = -1;
 static GdStats g_gd;
 u32 g_gd_log_max = 400;
+#ifndef GD_PLANT
+#define GD_PLANT(k) 0       /* the host test's planted fault k (tests/gd_check.c) */
+#endif
 
 #define GD_NCH 8           /* read-ahead chunks of GD_RUN raw sectors: 8 x 37,632 bytes */
 #define GD_STREAMS 2
@@ -331,6 +334,18 @@ static u32 ext_end(u32 fad) {
         else hi = mid;
     }
     return lo && fad < g_ext[lo - 1].end ? g_ext[lo - 1].end : 0;
+}
+
+/* Do [fad, fad + count) hold one whole file of the disc? */
+static int ext_whole(u32 fad, u32 count) {
+    u32 lo = 0, hi = g_ext_n;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (g_ext[mid].start < fad) lo = mid + 1;
+        else hi = mid;
+    }
+    for (; lo < g_ext_n && g_ext[lo].start == fad; lo++) if (g_ext[lo].end == fad + count) return 1;
+    return 0;
 }
 
 /* A chunk that is not FREE holding sector rel of track ti. */
@@ -526,6 +541,14 @@ static void gd_fill(const GdTrack *t, u32 rel, u32 n) {
     g_gd_cn = ok;
 }
 
+/* (every read above sets the file's place itself, so this one leaves nothing behind) */
+int gd_probe_read(u32 fad, u32 n, u8 *raw) {
+    const GdTrack *t = gd_track_for(fad);
+    if (!t || !t->f || fad - t->fad + n > t->sectors) return 0;
+    const size_t bytes = (size_t)n * t->sector_size;
+    return fseek(t->f, (long)(fad - t->fad) * (long)t->sector_size, SEEK_SET) == 0 && fread(raw, 1, bytes, t->f) == bytes;
+}
+
 int gd_read_sectors(u32 fad, u32 count, u8 *dst) {
     u64 t0 = g_prof_clock ? g_prof_clock() : 0;
     int seq = fad == g_gd_next_fad;
@@ -604,10 +627,105 @@ int gd_read_sectors(u32 fad, u32 count, u8 *dst) {
     return 1;
 }
 
+/* ---- kept files (hle.h) ----------------------------------------------------
+ *
+ * What a command that read one whole file delivered, in slots of one sector chained by next. A command for the same file is
+ * served from there, to the same addresses in the same parts as gd_read_to_guest's. The disc never changes, so a kept file never
+ * goes stale; one with a sector that could not be read is not kept. Music and movies are read a piece at a time, never as a whole
+ * file, so they never come here. The file unused for longest goes first. All of it runs on the SH-4 thread. */
+#define GD_KEEP_FILE 100    /* sectors of a file at most */
+#define GD_KEEP_FILES 256
+#define GD_KEEP_SLOTS 4096
+static u8 *g_keep_mem;
+static u32 g_keep_free_n, g_keep_n, g_keep_stamp;
+static u16 g_keep_next[GD_KEEP_SLOTS], g_keep_free;
+static struct { u32 fad, n, stamp, first; } g_keep[GD_KEEP_FILES];
+
+int gd_keep_open(void *mem, u32 bytes) {
+    u32 slots = bytes / 2048u;
+    if (slots > GD_KEEP_SLOTS) slots = GD_KEEP_SLOTS;
+    if (g_keep_mem || !mem || slots < GD_KEEP_FILE || !g_ext_n) return 0;
+    g_keep_mem = (u8 *)mem;
+    for (u32 i = 0; i < slots; i++) g_keep_next[i] = (u16)(i + 1);
+    g_keep_free = 0;
+    g_keep_free_n = slots;
+    g_keep_n = 0;
+    return 1;
+}
+void *gd_keep_close(void) {
+    void *const m = g_keep_mem;
+    g_keep_mem = NULL;
+    g_keep_n = 0;
+    return m;
+}
+
+/* Is this a command whose file may be kept? */
+static int keep_wants(u32 fad, u32 count) { return g_keep_mem && count && count <= GD_KEEP_FILE && ext_whole(fad, count); }
+
+static void keep_drop(u32 k) {
+    u32 last = g_keep[k].first;
+    for (u32 i = 1; i < g_keep[k].n; i++) last = g_keep_next[last];
+    g_keep_next[last] = g_keep_free;
+    g_keep_free = (u16)g_keep[k].first;
+    g_keep_free_n += g_keep[k].n;
+    g_keep[k] = g_keep[g_keep_n - 1u];
+    g_keep_n--;
+}
+
+/* Serves the command from the kept files; 0: the file is not there. */
+static int keep_serve(u32 fad, u32 count, u32 addr) {
+    u32 k = 0;
+    while (k < g_keep_n && g_keep[k].fad != fad) k++;
+    if (k == g_keep_n || g_keep[k].n != count) return 0;
+    u64 t0 = g_prof_clock ? g_prof_clock() : 0;
+    g_keep[k].stamp = ++g_keep_stamp;
+    g_gd_next_fad = fad + count;
+    g_sectors_read += count;
+    for (u32 i = 0, slot = GD_PLANT(3) ? g_keep_next[g_keep[k].first] : g_keep[k].first; i < count;) {
+        const u32 n = count - i > 16 ? 16 : count - i;
+        u8 *const dst = mem_phys_ptr(addr + i * 2048, n * 2048);
+        for (u32 j = 0; j < n; j++, slot = g_keep_next[slot]) {
+            const u8 *const from = g_keep_mem + (size_t)slot * 2048;
+            if (dst) memcpy(dst + j * 2048, from, 2048);
+            else for (u32 b = 0; b < 2048; b++) mem_write8(addr + (i + j) * 2048 + b, from[b]);
+        }
+        i += n;
+    }
+    g_gd.kept++;
+    g_gd.kept_sectors += count;
+    if (g_prof_clock) {
+        u64 dt = g_prof_clock() - t0;
+        g_gd.ticks += dt;
+        if (dt > g_gd.max_ticks) g_gd.max_ticks = dt;
+        g_prof_exact += dt;
+    }
+    return 1;
+}
+
+/* Keeps what the command has just put into main RAM (plain there, else it is not kept). */
+static void keep_put(u32 fad, u32 count, u32 addr) {
+    const u32 off = addr & (RAM_SIZE - 1u);
+    if (!g_keep_mem || (addr & 0x1C000000u) != 0x0C000000u || count * 2048u > RAM_SIZE - off) return;
+    while (g_keep_free_n < count || g_keep_n == GD_KEEP_FILES) {
+        u32 old = 0;
+        for (u32 k = 1; k < g_keep_n; k++) if ((s32)(g_keep[k].stamp - g_keep[old].stamp) < 0) old = k;
+        keep_drop(old);
+    }
+    g_keep[g_keep_n].fad = fad;
+    g_keep[g_keep_n].n = count;
+    g_keep[g_keep_n].stamp = ++g_keep_stamp;
+    g_keep[g_keep_n].first = g_keep_free;
+    g_keep_n++;
+    for (u32 i = 0; i < count; i++) {
+        if (!GD_PLANT(1) || i + 1u < count) memcpy(g_keep_mem + (size_t)g_keep_free * 2048, g_ram + off + i * 2048u, 2048);
+        g_keep_free = g_keep_next[g_keep_free];
+    }
+    g_keep_free_n -= count;
+}
+
 /* Read sectors into guest memory, which may straddle RAM areas. */
-static void gd_read_to_guest(u32 fad, u32 count, u32 addr) {
+static void gd_read_parts(u32 fad, u32 count, u32 addr) {
     static u8 buf[2048 * 16];
-    CS(cs_dma(CS_DMA_GD, addr, fad, count * 2048));
     GdStream *s = gd_stream_begin(fad, count);
     while (count > 0) {
         u32 n = count > 16 ? 16 : count;
@@ -619,6 +737,116 @@ static void gd_read_to_guest(u32 fad, u32 count, u32 addr) {
         fad += n; count -= n; addr += n * 2048;
     }
     gd_stream_end(s);
+}
+
+/* ---- long commands (hle.h g_gd_big) -----------------------------------------
+ *
+ * A request to the SD card costs about 4.5 ms and then 0.09 us a byte, so a run of 16 sectors spends more than half its time on
+ * the request. A command of more than one run into main RAM is read with requests of up to 128 sectors into a buffer of its own,
+ * and the payloads go straight to their place. What the read-ahead already holds or is reading is taken from there; its reads
+ * inside this command that have not started are taken back, and while the command runs none is queued (the card serves one
+ * request at a time): the worker goes on after the command, where the next one is expected. A sector that does not come whole is
+ * read again by gd_read_sectors, which fills in the zeros and says so as ever. */
+#define GD_LONG_MIN (GD_RUN + 1)    /* sectors of a command: more than one run (two requests or more before) */
+#define GD_LONG 128                 /* sectors of a request at most: 301,056 bytes */
+int g_gd_big = 1;
+static u8 *g_long_mem;
+
+static int gd_read_long(u32 fad, u32 count, u32 addr) {
+    const u32 off = addr & (RAM_SIZE - 1u);
+    if (!g_gd_big || count < GD_LONG_MIN || (addr & 0x1C000000u) != 0x0C000000u || count > (RAM_SIZE - off) / 2048u) return 0;
+    GdTrack *const t = gd_track_for(fad);
+    if (!t || !t->f || t->sector_size < 2048 || t->sector_size > 2352 || gd_track_for(fad + count - 1) != t ||
+        fad + count - t->fad > t->sectors) return 0;
+    if (!g_long_mem && !(g_long_mem = (u8 *)malloc(GD_LONG * 2352))) { g_gd_big = 0; return 0; }
+    GdStream *const s = gd_stream_begin(fad, count);
+    /* the memory layer is told as gd_read_parts tells it: the same ranges in the same order */
+    if (GD_PLANT(4)) mem_phys_ptr(addr, count * 2048);
+    else for (u32 i = 0; i < count; i += 16) mem_phys_ptr(addr + i * 2048, (count - i > 16 ? 16 : count - i) * 2048);
+    u64 t0 = g_prof_clock ? g_prof_clock() : 0;
+    const u32 ti = (u32)(t - g_tracks), rel0 = fad - t->fad, ss = t->sector_size, skip = ss == 2352 && !GD_PLANT(5) ? 16 : 0;
+    u8 *const dst = g_ram + off;
+    if (g_async && t->wf)
+        for (int k = 0; k < GD_NCH; k++) {
+            GdChunk *c = &g_ch[k];
+            if (ch_state(c) == GDC_QUEUED && c->track == ti && c->rel < rel0 + count && c->rel + c->n > rel0) ch_cancel(c);
+        }
+    for (u32 i = 0; i < count;) {
+        const u32 rel = rel0 + i;
+        const u8 *from = NULL;
+        u32 n = 0;
+        if (g_gd_ct == t && rel >= g_gd_crel && rel < g_gd_crel + g_gd_cn) { /* in the last run read here */
+            from = g_gd_raw + (rel - g_gd_crel) * ss;
+            n = g_gd_crel + g_gd_cn - rel;
+        } else if (g_async && t->wf) {
+            GdChunk *c = ch_find(ti, rel);
+            if (c && ch_state(c) == GDC_BUSY) ch_wait(c, 1);
+            if (c && rel < c->rel + c->ok) {
+                from = c->buf + (rel - c->rel) * ss;
+                n = c->rel + c->ok - rel;
+                c->used = 1;
+                c->stamp = ++g_ch_stamp;
+                g_gd.hits += n < count - i ? n : count - i;
+            }
+        }
+        if (!from) {
+            n = count - i > GD_LONG ? GD_LONG : count - i;
+            if (g_async && t->wf) n = ch_next_start(ti, rel, rel + n) - rel;
+            const long at = (long)rel * (long)ss;
+            if (t != g_gd_last_t || at != g_gd_last_end) g_gd.seeks++;
+            size_t got = 0;
+            const u32 where = emu_where_set(EW_GD_READ);
+            if (fseek(t->f, at, SEEK_SET) == 0) got = fread(g_long_mem, 1, (size_t)n * ss, t->f);
+            g_emu_where = where;
+            g_gd.fsreads++;
+            g_gd_last_t = t;
+            g_gd_last_end = at + (long)got;
+            u32 ok = 0;
+            while (ok < n && (size_t)ok * ss + skip + 2048 <= got) ok++;
+            if (GD_PLANT(6)) ok = n;
+            if (!ok) { /* cannot be read: as ever */
+                if (g_prof_clock) { const u64 dt = g_prof_clock() - t0; g_gd.ticks += dt; g_prof_exact += dt; }
+                gd_read_sectors(fad + i, 1, dst + i * 2048u);
+                if (g_prof_clock) t0 = g_prof_clock();
+                i++;
+                continue;
+            }
+            from = g_long_mem;
+            n = ok;
+        }
+        if (n > count - i) n = count - i;
+        for (u32 j = 0; j < n; j++) memcpy(dst + (i + j) * 2048u, from + j * ss + skip, 2048);
+        g_sectors_read += n;
+        i += n;
+    }
+    g_gd_next_fad = fad + count;
+    g_gd.calls++;
+    if (g_prof_clock) {
+        const u64 dt = g_prof_clock() - t0;
+        g_gd.ticks += dt;
+        if (dt > g_gd.max_ticks) g_gd.max_ticks = dt;
+        g_prof_exact += dt;
+    }
+    gd_stream_end(s);
+    return 1;
+}
+
+#ifndef __3DS__
+#include "core/hw/gd_check.h"
+#else
+#define GD_CHECK(fad, count, addr, way) ((void)0)
+#endif
+
+/* A disc command into guest memory */
+static void gd_read_to_guest(u32 fad, u32 count, u32 addr) {
+    CS(cs_dma(CS_DMA_GD, addr, fad, count * 2048));
+    const int keep = keep_wants(fad, count);
+    if (keep && keep_serve(fad, count, addr)) { GD_CHECK(fad, count, addr, 1); return; }
+    const u32 errors = g_gd.errors;
+    const int big = gd_read_long(fad, count, addr);
+    if (!big) gd_read_parts(fad, count, addr);
+    if (keep && (g_gd.errors == errors || GD_PLANT(2))) keep_put(fad, count, addr);
+    GD_CHECK(fad, count, addr, big ? 2 : 0);
 }
 
 /* ---- read-ahead worker (see above and hle.h) ------------------------------ */
@@ -842,6 +1070,7 @@ void gd_async_stop(void) {
 void gd_async_close(void) {
     g_async = 0;
     g_async_ready = 0;
+    /* (what the kept files hold stays right without the extents; new ones are not kept: ext_whole) */
     for (int i = 0; i < g_ntracks; i++)
         if (g_tracks[i].wf) { fclose(g_tracks[i].wf); g_tracks[i].wf = NULL; }
     memset(g_ch, 0, sizeof g_ch); /* all FREE */

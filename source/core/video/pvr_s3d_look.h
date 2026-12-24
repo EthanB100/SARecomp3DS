@@ -2,8 +2,11 @@
 /* Stereo 3D: where the glass sits (the screen distance Zc) and how far things may come out (the pop-out P), per
  * picture: the looks A, K and E.
  *
- *   A  the fixed look: Zc fixed (stereo_zc, 50), P as configured (stereo_pop, Off by default).
- *   K  Zc fixed per kind of scene, P as configured (nothing comes out with Pop-out Off): stages and fields 30;
+ *   A  the fixed look: Zc fixed (50), P as configured (0 by default).
+ *
+ * The game uses K only, with P 0 (no pop-out): it has no setting for the look or the pop-out (pvr_c3d.c s3d_post).
+ * A and E, and K with a pop-out, are the PC tools' (the host runner's SA_S3D_LOOK, the cut proof, the tests).
+ *   K  Zc fixed per kind of scene, P as configured (nothing comes out with P 0): stages and fields 30;
  *      bosses, Chao gardens, pause and results 20; sub-games 45 (Sand Hill 30); the game's menus 40; cutscenes and
  *      everything else as A.
  *   E  the glass follows the character: Zc = 0.70 of his view depth, held to 10..100, P 0.25. His view depth is
@@ -25,11 +28,11 @@
  * menus 0 and to pvr_s3d_cut_setup as it is, not through pvr_s3d_zc_at. Its P is at most PVR_S3D_POP_MAX.
  *
  * The default is A (the fixed look), so that the PC model with every new key off draws the basic picture bit for bit.
- * The 3DS test builds default to K (PVR_S3D_LOOK_DEFAULT_3DS): after pvr_s3d_look_defaults() set look to it, then
- * apply config.txt, so that an explicit stereo_look still wins.
+ * The 3DS builds use K (PVR_S3D_LOOK_DEFAULT_3DS; pvr_c3d.c sets it at every post).
  *
- * Every table value is a named field of PvrS3dLookCfg with a config key (pvr_s3d_look_key), so one line of
- * config.txt (the 3DS) or an environment variable (the host's SA_S3D_* = the key in capitals) changes it for a test.
+ * Every table value is a named field of PvrS3dLookCfg with a config key (pvr_s3d_look_key), so an environment
+ * variable (the host's SA_S3D_* = the key in capitals) changes it for a test; the 3DS takes only K's table from
+ * config.txt (the test keys stereo_k_<kind>).
  *
  * pvr_s3d_look() is a pure function of the configuration, the values read at the post (PvrS3dPost) and its own
  * state (PvrS3dLookState, kept by the caller from post to post); the 3DS reads RAM on the emulation thread at the

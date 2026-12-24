@@ -14,6 +14,15 @@
 #else
 #define SA_FIXED_TABLES 0
 #endif
+/* Main RAM lies at its own guest address 0x0C000000 on the 3DS ("Main RAM's address" below): 1 there. -DSA_NO_GUEST_RAM
+ * is the layout until 2026-12-24, RAM at 0x08000000 and a table look-up at every access, to compare the two.
+ * -DSA_GUEST_RAM: a PC runner that reaches main RAM as the 3DS does (platform/host/guest_ram.c maps it there), so
+ * that the PC's checks run through the same tests and pointers. */
+#if defined(__3DS__) ? !defined(SA_NO_GUEST_RAM) : defined(SA_GUEST_RAM)
+#define MEM_RAM_AT_GUEST 1
+#else
+#define MEM_RAM_AT_GUEST 0
+#endif
 #define MEM_CLINK_ENTRIES 4096u  /* recomp.h RECOMP_CLINK_MAX, tools/recomp/sh4gen_v2.py CLINK_MAX (64 KiB of entries) */
 
 #define RAM_SIZE  (16u * 1024u * 1024u)
@@ -30,6 +39,10 @@ extern u8 *g_aram;   /* 2 MB AICA wave RAM (0x00800000) */
  * cached recompiled-code verdict depends on, bit w = word w; 0 = nothing
  * watched in the line (the only case the store fast path and the natives
  * test for). Defined in recomp.c. */
+#ifdef __3DS__
+/* A constant in a register: GCC sees an opaque value and keeps it there for the whole function ("A base is made by" below) */
+#define MEM_FIXED_BASE(T, addr) __extension__({ T mem_b_; __asm__("mov %0, %1" : "=r"(mem_b_) : "i"(addr)); mem_b_; })
+#endif
 #if SA_FIXED_TABLES
 /* Fixed-address tables (docs/design/fixed-tables.md "Fixed tables and the CPU struct"). The 3DS maps these three tables
  * at fixed addresses inside the heap area (platform/3ds/hwsys.c __system_allocateHeaps, one MEMOP_ALLOC each,
@@ -46,19 +59,20 @@ extern u8 *g_aram;   /* 2 MB AICA wave RAM (0x00800000) */
  * register for the whole function, as it did the literal-pool load (measured on recomp_blocks_00.c of the
  * fast set: hot code +2.6% with the plain constant, -1.2% with the asm, which has no pool load left). The
  * asm is not volatile, so GCC may merge, hoist or drop it like any value. */
-#define MEM_CODE_LINE_ADDR_3DS 0x0C000000u /* g_code_line: RAM_SIZE >> 5 bytes (512 KiB) */
-#define MEM_FRONT_ADDR_3DS     0x0C100000u /* g_recomp_front (recomp.h): RECOMP_FRONT * 16 bytes (512 KiB) */
-#define MEM_TOP_ADDR_3DS       0x0C200000u /* g_ram_top: 256 bytes (one 4 KiB page) */
+#define MEM_TABLES_ADDR_3DS    (MEM_RAM_AT_GUEST ? 0x0D800000u : 0x0C000000u)
+#define MEM_CODE_LINE_ADDR_3DS MEM_TABLES_ADDR_3DS                /* g_code_line: RAM_SIZE >> 5 bytes (512 KiB) */
+#define MEM_FRONT_ADDR_3DS     (MEM_TABLES_ADDR_3DS + 0x100000u)  /* g_recomp_front (recomp.h): RECOMP_FRONT * 16 bytes (512 KiB) */
+#define MEM_TOP_ADDR_3DS       (MEM_TABLES_ADDR_3DS + 0x200000u)  /* g_ram_top: 256 bytes (one 4 KiB page) */
 #define MEM_CODE_LINE_BYTES    (RAM_SIZE >> 5)
 #define MEM_TOP_BYTES          256u
 /* the call links' table (recomp.h g_recomp_clink_fe): in the 3DS apps the ram_top allocation is
  * MEM_CLINK_OFF_3DS + MEM_CLINK_ENTRIES * 16 bytes and the table starts after its first page (hwsys.c) */
 #define MEM_CLINK_OFF_3DS      0x1000u
-#define MEM_FIXED_BASE(T, addr) __extension__({ T mem_b_; __asm__("mov %0, %1" : "=r"(mem_b_) : "i"(addr)); mem_b_; })
 #define g_code_line MEM_FIXED_BASE(u8 *, MEM_CODE_LINE_ADDR_3DS)
 int mem_fixed_tables_check(void); /* hwsys.c: the number of fixed tables not mapped as asked (0 = all right); mem_init logs it */
 #else
-extern u8 g_code_line[RAM_SIZE >> 5];
+#define MEM_LINES_OVER (MEM_RAM_AT_GUEST ? 4 : 0) /* mem_host_store reads four at once */
+extern u8 g_code_line[(RAM_SIZE >> 5) + MEM_LINES_OVER];
 #endif
 void mem_code_write(u32 off);  /* store into a watched 32-byte line (recomp.c) */
 void mem_code_write_range(u32 off, u32 len);  /* DMA-style write over main-RAM offsets (recomp.c) */
@@ -102,16 +116,15 @@ u32 vram_map32(u32 offset32);
 
 /* Main RAM's address is a compile- or link-time constant, so an access is
  * base + offset with no pointer load. Area 3 (0x0C000000-0x0FFFFFFF) in every
- * segment below P4 maps to it. Host: a static array. 3DS: the first 16 MiB of
- * the heap area (OS_HEAP_AREA_BEGIN), which __system_allocateHeaps
- * (platform/3ds/hwsys.c) maps before main, ahead of the newlib heap. Not
- * .bss: the 3DS loads text + rodata + data + bss into the code region at
- * 0x00100000, which ends at 0x04000000 (64,512 KiB; the IPC buffer mapping
- * area follows), and with the whole game's tables 16 MiB of .bss ended
- * about 790 KiB past it. The constant also folds into ARM immediates
- * (0x08000000 is one), where the array's address was a literal-pool load. */
+ * segment below P4 maps to it. Host: a static array. 3DS: 16 MiB of the heap
+ * area, which __system_allocateHeaps (platform/3ds/hwsys.c) maps before main
+ * at the guest's own address, so that an access needs no translation, only its
+ * mirror bits cleared (mem_host below). Not .bss: the 3DS loads text + rodata +
+ * data + bss into the code region at 0x00100000, which ends at 0x04000000
+ * (64,512 KiB; the IPC buffer mapping area follows), and with the whole game's
+ * tables 16 MiB of .bss ended about 790 KiB past it. */
+#define MEM_RAM_ADDR_3DS (MEM_RAM_AT_GUEST ? 0x0C000000u : 0x08000000u)
 #ifdef __3DS__
-#define MEM_RAM_ADDR_3DS 0x08000000u
 #define g_ram_arr ((u8 *)MEM_RAM_ADDR_3DS)
 #else
 /* Host: RAM_SIZE bytes of guest RAM, then RAM_PAD bytes that a misaligned
@@ -126,7 +139,12 @@ u32 vram_map32(u32 offset32);
  * code can. A harness that defines its own g_ram_arr gives it this size. */
 #define RAM_PAD 64u
 #define RAM_PAD_FILL 0xA5u
+#if MEM_RAM_AT_GUEST
+#define g_ram_arr ((u8 *)(uintptr_t)MEM_RAM_ADDR_3DS)
+int mem_host_map(void); /* platform/host/guest_ram.c: RAM and its pad there, 0 if the PC refuses the place (mem_init ends the run) */
+#else
 extern u8 g_ram_arr[RAM_SIZE + RAM_PAD];
+#endif
 /* The first pad byte that no longer holds RAM_PAD_FILL (0..RAM_PAD-1), or -1. */
 int mem_pad_check(void);
 #endif
@@ -171,6 +189,66 @@ static const u8 g_ram_top[256] MEM_UNUSED = { MEM_T64_(0u), MEM_T64_(64u), MEM_T
  * a store-queue store fills the queue, anything else takes the slow path
  * (the three cases exclude each other). */
 #define MEM_STORE_FAST(a) (MEM_RAM(a) > g_code_line[((a) << 8) >> 13])
+
+/* An access is written once, on a place: MEM_PLACE(a), a test of it, and its host pointer. */
+#if MEM_RAM_AT_GUEST
+/* The place is the host address if a is in main RAM: a without bits 31, 29, 25 and 24, one `bic`. Its top byte is then 0x0C for the
+ * tops 0C-0F, 2C-2F, 8C-8F and AC-AF, and never for anything else; the other mirrors of main RAM (4C-4F, 6C-6F, CC-CF), which the
+ * game has no pointer to, take the slow way, which knows main RAM too (mem.c). MEM_KEY: `cmp key, p, lsr #24`, no table. */
+FORCEINLINE u32 mem_host(u32 a) {
+    u32 p = a & 0x5CFFFFFFu;
+    if (!__builtin_constant_p(a)) __asm__("" : "+r"(p)); /* else GCC masks again at every use */
+    return p;
+}
+#ifdef __3DS__
+#define MEM_KEY MEM_FIXED_BASE(u32, 0x0Cu)
+#else
+#define MEM_KEY 0x0Cu
+#endif
+#define MEM_HOST_OK(p) (__builtin_constant_p(p) ? ((p) >> 24) == 0x0Cu : MEM_KEY == ((p) >> 24))
+/* the code watch's byte of the line at host address p is MEM_LINE_B[p >> 5] */
+#if SA_FIXED_TABLES
+#define MEM_LINE_B_ADDR_3DS (MEM_CODE_LINE_ADDR_3DS - (MEM_RAM_ADDR_3DS >> 5))
+#define MEM_LINE_B MEM_FIXED_BASE(const u8 *, MEM_LINE_B_ADDR_3DS)
+#else
+#define MEM_LINE_B ((const u8 *)((uintptr_t)g_code_line - (MEM_RAM_ADDR_3DS >> 5)))
+#endif
+typedef u8 MemLines[(MEM_RAM_ADDR_3DS + RAM_SIZE) >> 5];
+/* Main RAM and no watched line, one branch: t = the host address of the last access, q = that of the first store, d = from there to the
+ * last store's (at most 96: four lines, whose bytes one unaligned load reads; the table has room for the 3 bytes past its end). */
+FORCEINLINE int mem_host_store(u32 t, u32 q, u32 d) {
+    if (__builtin_constant_p(t)) {
+        const u8 *const l = MEM_LINE_B;
+        return MEM_HOST_OK(t) && !(l[q >> 5] | l[(q + d) >> 5] | l[(q + (d > 32 ? 32 : 0)) >> 5] | l[(q + (d > 64 ? 64 : 0)) >> 5]);
+    }
+    const u8 *const l = MEM_LINE_B;
+    u32 w;
+#ifndef __3DS__
+    if (!MEM_HOST_OK(t)) return 0;                      /* what the assembly below does, byte for byte */
+    if (d == 0) return !l[q >> 5];
+    memcpy(&w, l + (q >> 5), 4);
+    return !(d <= 32 ? w << 16 : d <= 64 ? w << 8 : w);
+#else
+    int no;
+#define MEM_HOST_STORE_(load) __asm__("cmp %2, %3, lsr #24\n\t" load : "=@ccne"(no), "=r"(w) : "r"(MEM_KEY), "r"(t), "r"(l), "r"(q), "m"(*(const MemLines *)l))
+    if (d == 0) MEM_HOST_STORE_("ldreqb %1, [%4, %5, lsr #5]\n\tcmpeq %1, #0");
+    else if (d <= 32) MEM_HOST_STORE_("ldreq %1, [%4, %5, lsr #5]\n\tmoveqs %1, %1, lsl #16");
+    else if (d <= 64) MEM_HOST_STORE_("ldreq %1, [%4, %5, lsr #5]\n\tmoveqs %1, %1, lsl #8");
+    else MEM_HOST_STORE_("ldreq %1, [%4, %5, lsr #5]\n\tcmpeq %1, #0");
+#undef MEM_HOST_STORE_
+    return !no;
+#endif
+}
+#define MEM_PLACE(a) mem_host(a)
+#define MEM_PLACE_RAM(p) MEM_HOST_OK(p)
+#define MEM_PLACE_STORE(p) mem_host_store(p, p, 0)
+#define MEM_PLACE_PTR(p) ((u8 *)(uintptr_t)(p))
+#else
+#define MEM_PLACE(a) (a)
+#define MEM_PLACE_RAM(p) MEM_RAM(p)
+#define MEM_PLACE_STORE(p) MEM_STORE_FAST(p)
+#define MEM_PLACE_PTR(p) MEM_RAM_PTR(p)
+#endif
 u32 mem_w8_other(u32 a, u8 v);
 u32 mem_w16_other(u32 a, u16 v);
 u32 mem_w32_other(u32 a, u32 v);
@@ -208,15 +286,18 @@ u32 mem_w32_other(u32 a, u32 v);
 #endif
 
 FORCEINLINE u8 mem_read8(u32 a) {
-    if (LIKELY(MEM_RAM(a))) return *MEM_RAM_PTR(a);
+    const u32 p = MEM_PLACE(a);
+    if (LIKELY(MEM_PLACE_RAM(p))) return *MEM_PLACE_PTR(p);
     return MEM_CALL1(u8, mem_read8_slow, a);
 }
 FORCEINLINE u16 mem_read16(u32 a) {
-    if (LIKELY(MEM_RAM(a))) { u16 v; memcpy(&v, MEM_RAM_PTR(a), 2); return v; }
+    const u32 p = MEM_PLACE(a);
+    if (LIKELY(MEM_PLACE_RAM(p))) { u16 v; memcpy(&v, MEM_PLACE_PTR(p), 2); return v; }
     return MEM_CALL1(u16, mem_read16_slow, a);
 }
 FORCEINLINE u32 mem_read32(u32 a) {
-    if (LIKELY(MEM_RAM(a))) { u32 v; memcpy(&v, MEM_RAM_PTR(a), 4); return v; }
+    const u32 p = MEM_PLACE(a);
+    if (LIKELY(MEM_PLACE_RAM(p))) { u32 v; memcpy(&v, MEM_PLACE_PTR(p), 4); return v; }
     return MEM_CALL1(u32, mem_read32_slow, a);
 }
 
@@ -224,15 +305,18 @@ FORCEINLINE u32 mem_read32(u32 a) {
  * per block). They return nonzero when the store went to the slow path, the
  * only way a store can raise an interrupt. */
 FORCEINLINE u32 mem_w8(u32 a, u8 v) {
-    if (LIKELY(MEM_STORE_FAST(a))) { *MEM_RAM_PTR(a) = v; return 0; }
+    const u32 p = MEM_PLACE(a);
+    if (LIKELY(MEM_PLACE_STORE(p))) { *MEM_PLACE_PTR(p) = v; return 0; }
     return MEM_CALL2(mem_w8_other, a, v);
 }
 FORCEINLINE u32 mem_w16(u32 a, u16 v) {
-    if (LIKELY(MEM_STORE_FAST(a))) { memcpy(MEM_RAM_PTR(a), &v, 2); return 0; }
+    const u32 p = MEM_PLACE(a);
+    if (LIKELY(MEM_PLACE_STORE(p))) { memcpy(MEM_PLACE_PTR(p), &v, 2); return 0; }
     return MEM_CALL2(mem_w16_other, a, v);
 }
 FORCEINLINE u32 mem_w32(u32 a, u32 v) {
-    if (LIKELY(MEM_STORE_FAST(a))) { memcpy(MEM_RAM_PTR(a), &v, 4); return 0; }
+    const u32 p = MEM_PLACE(a);
+    if (LIKELY(MEM_PLACE_STORE(p))) { memcpy(MEM_PLACE_PTR(p), &v, 4); return 0; }
     /* Store queue: the games build every TA vertex here, 8 words at a time. */
     if ((a >> 26) == (0xE0000000u >> 26)) { g_sq[(a >> 2) & 15] = v; return 0; }
     return MEM_CALL2(mem_w32_other, a, v);
@@ -276,6 +360,23 @@ u32 mem_w32_nf(u32 a, u32 v);
  * 52, in recomp_fblocks_00.c 1,277 to 359. A probability form (__builtin_expect_with_probability 0.99,
  * 0.999, 0.9999) was measured and is no better: slightly more hot calls and more hot instructions in both
  * files, so the plain hints stay. Layout only: the code run is the same. */
+#if MEM_RAM_AT_GUEST
+/* One compare for the whole group: the place of b has the two low bits of its top byte clear, so that byte of p + span is 0x0C only
+ * if p's is and the group ends inside the 16 MiB. */
+FORCEINLINE u8 *mem_grp(u32 b, u32 span) {
+    const u32 p = mem_host(b);
+    if (UNLIKELY(!MEM_HOST_OK(p + span))) return (u8 *)0;
+    if (!p) __builtin_unreachable();
+    return (u8 *)(uintptr_t)p;
+}
+/* s0 <= s1 <= span, s1 - s0 <= 96: the lines of the first store to the last one (a line more is tested at times) */
+FORCEINLINE u8 *mem_grp_st(u32 b, u32 span, u32 s0, u32 s1) {
+    const u32 p = mem_host(b);
+    if (UNLIKELY(!mem_host_store(p + span, p + s0, s1 - s0))) return (u8 *)0;
+    if (!p) __builtin_unreachable();
+    return (u8 *)(uintptr_t)p;
+}
+#else
 FORCEINLINE u8 *mem_grp(u32 b, u32 span) {
     u32 o = b & (RAM_SIZE - 1);
     if (UNLIKELY(!MEM_RAM(b))) return (u8 *)0;
@@ -292,6 +393,7 @@ FORCEINLINE u8 *mem_grp_st(u32 b, u32 span, u32 s0, u32 s1) {
     if (s1 - s0 > 64) w |= g_code_line[(o + s0 + 64) >> 5];
     return UNLIKELY(w) ? (u8 *)0 : g_ram_arr + o;
 }
+#endif
 FORCEINLINE u8 mem_read8g(const u8 *p, u32 k, u32 a) {
     if (LIKELY(p != 0)) return p[k];
     return MEM_CALL1(u8, mem_read8_nf, a);

@@ -1,6 +1,6 @@
 # Address groups
 
-A guest memory access in generated code costs about 7 ARM instructions for a load and 9 to 11 for a store. Most
+A guest memory access in generated code costs about 5 ARM instructions for a load and 7 to 9 for a store. Most
 accesses in a block share a base value with another (stack pushes, struct fields, `@Rm+` runs), and each paid the full
 RAM test again. Address groups test once per base value per block, in every v2 block and function-tier member.
 

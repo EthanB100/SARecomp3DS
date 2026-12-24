@@ -7,6 +7,9 @@ void ta_list_init(void);
 void ta_list_cont(void);
 void ta_start_render(void);
 void ta_stats(u32 *lists, u32 *bytes);
+/* Host only: 1 while a list is open or half of a 64-byte parameter waits for the other; *capture counts the
+ * TA_LIST_INITs (the switch mixer's check, platform/host/keymix_host.c). */
+int ta_capture_open(u32 *capture);
 /* Capture buffers: bytes allocated (all of them), the vertex-array part of
  * those bytes (allocated through ta_set_vert_hooks, see below), failed
  * allocations, triangles dropped. */
@@ -25,6 +28,13 @@ void ta_mem_stats(u32 *bytes, u32 *vert_bytes, u32 *fails, u32 *dropped);
 int ta_strip_vertex(const u32 *p);
 extern int g_ta_direct;
 
+/* A question of the display side while the game draws: with the flag set the hook is called before every eighth polygon
+ * or sprite parameter that the parser takes on the emulation thread (none of a deferred DMA chunk's), so between two
+ * parameters. It may draw a picture that is done, and clears the flag when it has no more to ask; the capture that is
+ * running and the CPU stay as they are. The 3DS apps set both (pvr_c3d.c, config present_early 3). */
+extern int g_ta_poly_ask;
+extern void (*g_ta_poly_hook)(void);
+
 /* Whole strips for the native strip submit's fused path (ninja_native.c).
  * ta_strip_fast(): a 32-byte vertex parameter (PCW type 7) sent to the
  * polygon FIFO now takes ta_strip_vertex's inline path; it stays so while
@@ -41,6 +51,42 @@ extern int g_ta_direct;
  * caller writes the store queues itself. */
 int ta_strip_fast(void);
 int ta_strips(const u32 (*w)[8], const u32 *len, u32 k);
+/* stripjob and stripidx (below): room for a run of strips where ta_strips keeps them, for a caller that builds them there
+ * instead of in a buffer of its own: TA_STRIPS_ROOM vertex parameters at the address returned and half as many lengths at
+ * *len; NULL, and *len as it was, when there is none now. The caller fills it before anything else goes to the TA, and
+ * ta_strips(w, len, k) with these two addresses copies nothing. Taken or not, the vertices stay readable there until the
+ * next call of either function (a caller whose strips were declined sends them vertex by vertex from there). */
+#define TA_STRIPS_ROOM 256u
+u32 (*ta_strips_room(u32 **len))[8];
+/* Whole strips made where they belong, by a caller that takes them from the game's own lists with no vertex parameters in
+ * between (natives/texstrips.h). ta_tris_open(t), asked before the first strip:
+ *   0  not now: ta_strip_fast() does not hold, a strip is open, stripjob is on, or the capture array has no room;
+ *   1  the strips' triangles go to t->o, PvrVert after PvrVert as ta_strips would have made them, t->room vertices at the
+ *      most. The caller may write five PvrVerts past its last triangle. t->zlo, t->zspan: the least depth so far and how
+ *      far the greatest lies above it (z_range; 0xFFFFFFFF and 1 when there is none), as bits of 1/z: the caller makes the
+ *      range wider for every vertex outside it whose 1/z counts (0x00800000 to TA_Z_MAX);
+ *   2  with stripidx: the strips themselves go to t->o, 8 words a vertex, their lengths to t->len, t->room vertices at the
+ *      most. Then ta_strips(t->o, t->len, k), which takes them.
+ * ta_tris_close(t, nv, nt) ends what 1 began: nv vertices of whole strips of three or more, nt triangles, the depth range
+ * with theirs in t. ta_tris_hash(o, n), only while g_state_extra, for each of these strips in order: the state log's ta
+ * hash of the strip of n vertices whose triangles begin at o. Together they do what ta_strips does, but for its copy of the
+ * last two vertices (g_strip), which nobody reads while no strip is open. */
+typedef struct TaTris { u32 *o, *len; u32 room, zlo, zspan; } TaTris;
+#define TA_Z_MIN 0x00800000u
+#define TA_Z_MAX 0x7149F2CAu
+int ta_tris_open(TaTris *t);
+void ta_tris_close(const TaTris *t, u32 nv, u32 nt);
+void ta_tris_hash(const u32 *o, u32 n);
+/* For strips that the natives do not send because they lie outside the picture (natives/offscreen.h). g_ta_640: the picture
+ * being captured is 640 x 480 (GLOB_TILE_CLIP at its TA_LIST_INIT, as every one of this game's). Should the register say
+ * something else at a STARTRENDER (g_ta_640_other counts them), then never again. The depth range (PvrFrame.vert_zmin,
+ * vert_zmax) counts the strips' vertices all the same, so that every other triangle gets the depth it would have had. While
+ * ta_strip_fast(): ta_z_has(lo, hi): do the depths lo to hi (1/w as bits) lie in the range so far? ta_z_add(z): one vertex
+ * more. */
+extern int g_ta_640;
+extern u32 g_ta_640_other;
+int ta_z_has(u32 lo, u32 hi);
+void ta_z_add(u32 z);
 
 /* ---- captured display lists ----------------------------------------------
  *
@@ -87,9 +133,10 @@ typedef struct PvrFrame {
      * captures, so renderers need no pass over the vertices for their depth
      * mapping. */
     f32 vert_zmin, vert_zmax;
-    /* ta_defer (below): the triangles [dfr_first, dfr_first + dfr_count) were decoded by the call of ta_frame_order that
-     * completed this frame (the job), not by the emulation thread: a renderer that flushes the vertex array for the
-     * GPU flushes that range from the thread that wrote it. 0 when nothing was deferred or it was completed before. */
+    /* ta_defer and stripjob (below): the triangles of this capture that were made when a frame of it was completed
+     * (ta_frame_order: the job), not by the emulation thread, all lie in [dfr_first, dfr_first + dfr_count): a renderer
+     * that flushes the vertex array for the GPU flushes that range from the thread that wrote it. Set by
+     * ta_frame_order; a count of 0: nothing was deferred. */
     u32 dfr_first, dfr_count;
     u32 frame_id;           /* increments on every STARTRENDER */
     int has_bg;
@@ -136,9 +183,17 @@ extern void (*g_pvr_render_hook)(const PvrFrame *frame);
  * context is still held (the hook did not join: counted in TaJobStats.waits). NULL: nothing is ever in flight. */
 extern int g_ta_job_deferred;
 extern void (*g_ta_job_wait)(void);
-/* ta_frame_order(f): first completes the frame (ta_defer: decodes the DMA chunks the TA kept, below), then orders it. */
+/* ta_frame_order(f): first completes the frame (ta_defer: decodes the DMA chunks the TA kept; stripjob: makes the
+ * triangles of the strips it kept; both below), then orders it. */
 int ta_frame_order(const PvrFrame *f);
 void ta_frame_release(const PvrFrame *f);
+/* 1 when the vertices of the frame's triangle t are not there yet: ta_frame_order makes them (ta_defer, stripjob). For the
+ * emulation thread, between the STARTRENDER and the job's post: a look at a triangle's vertices there asks this first. */
+int ta_tri_waits(const PvrFrame *f, u32 t);
+/* stripjob: why strips that ta_strips took went the old way: their context was drawn already, their polygon has a
+ * scan-order YUV picture, the arena was full (stripidx counts here too, single triangles as well), there was no memory for
+ * an arena */
+enum { TA_SI_DRAWN, TA_SI_YUV, TA_SI_FULL, TA_SI_NOMEM, TA_SI_N };
 typedef struct TaJobStats {
     u32 frames;     /* STARTRENDERs that built a frame */
     u32 ordered;    /* ta_frame_order calls that succeeded */
@@ -154,8 +209,20 @@ typedef struct TaJobStats {
                            64-byte parameter open at the chunk's start or end, a sprite, a full table (the old path, exactly) */
     u32 defer_decoded;  /* chunks the job (or the thread that completed the frame) decoded */
     u32 defer_buf_kb;   /* memory the contexts' chunk buffers hold, KB (grow-only; counted here, not in ta_mem_stats) */
-    u32 defer_verified; /* -DPVR_RJ_VERIFY: frames whose chunks the second completion decoded again and compared */
-    u32 defer_verify_bad; /* ... of them, the decodes that differ (must be 0) */
+    u32 defer_verified; /* -DPVR_RJ_VERIFY: frames whose chunks and strips the second completion made again and compared */
+    u32 defer_verify_bad; /* ... of them, the ones that differ (must be 0) */
+    /* stripjob and stripidx; all counted by the emulation thread, at the first STARTRENDER of a capture */
+    u32 strip_frames;   /* captures that kept strips in their arena */
+    u32 strip_recs, strip_verts; /* ... their records and vertices, added up */
+    u32 strip_vmax, strip_rmax;  /* ... the most vertices (32 bytes each) and records one of them had */
+    u32 strip_vcap, strip_rcap;  /* ... and how many an arena has room for */
+    u32 strip_inline[TA_SI_N];   /* ta_strips calls that went the old way, by reason */
+    u32 strip_buf_kb;   /* memory the contexts' arenas hold, KB (counted here, not in ta_mem_stats) */
+    /* stripidx; the emulation thread's */
+    u32 idx_captures;   /* captures whose opaque triangles went into the arena (from their TA_LIST_INIT on) */
+    u32 idx_frames;     /* frames drawn by index (ta_frame_by_index gave an address) */
+    u32 idx_loose;      /* triangles that did not come through ta_strips and went into the arena */
+    u32 idx_nospare;    /* captures that went the old way: their arena was busy and there was no other */
 } TaJobStats;
 void ta_job_stats(TaJobStats *s);
 
@@ -185,7 +252,39 @@ extern int g_ta_pld;
 /* The DMA's data for the polygon FIFO (ch2_dma, 32-byte multiples or not): what ta_fifo_write(data, len) does,
  * deferred when it can be. */
 void ta_fifo_dma(const u8 *data, u32 len);
+
+/* ---- stripjob: the native strips' triangles made by the job ------------------------------------------------------------
+ *
+ * ta_strips turns a run of strips into triangles: three whole vertices each, copied into the capture on the emulation
+ * thread. g_ta_stripjob = 1 leaves that to the job (docs/design/fast-apps.md "Render job", "stripjob"): the emulation
+ * thread keeps the strips' vertex parameters and lengths in the capture context's arena with a record of the triangle
+ * slots they belong in, and does the rest of ta_strips as ever (the ring, g_frame_bytes, the state log's hash, tri_poly
+ * and ntris); ta_frame_order makes the triangles before it orders the frame, and the z range is final then. Slots are
+ * given in the order of arrival, whoever fills them, so the frame is byte for byte the one of 0. The arena is a fixed
+ * size (32,768 vertices a picture, 1.1 MB; TaJobStats.strip_vmax is the most one had); what does not fit, or must not wait
+ * for the job, goes the old way (TaJobStats.strip_inline). Memory from the vertex hooks below, one arena for each context
+ * that needs it, kept.
+ * 0 (default, in the 3DS apps too): the old path, and no arena. The 3DS renderer sets it with its job (config stripjob);
+ * the host runner takes it from SA_STRIPJOB, where 2 does both and compares. */
+extern int g_ta_stripjob;
+/* A record of the arena: the strips whose lengths start at l and whose vertex parameters start at w, their triangles in the
+ * slots from tri0 on, one after the other. It ends where the next record begins (the last one: at the context's tails), so
+ * strips that follow without a gap in the slots go on with it and need no record of their own. */
+typedef struct TaStripRec {
+    u32 tri0;
+    const u32 *w, *l;
 #ifndef __3DS__
+    u32 chk_zlo, chk_zhi; /* the host check: the inline build's z range of these strips */
+#endif
+} TaStripRec;
+#ifndef __3DS__
+typedef struct TaStripCheck {
+    u32 calls, strips, verts, tris;                     /* what ta_strips took ... */
+    u32 kept_calls, kept_strips, kept_verts, kept_tris; /* ... and of it, what was kept for the job */
+    u32 declined;                                       /* calls ta_strips declined (the caller sent the vertices one by one) */
+    u32 records, bad_verts, bad_poly, bad_z;            /* mode 2: records compared, and the ones that differ */
+} TaStripCheck;
+void ta_strip_check_stats(TaStripCheck *s);
 /* Host check (SA_TA_DEFER=2): chunks compared with the old parse, frames compared at their completion. */
 typedef struct TaDeferCheck {
     u32 chunks, frames_checked;
@@ -194,6 +293,48 @@ typedef struct TaDeferCheck {
 } TaDeferCheck;
 void ta_defer_check_stats(TaDeferCheck *s);
 #endif
+
+/* ---- stripidx: the opaque triangles drawn from where their strips were written ------------------------------------------
+ *
+ * stripjob moves the making of the triangles to another core, and on a console that brought nothing: the copying itself, 416
+ * KB a picture, crowds the memory both cores share. With g_ta_stripidx = 1 nobody makes them. A vertex parameter is one
+ * control word and then the 28 bytes of a PvrVert, the arena is memory the GPU can read, and an index list can name its
+ * vertices (docs/design/fast-apps.md "Render job", "stripidx"):
+ *   - whether a capture is one of these is settled at its TA_LIST_INIT (g_ta_stripidx, and g_ta_index_ok: the renderer's
+ *     "a picture could be drawn so now") and stays so. All triangles of its opaque list go into the arena as strips: whole
+ *     runs (ta_strips), and what comes a vertex at a time or by another path. The polygons with a scan-order YUV picture
+ *     stay out (as with stripjob), and so does what an arena has no room for: they are made in PvrFrame.verts as ever. The
+ *     other lists do not change at all;
+ *   - everything else is as with stripjob: slots, tri_poly and ntris at once. The z range of these triangles too: nobody
+ *     is to read the vertices again for it;
+ *   - the renderer asks ta_frame_by_index(f) on the emulation thread before the frame's first ta_frame_order. When it gets
+ *     an address the frame will be drawn by index: ta_frame_order leaves the slots of the records in verts alone (what they
+ *     hold is old, but for a triangle without a texture, which is there as well: ta.c loose_tri), and ta_frame_strips says
+ *     after it where their vertices are. A frame nobody asks for so, or a capture that kept nothing, is completed as with
+ *     stripjob: ta_frame_order makes the triangles and the frame is, byte for byte, the one of 0;
+ *   - the GPU reads the arena for as long as it reads verts, so the hooks' busy() must know the address too: a
+ *     TA_LIST_INIT that finds the context's arena busy takes another one, and where there is none that capture goes the
+ *     old way (TaJobStats.idx_nospare).
+ * 0 (default): off. The 3DS renderer sets it with its job (config stripidx); the host runner takes it from SA_STRIPIDX,
+ * where 2 keeps the strips and makes the triangles too, for the checks. */
+extern int g_ta_stripidx;
+extern int g_ta_index_ok;   /* 1 (default); the renderer clears it while its pictures need whole triangles (3D, the menus) */
+extern const u32 g_ta_strip_block; /* the size of an arena, as the hooks' alloc() is asked for it */
+#define TA_ARENA_STRIDE 32u /* bytes from one vertex of an arena to the next */
+typedef struct TaFrameStrips {
+    const u32 *v;           /* the arena: vertex parameters of 8 words, the PvrVert at word 1 of each ... */
+    u32 nv;                 /* ... and how many the capture has there: all the GPU may read */
+    const TaStripRec *r;    /* the records, in the order of their slots (which is the draw order: all are opaque) */
+    u32 nr;
+    const u32 *lend;        /* the end of the last record's lengths */
+    u32 own0, nown;         /* the triangles the emulation thread made in verts itself lie in [own0, own0 + nown) */
+} TaFrameStrips;
+/* The emulation thread, between the STARTRENDER and the post of the job: the frame is to be drawn by index. The arena's
+ * address (what busy() must know from now on until the GPU has drawn the frame); NULL: this frame has none, draw it from
+ * verts. */
+const void *ta_frame_by_index(const PvrFrame *f);
+/* After ta_frame_order(f), on its thread: 1 and *s when the frame is drawn by index, else 0. */
+int ta_frame_strips(const PvrFrame *f, TaFrameStrips *s);
 
 /* Translucent draw order (ta.c, "Draw order"): 0 the first
  * order (A/B tests); 1 the visible-centre key and the off-screen cull;
@@ -206,14 +347,12 @@ extern int g_ta_tsort;
  * (Sonic's iris and pupil over the white of the eye). 0 (default) off, 1 on, 2 on while a story event (a cutscene) plays
  * and off in the levels. 3DS config tlocal, host SA_TLOCAL; read at every STARTRENDER. Renderer input only. */
 extern int g_ta_tlocal;
-#ifdef SA_3D
-/* Stereo 3D (the 3D builds only; NULL everywhere else): asked at every STARTRENDER on the emulation thread, with the
+/* Stereo 3D (set by the 3DS app only while 3D is armed; NULL everywhere else): asked at every STARTRENDER on the emulation thread, with the
  * render area's width in pixels, for the extra margin in frame pixels by which the off-screen cull of translucent
  * triangles (ta.c "The cull", ta_cull.h) is widened on the left and right; 0 for a frame that is not drawn as a pair.
  * In a pair an eye shifts a vertex sideways by up to that much, so a triangle just beyond a side edge comes into
  * view. With NULL or 0 the order is the one without it, bit for bit. Renderer input only. */
 extern f32 (*g_ta_cull_xpad)(f32 w);
-#endif /* SA_3D */
 #ifndef __3DS__
 /* Host tools (tools/research/tsort_acc.c): the draw order of a captured frame again
  * with the current g_ta_tsort into out (room for f->ntris); counts =

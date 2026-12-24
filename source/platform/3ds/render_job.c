@@ -15,12 +15,14 @@
  *
  * Handshake (all ordering through the atomics and LightEvents; no lock):
  *   post:  join; write fn/arg; pending = 1 (release); signal go.
- *   worker: wait go; read fn/arg; run; record the run time; pending = 0 (release); signal done.
+ *   worker: wait go; read fn/arg; run; record the run time and when it ended; pending = 0 (release); signal done.
  *   join:  while pending (acquire): wait done, 1 ms at a time (a signal left over from an earlier job only
  *          wakes it once more; it looks at pending again).
- * The job's writes are visible to whoever saw pending == 0 with acquire. Statistics: the worker writes only
- * one-word values (the last run time, the step); the emulation thread sums them into 64-bit totals at the join, so
- * nothing is read torn. The worker's stack is filled with a pattern at its start and measured at exit. */
+ * The job's writes are visible to whoever saw pending == 0 with acquire. Statistics: the worker writes the last run
+ * time and its end before pending = 0, and the emulation thread reads them after the join and sums them up, so nothing is
+ * read torn (the step is one word). The first join after a post is the moment the job's result is wanted: the time from the
+ * job's end to it is the job's rest (render_job.h RenderJobSpan). The worker's stack is filled with a pattern at its
+ * start and measured at exit. */
 #include <3ds.h>
 #include <string.h>
 
@@ -40,16 +42,19 @@ static RenderJobFn g_rj_fn;
 static void *g_rj_arg;
 static int g_rj_pending;
 static volatile u32 g_rj_last_us;     /* the last job's run time: worker writes, the emulation thread reads after the join */
+static volatile u64 g_rj_end;         /* when it ended, the system tick: the same */
 static volatile u32 g_rj_t0_ms;       /* the tick (in ms of the system clock) the running job started at */
 static int g_rj_unsummed;             /* emulation thread: a job ended whose time is not in the totals yet */
 static RenderJobStats g_rj_st;
+static RenderJobSpan g_rj_span;       /* emulation thread */
 static u8 *g_rj_stack_lo, *g_rj_stack_hi; /* the pattern-filled part of the worker's stack */
 volatile int g_render_job_step;
 
 static const char *const k_step[RJ_STEP_N] = {"idle", "order", "uniforms", "hud", "loop", "flush", "release", "decode"};
 const char *render_job_step_name(int step) { return step >= 0 && step < RJ_STEP_N ? k_step[step] : "?"; }
 
-static inline u32 us_since(u64 t0) { return (u32)((double)(svcGetSystemTick() - t0) * (1000000.0 / SYSCLOCK_ARM11)); }
+static inline u32 ticks_us(u64 t) { return (u32)((double)t * (1000000.0 / SYSCLOCK_ARM11)); }
+static inline u32 us_since(u64 t0) { return ticks_us(svcGetSystemTick() - t0); }
 static inline u32 now_ms(void) { return (u32)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000)); }
 
 static void rj_thread(void *arg) {
@@ -74,7 +79,9 @@ static void rj_thread(void *arg) {
         g_render_job_step = RJ_STEP_ORDER;
         g_rj_fn(g_rj_arg);
         g_render_job_step = RJ_STEP_IDLE;
-        g_rj_last_us = us_since(t0);
+        const u64 t1 = svcGetSystemTick();
+        g_rj_last_us = ticks_us(t1 - t0);
+        g_rj_end = t1;
         __atomic_store_n(&g_rj_pending, 0, __ATOMIC_RELEASE);
         LightEvent_Signal(&g_rj_done);
     }
@@ -97,6 +104,7 @@ int render_job_init(void) {
     g_rj_pending = 0;
     g_rj_unsummed = 0;
     memset(&g_rj_st, 0, sizeof g_rj_st);
+    memset(&g_rj_span, 0, sizeof g_rj_span);
     g_rj_th = threadCreate(rj_thread, NULL, RJ_STACK, prio, 2, false);
     if (!g_rj_th) {
         hwlog_printf("render_job: threadCreate on core 2 failed: jobs run inline\n");
@@ -123,9 +131,12 @@ int render_job_init(void) {
 
 void render_job_join(void) {
     if (!g_rj_on) return;
+    const u64 want = g_rj_unsummed ? svcGetSystemTick() : 0; /* the first join after a post: its job is wanted now */
+    int waited = 0;
     if (__atomic_load_n(&g_rj_pending, __ATOMIC_ACQUIRE)) {
         const u64 t0 = svcGetSystemTick();
         u32 next_log = 1000;
+        waited = 1;
         while (__atomic_load_n(&g_rj_pending, __ATOMIC_ACQUIRE)) {
             LightEvent_WaitTimeout(&g_rj_done, 1000000LL);
             const u32 ms = us_since(t0) / 1000;
@@ -145,6 +156,8 @@ void render_job_join(void) {
         const u32 us = g_rj_last_us;
         g_rj_st.run_us += us;
         if (us > g_rj_st.run_max_us) g_rj_st.run_max_us = us;
+        const u64 end = g_rj_end; /* later than `want` when it ended between the two looks */
+        render_job_span_add(&g_rj_span, us, want > end ? ticks_us(want - end) : 0, waited);
     }
 }
 
@@ -183,6 +196,11 @@ static u32 stack_used(void) { /* the pattern's lowest overwritten byte */
 void render_job_stats(RenderJobStats *s) {
     *s = g_rj_st;
     s->stack_used = g_rj_on ? stack_used() : 0;
+}
+
+void render_job_span(RenderJobSpan *s) {
+    *s = g_rj_span;
+    memset(&g_rj_span, 0, sizeof g_rj_span);
 }
 
 void render_job_exit(void) {

@@ -12,7 +12,7 @@
  *                          infinity) the left and right eye (_S<S>_L.ppm, _R.ppm).
  *   The eyes: each vertex moves by e * S * (W / 400) * max(1 - Zc z, -P) frame pixels, e = -1 left, +1 right,
  *   SA_S3D_ZC=Zc (default 50: the view distance, in 1/w's units, that stays at screen depth), SA_S3D_POP=P
- *   (default 0, as the 3D build's stereo_pop; its Low and High are 0.25 and 0.5); polygons the flat rule picks
+ *   (default 0, as the game's 3D, which has no pop-out; 0.25 and 0.5 for comparison); polygons the flat rule picks
  *   move by e * S * (W / 400) * SA_S3D_FLATFAC (default 0: screen depth).
  *   SA_S3D_ZC_AUTO=1: per shot, Zc = 1 / the median 1/w of the depth buffer's centre (160 x 120, 1/w > 1e-4),
  *   limited to [5, 200] (a per-frame choice, for comparison).
@@ -20,25 +20,25 @@
  *   constant 1/w on whole pixels; cm: constant 1/w in the game's menus; cz/cle: constant 1/w over the polygon at
  *   or above / at or below; fz/fle: the same test on the first triangle only) and SA_S3D_VZ=z (per vertex: z >=
  *   that keeps its place, as a vertex shader could test). SA_S3D_SPARSE=1: no normal render except at shots.
- *   SA_S3D_FLAT=3ds: the 3D build's rule and shifts instead (core/video/pvr_s3d.h: the classes SCREEN, WORLD,
+ *   SA_S3D_FLAT=3ds: the 3DS's 3D rule and shifts instead (core/video/pvr_s3d.h: the classes SCREEN, WORLD,
  *   FRONT and FAR from the first triangle, Zc 40 in the menus, P' = min(P, 6 / S), FRONT at -F P' with SA_S3D_F=F,
  *   default 1; SA_S3D_GLOW as the key stereo_glow, default 1 as there: additive near layers FAR); the eyes are then the 3DS
  *   build's reference. SA_S3D_TOPW=w: the picture's width on the 400-pixel screen
  *   (default 400; 320 for aspect=4:3). SA_S3D_TABLE_RANGE=A-B: a table for every render of fields A to B as well.
- *   Every table row ends with the first triangle's x range, its whole-pixel flag and that 3D build class (0 screen,
+ *   Every table row ends with the first triangle's x range, its whole-pixel flag and that 3DS 3D class (0 screen,
  *   1 world, 2 front, 3 far), whatever SA_S3D_FLAT says.
- * The 3D build's options (docs/design/stereo-3d.md), each mirroring a 3DS key; all off by default, and then every
+ * The 3DS's 3D options (docs/design/stereo-3d.md), each mirroring a 3DS key; all off by default, and then every
  * picture is the basic one, bit for bit:
  *   SA_S3D_EX=1          the extended class rule, pvr_s3d_class_ex (stereo_cursor: the Sky Chase cursor; the
  *                        Game Instruction pages as menus) with SA_S3D_GLOW=0/1/2 (stereo_glow; 2: the sun's
  *                        light at infinity in sun levels)
  *   SA_S3D_SPLIT=1       the cut at the pop-out limit (stereo_split), SA_S3D_SPLIT_EPS=px (stereo_split_eps, 0.12),
- *                        SA_S3D_SFULL=S the Depth step's full strength the cut is made for (default: the largest of
+ *                        SA_S3D_SFULL=S the full strength the cut is made for (the game's 3D: 15; default: the largest of
  *                        SA_S3D_S)
- *   SA_S3D_LOOK=0/1/2    the look A, K or E (stereo_look); the looks' other keys as SA_S3D_<KEY> for config.txt's
- *                        stereo_<key> (SA_S3D_K_STAGE=25 is stereo_k_stage=25, SA_S3D_E_FRAC=60, ...). The look is
- *                        stepped at every render from the same RAM values the 3DS reads (core/video/pvr_s3d_post.h),
- *                        with the emulated time between renders as its clock.
+ *   SA_S3D_LOOK=0/1/2    the look A, K or E (the game's 3D always uses K, by scene); the looks' other keys as
+ *                        SA_S3D_<KEY> (SA_S3D_K_STAGE=25 is the 3DS's test key stereo_k_stage=25; SA_S3D_E_FRAC=60,
+ *                        ...). The look is stepped at every render from the same RAM values the 3DS reads
+ *                        (core/video/pvr_s3d_post.h), with the emulated time between renders as its clock.
  *   SA_S3D_FOCUS=1       the cutscene focus (stereo_focus), stepped at every render on its statistic
  *   SA_S3D_LOOKLOG=path  one line per render: field, kind, the character's view depth, the look's Zc and P, cut,
  *                        the focus's Z_near and Zc, the Zc used (also turns the hook on)
@@ -81,13 +81,13 @@ static f32 g_s[8];
 static int g_ns;
 static f32 g_zc = 50.0f, g_pop = 0.0f, g_vz, g_flatfac, g_flatf = 1.0f, g_topw = 400.0f;
 static int g_zc_auto;
-static int g_glow; /* SA_S3D_GLOW=0/1/2: the 3D build's stereo_glow (default 1, as there) */
+static int g_glow; /* SA_S3D_GLOW=0/1/2: the 3DS's 3D stereo_glow (default 1, as there) */
 static char g_rule[256];
 static int g_sparse;
-static int g_rule3ds; /* SA_S3D_FLAT=3ds: the 3D build's rule (core/video/pvr_s3d.h), else the tokens below */
+static int g_rule3ds; /* SA_S3D_FLAT=3ds: the 3DS's 3D rule (core/video/pvr_s3d.h), else the tokens below */
 static int g_menus; /* pvr_hud_menus() at the render (the game's menus: game mode 0xA or 0xB) */
 static SceneCtx g_scene;
-/* the 3D build's options */
+/* the 3DS's 3D options */
 static int g_ex, g_split, g_focus;
 static f32 g_split_eps = PVR_S3D_CUT_EPS, g_sfull;
 static PvrS3dLookCfg g_look;
@@ -113,7 +113,7 @@ typedef struct PolyStat {
     int tw;   /* the first triangle's x range, and its six coordinates whole */
 } PolyStat;
 static PolyStat *g_ps;
-static u8 *g_hud, *g_flat, *g_cls; /* g_cls: the 3D build's class of every polygon (always pvr_s3d_class) */
+static u8 *g_hud, *g_flat, *g_cls; /* g_cls: the 3DS's 3D class of every polygon (always pvr_s3d_class) */
 static u32 g_cap;
 static u32 *g_owner;
 
@@ -160,7 +160,7 @@ int s3d_init(void (**hook)(const PvrFrame *f)) {
         g_table_to = *e == '-' ? (u32)strtoul(e + 1, NULL, 10) : g_table_from;
     }
     g_zc_auto = env_on("SA_S3D_ZC_AUTO");
-    g_glow = 1; /* the 3D build's default stereo_glow=1; SA_S3D_GLOW below sets 0, 1 or 2 */
+    g_glow = 1; /* the 3DS's default stereo_glow=1; SA_S3D_GLOW below sets 0, 1 or 2 */
     snprintf(g_rule, sizeof g_rule, "%s", getenv("SA_S3D_FLAT") ? getenv("SA_S3D_FLAT") : "");
     g_rule3ds = !strcmp(g_rule, "3ds");
     g_sparse = env_on("SA_S3D_SPARSE");
@@ -174,7 +174,7 @@ int s3d_init(void (**hook)(const PvrFrame *f)) {
     g_focus = env_on("SA_S3D_FOCUS");
     pvr_s3d_look_defaults(&g_look);
     g_look.zc = g_zc;
-    g_look.pop = g_pop;
+    g_look.pop = pvr_s3d_pop_max(g_pop); /* as pvr_c3d.c's s3d_post: the configured P held to its range */
     { /* every SA_S3D_<KEY> that is a look key: stereo_<key> */
         static const char *const keys[] = {"LOOK", "E_FRAC", "E_POP", "E_MIN", "E_MAX", "E_MS", "E_SLEW", "E_BAND", "E_CUT",
                                            "E_DTCAP", "E_CUTMOVE", "E_CUTMOVEK", "E_DMAX",
@@ -253,12 +253,12 @@ static void stats(const PvrFrame *f, u32 np) {
     g_menus = pvr_hud_menus();
     memset(g_hud, 0, np);
     pvr_hud_classify(f, g_hud, np, NULL);
-    /* the 3D build's classes, as its render build makes them (first triangle, TSP word, menus at the post, the
+    /* the 3DS's 3D classes, as its render build makes them (first triangle, TSP word, menus at the post, the
      * frame's width capped at 640 as pvr_c3d.c's g_frame_w) */
     u32 tc = PVR_REG(f, 0x005F813Cu);
     f32 fw = (f32)(((tc & 0x3F) + 1) * 32);
     if (fw > 640.0f) fw = 640.0f;
-    f32 zn = pvr_s3d_zn(g_pop, g_zc);
+    f32 zn = pvr_s3d_zn_eff(g_pop, g_sfull, g_zc); /* as pvr_c3d.c's s3d_post: the knee of the effective P */
     if (g_ex) { /* the extended rule (the cursor, the Game Instruction pages, glow 2 in sun levels) */
         PvrS3dClassIn ci = {pvr_s3d_menus(g_menus, sa_mode()), zn, fw, g_glow, pvr_s3d_sun_at(sa_level(), (s32)pvr_s3d_rd(g_ram, RAM_SIZE, 0x8C19C030u, 4)), 1};
         for (u32 i = 0; i < np; i++)
@@ -431,9 +431,11 @@ static void s3d_hook(const PvrFrame *f) {
         for (u32 i = 0; i < np; i++) g_flat[i] = rule_flat(f, i) ? PVR_S3D_FRONT : PVR_S3D_WORLD;
     for (u32 i = 0; i < np; i++)
         if (g_ps[i].ntri) ncls[g_flat[i]]++, nflat += g_flat[i] != PVR_S3D_WORLD;
-    f32 zc = g_zc, pop = g_pop;
+    /* the effective pop-out of a picture cut for the full strength (pvr_s3d_pop_eff), as pvr_c3d.c's post gives the
+     * job: the cut and the shader then bend at the same line as on the console at every strength */
+    f32 zc = g_zc, pop = pvr_s3d_pop_eff(g_pop, g_sfull);
     int vmenus = g_menus; /* the menus' Zc 40 of the basic rule; the look's Zc is final (pvr_s3d_look.h) */
-    if (st2) zc = g_cur_zc, pop = g_cur.pop, vmenus = 0; /* the look (and focus): Zc of WORLD polygons, already 40 in the menus */
+    if (st2) zc = g_cur_zc, pop = pvr_s3d_pop_eff(g_cur.pop, g_sfull), vmenus = 0; /* the look (and focus): Zc of WORLD polygons, already 40 in the menus */
     if (g_zc_auto && pw == 640 && ph == 480) {
         static f32 win[160 * 120];
         const f32 *dz = pvr_soft_depth();
@@ -451,13 +453,13 @@ static void s3d_hook(const PvrFrame *f) {
     pvr_soft_save();
     for (int k = 0; k < g_ns; k++)
         for (int e = -1; e <= 1; e += 2) {
-            /* the eye's vectors: the 3D build's (pvr_s3d_vectors), or for the token rules WORLD as there (no menus'
+            /* the eye's vectors: the 3DS's 3D (pvr_s3d_vectors), or for the token rules WORLD as there (no menus'
              * Zc) and the flat polygons moved by SA_S3D_FLATFAC times the shift at infinity */
             f32 vec[PVR_S3D_NCLASS][4];
             if (g_rule3ds)
                 pvr_s3d_vectors(g_s[k], e, zc, pop, g_flatf, vmenus, vec);
             else {
-                pvr_s3d_vectors(g_s[k], e, zc, g_pop, 0.0f, 0, vec);
+                pvr_s3d_vectors(g_s[k], e, zc, pvr_s3d_pop_eff(g_pop, g_sfull), 0.0f, 0, vec);
                 vec[PVR_S3D_FRONT][0] = vec[PVR_S3D_WORLD][0] * g_flatfac;
             }
             PvrS3dCutParams cp;

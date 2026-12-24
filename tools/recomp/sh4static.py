@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static SH-4 code discovery for Sonic Adventure (DC PAL v1.003): block
+"""Static SH-4 code discovery for Sonic Adventure (Dreamcast, the European release): block
 traces of all game code on the disc, without playing (docs/COVERAGE.md).
 
 usage:

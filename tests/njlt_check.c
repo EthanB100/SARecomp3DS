@@ -40,7 +40,7 @@ u32 g_p4[256][64];
 Sh4 g_cpu;
 OpFn g_ops[65536];
 int g_ta_direct = 1;
-int g_nj_draw;
+int g_nj_draw, g_nj_clip;
 int g_nj_lt_ok;
 u64 g_rl_hits[3];
 int (*g_rl_hook)(Sh4 *c, const struct Sh4RetLink *e);
@@ -63,6 +63,13 @@ void dn_cw_close(u32 len, int at_end) { (void)len; (void)at_end; }
 int ta_strip_fast(void) { return 0; }
 int ta_strip_vertex(const u32 *p) { (void)p; return 0; }
 int ta_strips(const u32 (*w)[8], const u32 *len, u32 k) { (void)w; (void)len; (void)k; return 0; }
+int g_ta_stripjob, g_ta_stripidx;
+u32 (*ta_strips_room(u32 **len))[8] { (void)len; return NULL; }
+NjOut g_nj_out;
+int ta_tris_open(TaTris *t) { (void)t; return 0; }
+void ta_tris_close(const TaTris *t, u32 nv, u32 nt) { (void)t; (void)nv; (void)nt; }
+void ta_tris_hash(const u32 *o, u32 n) { (void)o; (void)n; }
+int g_state_extra;
 
 static u32 g_ev;        /* the event log's hash: slow accesses */
 static u32 g_steps;     /* stub interpreter steps (nothing fitted) */
@@ -180,7 +187,9 @@ int main(int argc, char **argv) {
     memset(g_ram_arr + RAM_SIZE, RAM_PAD_FILL, RAM_PAD);
     u64 bad = 0, ran_cases = 0, ran_batches = 0, rec_cases = 0, ended = 0, multi = 0, dtrace = 0, dram = 0, dcl = 0;
     u64 kind_n[K_N] = {0}, kind_ran[K_N] = {0}, kind_rec[K_N] = {0}, kind_ovl[K_N] = {0};
-    for (int k = 0; k < ncase; k++) {
+    int ran = 0;
+    for (int k = 0; k < ncase && !(g_plant && bad); k++) {   /* (a planted fault: found once is found) */
+        ran = k + 1;
         int kinds[K_N] = {0};
         Sh4 c0;
         memset(&c0, 0, sizeof c0);
@@ -346,7 +355,7 @@ int main(int argc, char **argv) {
     printf("\n");
     if (g_plant) {
         const int ok = bad > 0;
-        printf("njlt: %s planted fault %d: %llu mismatches in %d cases\n", ok ? "OK" : "FAIL", g_plant, (unsigned long long)bad, ncase);
+        printf("njlt: %s planted fault %d: %llu mismatches in %d cases\n", ok ? "OK" : "FAIL", g_plant, (unsigned long long)bad, ran);
         return !ok;
     }
     const int ok = bad == 0 && cells_ok;

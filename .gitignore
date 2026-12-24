@@ -8,12 +8,17 @@ build/
 *.[bB][iI][nN]
 # the start-up image while the first start writes it (core coldboot.c)
 *.[bB][iI][nN].tmp
+# its packed copy (core snapcopy.c), under any name (SA_SNAPCOPY), and while it is written
+*.[pP][aA][cC][kK][eE][dD]
+*.[pP][aA][cC][kK][eE][dD].tmp
 *.[rR][aA][wW]
 *.[gG][dD][iI]
 dist/
 # generated from the game's code (tools/recomp/sh4recomp.py); not committed
 source/recomp/recomp_*.c
 source/recomp/arm7_static.inc
+source/recomp/hidden_table.inc
+source/recomp/hidden_table.inc.new
 source/recomp.new/
 # the fast set (tools/regen_tables.sh --untimed): generated too, never committed
 source/recomp_fast*/
@@ -76,10 +81,7 @@ vmu_*.bin
 *.[aA][dD][xX]
 !cia/icon.png
 !cia/icon-hwtest.png
-!cia/icon-3d.png
-!cia/icon-3d-hwtest.png
 !docs/install-qr.png
-!docs/install-qr-3d.png
 # run logs, replay logs and local session folders outside build/ (a log is a recording of someone's play)
 *.log
 log.txt
@@ -113,3 +115,8 @@ tools/local.env.*
 !tools/local.env.example
 # private notes, never committed
 *.local.md
+
+# signing keys: never committed (tools/check_public.py, check "key")
+*.pem
+*.pem.*
+*.key

@@ -32,12 +32,17 @@ void s3d_guard_build_word(const char *build_id, char *out) {
     out[n] = 0;
 }
 
-unsigned s3d_guard_combo(int pop, int flat, int glow, int edge, int list, int look, int split) {
+unsigned s3d_guard_combo(int pop, int flat, int glow, int edge, int list, int look, int split, int eye, int wide) {
     /* pop 0..100, flat > 0 (FRONT moves only with both), glow 0..3, edge > 0 (a scissor narrower than the picture: the
      * fixed bars or the frame in front), list 0..3, look 0..3 (where the glass sits: the cut and the vectors), split on
-     * (the cut's pieces: more batches, a second vertex buffer); 16 bits in all, the file's limit */
+     * (the cut's pieces: more batches, a second vertex buffer), eye on (3D beside supersampling: the left eye on the
+     * plain 240x400 target, linked to the left output inside frames, next to the 480x800 one: another GPU path, so an
+     * "ok" of plain 3D does not cover it), wide on (3D beside the 800 dots: the same with the 240x800 target, or the
+     * 480x800 one with eye on, and the screen's mode changes with the pictures: a path of its own again); 18 bits in
+     * all, the file's limit (S3DG_COMBO_MAX) */
     return (unsigned)(pop & 0x7F) | (unsigned)(flat > 0) << 7 | (unsigned)(glow & 3) << 8 | (unsigned)(edge > 0) << 10 |
-           (unsigned)(list & 3) << 11 | (unsigned)(look & 3) << 13 | (unsigned)(split != 0) << 15;
+           (unsigned)(list & 3) << 11 | (unsigned)(look & 3) << 13 | (unsigned)(split != 0) << 15 |
+           (unsigned)(eye != 0) << 16 | (unsigned)(wide != 0) << 17;
 }
 
 int s3d_guard_format(const S3dGuardFile *f, char *out, int cap) {
@@ -108,7 +113,7 @@ int s3d_guard_parse(const char *s, int n, S3dGuardFile *f) {
         if (v[i] <= ' ' || v[i] > '~') return 0;
     memcpy(f->build, v, (size_t)vl);
     f->build[vl] = 0;
-    if (!next_line(s, n, &p, &l, &ll) || !keyval(l, ll, "combo", &v, &vl) || !number(v, vl, &x) || x > 0xFFFFu) return 0;
+    if (!next_line(s, n, &p, &l, &ll) || !keyval(l, ll, "combo", &v, &vl) || !number(v, vl, &x) || x > S3DG_COMBO_MAX) return 0;
     f->combo = (unsigned)x;
     if (!next_line(s, n, &p, &l, &ll) || !keyval(l, ll, "frame", &v, &vl) || !number(v, vl, &x)) return 0;
     f->frame = x;
@@ -285,6 +290,18 @@ void s3d_guard_retry(S3dGuard *g, S3dGuardAct *a) {
     g->had_prev = 0;
     g->notice = 0;
     g->drill = 0;
+}
+
+int s3d_guard_boot_stops(const char *build_id, int found, const S3dGuardFile *f, int retry, int drill) {
+    S3dGuard g;
+    S3dGuardAct a;
+    s3d_guard_boot(&g, build_id, found, f, retry, drill, &a); /* the act is not carried out: nothing is written */
+    return g.st == S3DG_STOPPED;
+}
+
+int s3d_guard_stop_lasts(const S3dGuard *g) {
+    if (g->cur.state == S3DG_FILE_TRYING) return 1; /* the write of "failed" failed: the next start finds "trying" */
+    return g->cur.state == S3DG_FILE_FAILED && !strcmp(g->cur.build, g->build);
 }
 
 void s3d_guard_notice_seen(S3dGuard *g, S3dGuardAct *a) {

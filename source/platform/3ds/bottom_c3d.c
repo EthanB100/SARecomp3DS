@@ -50,7 +50,7 @@
  *  - Froggy on Sand Hill (core/game/froggy.h; test key froggy, default 1): the game's
  *    own model and textures, read from the disc once at init, turn once every
  *    FROG_TURN_MS by the wall clock on a plain tone (FROG_BG_RGB) INSTEAD of the
- *    level's picture, only while the scene is Sand Hill and Pictures is on; drawn
+ *    level's picture (Pictures Off: on black), only while the scene is Sand Hill; drawn
  *    after the clear and before the bar and the HUD (frog_draw: the CPU turns and
  *    lights the 600 corners into a vertex list, the text program draws it with a
  *    16-bit depth buffer, 150 KB of VRAM, made with the target only when the model
@@ -63,12 +63,12 @@
  *    tone shows without him. If
  *    the model cannot be made (another disc, a failed read, memory), the target has
  *    no depth buffer, the level's picture shows as before, and the log says why.
- *    On Big's stages while the player is Big (froggy_scene), smaller and in the
- *    free middle band (froggy_place), he turns OVER the level's picture (black
- *    without one: the clear, then the picture, him, the bar, the HUD), in
- *    FROG_BIG_STEPS poses a turn: a top picture redraws the bottom for him only
- *    when his pose changed (about 12 a second; Big's HUD alone redraws it a few
- *    times a second), which keeps his cost there about half of Sand Hill's.
+ *    On Big's stages while the player is Big (froggy_scene) the same Froggy turns
+ *    OVER the level's picture (black without one: the clear, then the picture,
+ *    him, the bar, the HUD). His place (froggy_place) is the middle of the screen,
+ *    or with the HUD on this screen (pvr_c3d_hud_on_bottom, asked at each pass) the
+ *    middle of what it leaves free; a change of the HUD marks the screen dirty, so
+ *    he moves with the next picture.
  *
  * System-font UI (the play app's Menu and status badge;
  * bottom_ui_*, initialised by the play app, and as the stand-in of the place
@@ -98,6 +98,7 @@
 #include "c3d_flush.h" /* c3d_flush, c3d_flush_tex, c3d_flush_raw (config flush) */
 #include "hw.h" /* g_cfg, hwlog_printf, DATA_DIR */
 #include "ui_shbin.h"
+#include "badge_fit.h" /* the status line: every sentence whole, in one or two lines */
 
 #define DISPLAY_TRANSFER_FLAGS \
     (GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) | \
@@ -125,6 +126,8 @@ static C3D_Tex g_font;
 static UiVert *g_ui_vbo;
 static char g_text[UI_MAX_CHARS + 1];
 static int g_ok, g_font_ok, g_live, g_dirty, g_had_hud, g_hooked;
+static int g_unshown; /* the last pass was drawn with a picture that is not on the screens yet (bottom_c3d_hold) */
+static int g_bt_ahead; /* the target holds what the screen has not got: such a pass, waiting or given up (a screenshot) */
 static u32 g_wait;    /* presents without a top frame since g_dirty was set */
 static int g_line_now; /* the status line (bottom_ui_badge) changed since the last pass: drawn at the next present even
                         * without a top frame (no ALONE_AFTER wait), so a line set while the game draws nothing (the
@@ -161,8 +164,10 @@ static float g_bg_dim = 1.0f;
 static u16 g_bg_have[64];      /* per level: bit 0 lvLL.bg, bit 1 + a lvLLaA.bg */
 static int g_bg_have_def, g_bg_files;
 static int g_bg_want = BG_ID_NONE; /* the file the scene wants (resolved) */
-static int g_bg_seen[BG_SLOTS];    /* slot states at the last bottom_c3d_frame */
+static int g_bg_seen[BG_SLOTS];    /* slot states at the last bottom_c3d_frame ... */
+static int g_bg_seen_id[BG_SLOTS]; /* ... and the pictures (BgSlot.id) they were the states of */
 static u32 g_bg_pass;
+static int g_bg_wait;              /* this pass has no picture yet, one is on its way: the place's name waits for it */
 static Thread g_bg_thread;
 static char g_bg_core_name[16] = "-"; /* where the loader runs, for the log line */
 static LightEvent g_bg_ev;
@@ -178,9 +183,8 @@ static Froggy *g_frog;              /* NULL: off (the test key, or the model cou
 static C3D_Tex g_frog_tex[FROG_NTEX];
 static int g_frog_ntex;             /* textures made (the first g_frog_ntex) */
 static FrogVert *g_frog_vbo;        /* in the pass's arena */
-static int g_frog_live, g_frog_drawn; /* shown now (the scene, Pictures on); this pass drew him */
+static int g_frog_live, g_frog_drawn; /* shown now (his scene, Pictures On or Off); this pass drew him */
 static int g_frog_scene;            /* froggy_scene's FROG_* while live: Sand Hill (the tone) or Big's stage (the picture) */
-static u32 g_frog_drawn_step = ~0u; /* on Big's stages: the pose the last pass drew (~0u: none yet) */
 static int g_bt_depth;              /* the target was made with his depth buffer */
 u32 g_bot_why_frog;                 /* bottom frames drawn because he is shown */
 u64 g_frog_ticks;                   /* CPU time of his part of the bottom passes (in botms): the transform and the
@@ -192,7 +196,8 @@ u32 bottom_c3d_extra_words(void) { return g_frog_live ? 2048u : 0u; }
 /* ---- place name caption (core bottom_place_name, bottom_caption_glyphs; config bottom_names) ----
  * The game's subtitle font as a 512x128 A8 texture (64 KB of linear memory), built once from main RAM
  * when the first caption is due; bilinear, so the 0.625 scale stays smooth. If its table does not
- * check out, the 3DS system font (bottom_ui_init) stands in. Drawn after the HUD, before the fps. */
+ * check out, the 3DS system font (bottom_ui_init) stands in. Drawn after the HUD, before the fps, under the
+ * game's fades (bottom_c3d_over), and only together with the place's picture (g_bg_wait). */
 #define CAP_VERTS (6 * CAP_MAX * 6) /* 5 shadow copies and the text */
 static UiVert *g_cap_vbo;
 static C3D_Tex g_cap_tex;
@@ -322,6 +327,18 @@ static void bg_thread_fn(void *arg) {
     }
 }
 
+/* A slot's texture (256 KB of linear memory), black until its first picture is loaded. 1 = the slot has one. */
+static int bg_tex_make(BgSlot *b) {
+    if (b->alloc) return 1;
+    if (!C3D_TexInit(&b->tex, BG_TEX_W, BG_TEX_H, GPU_RGB565)) return 0;
+    memset(b->tex.data, 0, b->tex.size);
+    c3d_flush(b->tex.data, b->tex.size);
+    C3D_TexSetFilter(&b->tex, GPU_NEAREST, GPU_NEAREST);
+    C3D_TexSetWrap(&b->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    b->alloc = 1;
+    return 1;
+}
+
 #define BG_CORE1_PCT 25 /* the app's CPU-time share of core 1 if nothing set one (main.c CORE1_BASE_PCT) */
 static int bg_init(void) {
     if (!g_bg_files) return 0; /* bg_scan ran first */
@@ -364,7 +381,13 @@ static int bg_init(void) {
     }
     if (core == -2) snprintf(g_bg_core_name, sizeof g_bg_core_name, "default core");
     else snprintf(g_bg_core_name, sizeof g_bg_core_name, "core %d", core);
-    return g_bg_thread != NULL;
+    if (!g_bg_thread) return 0;
+    /* Both textures now, while tens of MB are free. Made at the first picture and at the second different one, they
+     * could meet a moment in play without a free block of 256 KB, and the player's pictures went off for the session.
+     * bg_service tries once more for a slot that got none here. */
+    for (int s = 0; s < BG_SLOTS; s++)
+        if (!bg_tex_make(&g_bgs[s])) hwlog_printf("bottom: picture texture %d (256 KB of linear memory) not made at the start\n", s);
+    return 1;
 }
 
 static void bg_exit(void) {
@@ -379,17 +402,36 @@ static void bg_exit(void) {
         if (g_bgs[s].alloc) C3D_TexDelete(&g_bgs[s].tex);
         memset(&g_bgs[s], 0, sizeof g_bgs[s]);
         g_bg_seen[s] = BG_EMPTY;
+        g_bg_seen_id[s] = 0;
     }
     g_bg_want = BG_ID_NONE;
+}
+
+/* 1 when a load began or ended since the last call, so the bottom screen has to be drawn again. Both the slot's state
+ * and its picture count: a load that begins in a pass and ends before the next present leaves the slot as ready as it
+ * was with the picture before, and only the picture's number tells (without it the new place's picture and name stayed
+ * away until something else on this screen changed). id is this thread's own (bg_service). */
+static int bg_news(void) {
+    int news = 0;
+    for (int s = 0; s < BG_SLOTS; s++) {
+        const int st = __atomic_load_n(&g_bgs[s].state, __ATOMIC_ACQUIRE), id = g_bgs[s].id;
+        if (st == g_bg_seen[s] && id == g_bg_seen_id[s]) continue;
+        g_bg_seen[s] = st;
+        g_bg_seen_id[s] = id;
+        news = 1;
+    }
+    return news;
 }
 
 /* Inside a bottom pass, after C3D_FrameBegin: the GPU has finished every
  * earlier frame, so a slot this pass does not draw may be refilled. Returns
  * the slot to draw (-1: black). If the wanted picture is in no slot (and no
  * load runs), the least recently drawn slot is refilled; until it is ready
- * the last picture drawn stays. */
+ * neither the former place's picture nor the new place's name is shown
+ * (g_bg_wait): the two come together. */
 static int bg_service(void) {
     int want = g_bg_want;
+    g_bg_wait = 0;
     if (!g_bg_on || want == BG_ID_NONE) return -1;
     int have = -1, busy = 0;
     for (int s = 0; s < BG_SLOTS; s++) {
@@ -407,17 +449,10 @@ static int bg_service(void) {
             if (__atomic_load_n(&g_bgs[s].state, __ATOMIC_ACQUIRE) != BG_READY) v = s;
         if (v < 0) v = g_bgs[0].used <= g_bgs[1].used ? 0 : 1;
         BgSlot *b = &g_bgs[v];
-        if (!b->alloc) {
-            if (!C3D_TexInit(&b->tex, BG_TEX_W, BG_TEX_H, GPU_RGB565)) {
-                hwlog_printf("bottom: picture texture (256 KB of linear memory) failed: pictures off\n");
-                g_bg_on = 0;
-                return -1;
-            }
-            memset(b->tex.data, 0, b->tex.size);
-            c3d_flush(b->tex.data, b->tex.size);
-            C3D_TexSetFilter(&b->tex, GPU_NEAREST, GPU_NEAREST);
-            C3D_TexSetWrap(&b->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-            b->alloc = 1;
+        if (!bg_tex_make(b)) {
+            hwlog_printf("bottom: picture texture (256 KB of linear memory) failed: pictures off\n");
+            g_bg_on = 0;
+            return -1;
         }
         b->id = want;
         b->used = 0;
@@ -425,12 +460,8 @@ static int bg_service(void) {
         __atomic_store_n(&g_bg_req, v, __ATOMIC_RELEASE);
         LightEvent_Signal(&g_bg_ev);
     }
-    int best = -1; /* meanwhile: the picture drawn last */
-    for (int s = 0; s < BG_SLOTS; s++)
-        if (__atomic_load_n(&g_bgs[s].state, __ATOMIC_ACQUIRE) == BG_READY && g_bgs[s].used &&
-            (best < 0 || g_bgs[s].used > g_bgs[best].used))
-            best = s;
-    return best;
+    g_bg_wait = 1;
+    return -1;
 }
 
 /* The bar's atlas as an RGBA8 texture (64 KB of linear memory). */
@@ -490,7 +521,6 @@ static void frog_exit(void) {
     g_frog = NULL;
     g_frog_vbo = NULL;
     g_frog_live = g_frog_drawn = g_frog_scene = 0;
-    g_frog_drawn_step = ~0u;
 }
 
 int bottom_c3d_init(void) {
@@ -671,6 +701,21 @@ int bottom_c3d_live(void) { return g_live; }
 int bottom_c3d_game_bg(void) { return g_live && g_cfg.bottom_bg > 0 && !(g_bg_on && g_bg_have_def); }
 void bottom_c3d_invalidate(void) { g_dirty = 1; }
 
+/* A pass drawn before its picture's turn (pvr_c3d.c "drawn early, shown in turn"). While it waits, the screen has not seen
+ * what the pass drew (a new place's picture, a text), so it wants a frame of its own after the usual wait, as if nothing
+ * had been drawn. */
+C3D_RenderTarget *bottom_c3d_hold(void) {
+    if (!g_bt || !g_bt->used) return NULL;
+    g_bt->used = false;
+    g_unshown = g_bt_ahead = 1;
+    return g_bt;
+}
+void bottom_c3d_hold_end(int shown) {
+    g_unshown = 0;
+    if (shown) g_bt_ahead = 0;
+    else g_dirty = 1;
+}
+
 /* The part of the fps line t that is drawn: all of it, or with config bottom_fps 0 the warning before the count
  * (main.c writes "[warning  ]NN.N fps"); its length. */
 static int text_shown_len(const char *t) {
@@ -702,6 +747,9 @@ void bottom_c3d_set_fps(int on) {
 
 static int g_ui_show; /* the system-font picture replaces the HUD (bottom_ui_show) */
 
+/* What a frame of its own must bring at the next present: the Menu's picture, a status line. */
+int bottom_c3d_wants_now(void) { return g_live && (g_ui_show || (g_dirty && g_line_now)); }
+
 int bottom_c3d_wants_frame(int top, int hud, u32 key, u32 key_tex) {
     if (!g_live) return 0;
     if (g_ui_show) return g_dirty; /* the game is paused: draw a changed picture at once, even alone */
@@ -722,10 +770,8 @@ int bottom_c3d_wants_frame(int top, int hud, u32 key, u32 key_tex) {
             g_bot_why_dirty++;
             return 1;
         }
-        /* he turns: on Sand Hill every top picture redraws the bottom, on Big's stages a top picture whose pose
-         * (FROG_BIG_STEPS a turn) differs from the one drawn; never a bottom-only frame for him */
-        if (g_frog_live &&
-            (g_frog_scene != FROG_BIG_STAGE || froggy_step(osGetTime(), FROG_BIG_STEPS) != g_frog_drawn_step)) {
+        /* he turns: every top picture redraws the bottom while he shows; never a bottom-only frame for him */
+        if (g_frog_live) {
             g_bot_why_frog++;
             return 1;
         }
@@ -751,7 +797,7 @@ int bottom_c3d_wants_frame(int top, int hud, u32 key, u32 key_tex) {
      * bottom-only frame. That frame also comes for a held-back HUD change, so a stale HUD never stays long. */
     int pending = n > 0 && (!g_keys_valid ? g_had_hud || hud
                                            : hud != g_had_hud || (hud && (key != g_drawn_key || key_tex != g_drawn_key_tex)));
-    if (!(g_dirty || pending) || (++g_wait <= ALONE_AFTER && !g_line_now)) return 0;
+    if (!(g_dirty || pending || g_unshown) || (++g_wait <= ALONE_AFTER && !g_line_now)) return 0;
     if (g_dirty) g_bot_why_dirty++;
     else if (!g_keys_valid || hud != g_had_hud || key != g_drawn_key) g_bot_why_key++;
     else g_bot_why_tex++;
@@ -854,14 +900,12 @@ void bottom_c3d_label(const char *s, float x, float y, float scale) {
 
 void bottom_c3d_frame(void) {
     if (!g_live) return;
-    {   /* Froggy: Sand Hill, or Big's stage as Big (froggy_scene), with Pictures on (the Settings row) */
+    {   /* Froggy: Sand Hill, or Big's stage as Big (froggy_scene), with Pictures On and Off (the Settings row) */
         s32 lv, act;
-        int sc = g_frog && g_cfg.bottom_bg > 0 && bottom_scene(&lv, &act) ? froggy_scene(lv, act, bottom_character())
-                                                                          : FROG_NONE;
+        int sc = g_frog && bottom_scene(&lv, &act) ? froggy_scene(lv, act, bottom_character()) : FROG_NONE;
         if (sc != g_frog_scene) {
             g_frog_scene = sc;
             g_frog_live = sc != FROG_NONE;
-            g_frog_drawn_step = ~0u;
             g_dirty = 1;
         }
     }
@@ -872,13 +916,7 @@ void bottom_c3d_frame(void) {
             g_bg_want = w;
             g_dirty = 1;
         }
-        for (int s = 0; s < BG_SLOTS; s++) { /* a load ended: draw again */
-            int st = __atomic_load_n(&g_bgs[s].state, __ATOMIC_ACQUIRE);
-            if (st != g_bg_seen[s]) {
-                g_bg_seen[s] = st;
-                g_dirty = 1;
-            }
-        }
+        if (bg_news()) g_dirty = 1;
     }
     if (g_cap_on) { /* the caption goes with the level's picture */
         s32 lv, act;
@@ -1047,15 +1085,9 @@ static void under_draw(int slot, int frog) {
  * test, no depth writes). Leaves the depth test and the alpha test off, texture stage 0 plain. */
 static void frog_draw(void) {
     u64 t0 = svcGetSystemTick();
-    u32 n;
-    if (g_frog_scene == FROG_BIG_STAGE) { /* his place on Big's stages, in steps */
-        const u64 ms = osGetTime();
-        f32 cx, cy, sz;
-        froggy_place(FROG_BIG_STAGE, &cx, &cy, &sz);
-        g_frog_drawn_step = froggy_step(ms, FROG_BIG_STEPS);
-        n = froggy_transform_at(g_frog, froggy_step_angle(ms, FROG_BIG_STEPS), cx, cy, sz, g_frog_vbo);
-    } else
-        n = froggy_transform(g_frog, froggy_angle(osGetTime()), g_frog_vbo);
+    f32 cx, cy, sz;
+    froggy_place(pvr_c3d_hud_on_bottom(), &cx, &cy, &sz);
+    u32 n = froggy_transform(g_frog, froggy_angle(osGetTime()), cx, cy, sz, g_frog_vbo);
     bflush(g_frog_vbo, n * (u32)sizeof(FrogVert));
     C3D_BindProgram(&g_ui_prog);
     g_frog_drawn = 1;
@@ -1125,7 +1157,7 @@ typedef struct UiList {
 
 #define UI_MENU_GLYPHS 640
 #define UI_MENU_RECTS 48
-#define UI_BADGE_GLYPHS 40
+#define UI_BADGE_GLYPHS BADGE_GLYPHS /* both lines of the status line (badge_fit.h) */
 #define UI_BADGE_RECTS 2
 #define UI_CAP_GLYPHS (6 * CAP_MAX) /* the caption in the system font (its stand-in), with the shadow copies */
 
@@ -1138,8 +1170,9 @@ static UiList g_ui_build, g_ui_shown, g_ui_badge, g_ui_cap;
 static TextVert *g_ui_tv;  /* linear: menu glyphs, then the badge's */
 static QuadVert *g_ui_qv;  /* linear: menu rectangles, then the badge's */
 static u8 *g_ui_done;      /* scratch: glyphs already emitted */
-static char g_badge_text[64];
+static char g_badge_text[BADGE_TEXT_MAX];
 static u32 g_badge_col;
+static int g_badge_in_dark; /* drawn over the game's fades: to be read while the rest of this screen is dark */
 
 static void ink_init(void);
 
@@ -1500,6 +1533,13 @@ const u8 *bottom_ui_capture(u32 *size) {
     C3D_SyncDisplayTransfer((u32 *)g_bt->frameBuf.colorBuf, GX_BUFFER_DIM(240, 320), (u32 *)lin, GX_BUFFER_DIM(240, 320),
                             DISPLAY_TRANSFER_FLAGS);
     GSPGPU_InvalidateDataCache(lin, 240 * 320 * 3);
+    const u8 *pic = lin;
+    if (g_bt_ahead) { /* the target holds a picture drawn before its turn: the screen's own buffer (as in bottom_fb_clear) */
+        gfxSetDoubleBuffering(GFX_BOTTOM, false);
+        pic = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+        gfxSetDoubleBuffering(GFX_BOTTOM, true);
+        GSPGPU_InvalidateDataCache(pic, 240 * 320 * 3);
+    }
     memset(bmp, 0, 54);
     bmp[0] = 'B'; bmp[1] = 'M';
 #define P32(o, v) (bmp[o] = (u8)(v), bmp[(o) + 1] = (u8)((v) >> 8), bmp[(o) + 2] = (u8)((v) >> 16), bmp[(o) + 3] = (u8)((v) >> 24))
@@ -1510,34 +1550,59 @@ const u8 *bottom_ui_capture(u32 *size) {
     u8 *d = bmp + 54;
     for (u32 r = 0; r < h; r++)
         for (u32 x = 0; x < w; x++, d += 3) {
-            const u8 *s = lin + (x * 240 + r) * 3;
+            const u8 *s = pic + (x * 240 + r) * 3;
             d[0] = s[0]; d[1] = s[1]; d[2] = s[2];
         }
     *size = 54 + img;
     return bmp;
 }
 
-void bottom_ui_badge(const char *s, u32 rgba) {
+/* badge_split's width: the first n bytes of s at the scale *ctx, by the real font */
+static float badge_width_ui(const char *s, int n, void *ctx) {
+    char b[BADGE_TEXT_MAX];
+    snprintf(b, sizeof b, "%.*s", n, s);
+    return bottom_ui_measure(b, *(const float *)ctx);
+}
+
+void bottom_ui_badge(const char *s, u32 rgba, int in_dark) {
     if (!g_ui_ok) return;
     if (!s) s = "";
+    g_badge_in_dark = in_dark; /* goes with the text: the same line has the same answer */
     if (strcmp(s, g_badge_text) || rgba != g_badge_col) {
         snprintf(g_badge_text, sizeof g_badge_text, "%s", s);
         g_badge_col = rgba;
         ui_list_clear(&g_ui_badge);
-        if (s[0]) { /* a pill right-aligned above the fps line */
-            const float h = 18.0f, pad = 7.0f;
-            float sc = 0.55f, w = bottom_ui_measure(s, sc), x1 = 320.0f - UI_MARGIN, y1 = 240.0f - UI_MARGIN - 8.0f * UI_SCALE - 4.0f;
-            const float room = 320.0f - 2.0f * UI_MARGIN - 2.0f * pad; /* the guard: never wider than the screen */
-            if (w > room) {
-                static int said;
-                if (!said++) hwlog_printf("bottom: the status line \"%s\" is wider than the bottom screen: drawn smaller\n", s);
-                sc *= room / w;
-                w = bottom_ui_measure(s, sc);
+        if (s[0]) { /* a pill right-aligned above the fps line: one line, or two (badge_fit.h: every sentence whole) */
+            const float h1 = 18.0f, pitch = 14.0f, pad = 7.0f;
+            float sc = 0.55f, x1 = 320.0f - UI_MARGIN, y1 = 240.0f - UI_MARGIN - 8.0f * UI_SCALE - 4.0f;
+            const float room = 320.0f - 2.0f * UI_MARGIN - 2.0f * pad; /* never wider than the screen */
+            char ln[2][BADGE_TEXT_MAX];
+            int nl = 1, k = badge_split(s, room, badge_width_ui, &sc);
+            if (k >= 0) { /* two lines at the same size, broken at the space that leaves the longer one narrowest */
+                snprintf(ln[0], sizeof ln[0], "%.*s", k, s);
+                snprintf(ln[1], sizeof ln[1], "%s", s + k + 1);
+                nl = 2;
+            } else snprintf(ln[0], sizeof ln[0], "%s", s);
+            float w = 0.0f;
+            for (int i = 0; i < nl; i++) {
+                float wi = bottom_ui_measure(ln[i], sc);
+                if (wi > w) w = wi;
             }
+            if (w > room) { /* the last resort: still wider than the screen (no space to break at, or a long half) */
+                static int said;
+                if (!said++) hwlog_printf("bottom: the status line \"%s\" is wider than the bottom screen in %d line%s: drawn smaller\n",
+                                          s, nl, nl > 1 ? "s" : "");
+                sc *= room / w;
+                w = room;
+            }
+            const float h = h1 + (float)(nl - 1) * pitch;
             float x0 = x1 - w - 2.0f * pad, y0 = y1 - h;
             list_rect(&g_ui_badge, x0, y0, x1, y1, 0x101828E0u, 0x0A101CE0u);
             list_rect(&g_ui_badge, x0, y0, x0 + 3.0f, y1, rgba | 0xFFu, rgba | 0xFFu);
-            list_text(&g_ui_badge, x0 + pad + 1.0f, y0 + h * 0.5f + bottom_ui_cap_height(sc) * 0.5f, s, sc, rgba, 0);
+            for (int i = 0; i < nl; i++)
+                list_text(&g_ui_badge, x0 + pad + 1.0f, y0 + h1 * 0.5f + (float)i * pitch + bottom_ui_cap_height(sc) * 0.5f,
+                          ln[i], sc, rgba, 0);
+            if (g_ui_badge.overflow) hwlog_printf("bottom: the status line \"%s\" lost glyphs (list full)\n", s);
         }
         g_dirty = 1;
         g_line_now = 1;
@@ -1680,7 +1745,7 @@ static void cap_font_init(void) {
 
 /* After the HUD: the caption with its soft shadow, raised a line if the fps text reaches it. */
 static void caption_draw(void) {
-    if (!g_cap_on || !g_cap_name) return;
+    if (!g_cap_on || !g_cap_name || g_bg_wait) return;
     float fps_x = text_x(); /* 320 with the counter hidden and no warning: no room to make */
     if (g_cap_font < 0) { /* the system font */
         if (!g_ui_ok || !g_sf_ok) return;
@@ -1744,12 +1809,28 @@ static void caption_draw(void) {
     }
 }
 
-void bottom_c3d_draw(void (*hud_cb)(void), int hud) {
+static void badge_draw(void) {
+    if (g_ui_ok && g_ui_badge.nr) ui_list_draw(&g_ui_badge, g_ui_tv + UI_MENU_GLYPHS * 6, g_ui_qv + UI_MENU_RECTS * 6);
+}
+
+static int g_over_todo, g_over_dark; /* this pass still has to draw them; it shows nothing of a place */
+void bottom_c3d_over(void) {
+    if (!g_over_todo) return;
+    g_over_todo = 0;
+    if (!g_over_dark) caption_draw();
+    if (!g_badge_in_dark) badge_draw();
+    text_draw();
+}
+
+void bottom_c3d_draw(void (*hud_cb)(void), int hud, int dark) {
     /* with Froggy shown: the depth for him, and on Sand Hill his tone instead of black (the picture is not wanted
-     * there); on Big's stages black under the picture, as without him */
-    if (g_frog_live)
+     * there; with Pictures Off black); on Big's stages black under the picture, as without him */
+    dark = dark && !g_ui_show;
+    g_unshown = g_bt_ahead = 0;
+    if (g_frog_live && !dark)
         C3D_RenderTargetClear(g_bt, C3D_CLEAR_ALL,
-                              g_frog_scene == FROG_SAND_HILL ? (FROG_BG_RGB << 8) | 0xFFu : BOTTOM_CLEAR, 0);
+                              g_frog_scene == FROG_SAND_HILL && g_cfg.bottom_bg > 0 ? (FROG_BG_RGB << 8) | 0xFFu
+                                                                                    : BOTTOM_CLEAR, 0);
     else C3D_RenderTargetClear(g_bt, C3D_CLEAR_COLOR, BOTTOM_CLEAR, 0);
     g_frog_drawn = 0;
     C3D_FrameDrawOn(g_bt);
@@ -1770,12 +1851,16 @@ void bottom_c3d_draw(void (*hud_cb)(void), int hud) {
         bflush_commit();
         return;
     }
-    if (g_frog_scene == FROG_SAND_HILL) frog_draw(); /* over the tone, under the bar and the HUD */
-    under_draw(bg_service(), g_frog_scene == FROG_BIG_STAGE); /* Big's stages: over the picture, under the bar */
+    const int slot = bg_service(); /* also in the dark: the new place's picture is fetched meanwhile */
+    if (!dark) {
+        if (g_frog_scene == FROG_SAND_HILL) frog_draw(); /* over the tone, under the bar and the HUD */
+        under_draw(slot, g_frog_scene == FROG_BIG_STAGE); /* Big's stages: over the picture, under the bar */
+    } else g_under_bound = 0;
+    g_over_todo = 1;
+    g_over_dark = dark;
     if (hud_cb) hud_cb();
-    caption_draw();
-    if (g_ui_ok && g_ui_badge.nr) ui_list_draw(&g_ui_badge, g_ui_tv + UI_MENU_GLYPHS * 6, g_ui_qv + UI_MENU_RECTS * 6);
-    text_draw();
+    bottom_c3d_over(); /* unless hud_cb did, under a fade */
+    if (g_badge_in_dark) badge_draw();
     g_had_hud = hud && hud_cb;
     g_drawn_key = g_had_hud ? g_cur_key : 0;
     g_drawn_key_tex = g_had_hud ? g_cur_key_tex : 0;

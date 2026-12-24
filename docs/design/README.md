@@ -12,6 +12,7 @@ How each part works; the overview is [ARCHITECTURE.md](../ARCHITECTURE.md).
 - [recompiler-blocks.md](recompiler-blocks.md): the block model and the v2 generator.
 - [threaded-tier.md](threaded-tier.md): compact code for everything cold; the 3DS size limits.
 - [function-tier.md](function-tier.md): hot guest functions as single C functions.
+- [whole-functions.md](whole-functions.md): routines of the game in one piece, with their loops and calls.
 - [address-groups.md](address-groups.md): one RAM test per base value per block.
 - [register-saves.md](register-saves.md): generated code without callee-saved registers.
 - [fixed-tables.md](fixed-tables.md): tables at fixed addresses; the CPU struct's layout.
@@ -19,6 +20,7 @@ How each part works; the overview is [ARCHITECTURE.md](../ARCHITECTURE.md).
 - [native-sets.md](native-sets.md): the native sets and their switches.
 - [natives.md](natives.md): the natives' rules and each set in detail.
 - [hot-cold-split.md](hot-cold-split.md): rare paths out of the hot text.
+- [code-order.md](code-order.md): the order inside and between the functions, by counts from the game.
 - [link-order.md](link-order.md): hot-first order of the generated functions.
 - [hand-written-layout.md](hand-written-layout.md): the hand-written code's flags and order.
 - [3ds-performance.md](3ds-performance.md): measuring, scene maps, texture and GPU paths.
@@ -31,3 +33,4 @@ How each part works; the overview is [ARCHITECTURE.md](../ARCHITECTURE.md).
 - [scene-skip.md](scene-skip.md): skipping cutscenes and movies with START.
 - [fps60.md](fps60.md): the 60 fps option (PC checks only).
 - [gpu-ab.md](gpu-ab.md): measuring GPU costs on a console.
+- [update-notes.md](update-notes.md): the update notice's "what is new" points.

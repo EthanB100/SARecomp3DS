@@ -103,7 +103,7 @@ int cold_prepare(const char *gdi_path, const ColdOpts *o, ColdFieldFn each, void
         h = (h ^ w) * 16777619u;
     }
     if (r->boot_size != GAMEID_1ST_SIZE || h != GAMEID_1ST_FNV) {
-        dc_log("prepare: %s is not PAL v1.003's (size %u, fnv %08X; expected %u, %08X)\n", r->boot_name,
+        dc_log("prepare: %s is not the European release's (size %u, fnv %08X; expected %u, %08X)\n", r->boot_name,
                (unsigned)r->boot_size, (unsigned)h, (unsigned)GAMEID_1ST_SIZE, (unsigned)GAMEID_1ST_FNV);
         return 0;
     }

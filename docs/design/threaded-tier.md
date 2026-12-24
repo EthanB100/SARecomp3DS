@@ -52,7 +52,7 @@ empty the front cache.
 ## Two limits on the 3DS
 
 The image must end below `0x04000000`, the end of the code region; `source/platform/3ds/image_limit.ld` fails any link
-past it and `ciainfo.py` checks a CIA. The emulated RAM is therefore mapped at `0x08000000`, not in `.bss`
+past it and `ciainfo.py` checks a CIA. The emulated RAM is therefore mapped in the heap area, not in `.bss`
 ([real-hardware.md](real-hardware.md)).
 
 The limit that binds is the 124 MB mode's commit limit: every KiB of code is a KiB less linear memory for textures.

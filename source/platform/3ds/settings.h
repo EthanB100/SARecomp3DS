@@ -1,18 +1,19 @@
 /* The play app's settings file, sdmc:/3ds/sarecomp/settings.txt (settings.c): the keys the Menu's Settings pages
  * and the first-start question set, read at boot after config.txt (hwsys.c hw_config_load) so that they win over
- * it. Only the keys of the table below (20; 24 in the 3D game) are taken from the file; any other key is ignored
- * and named in the log, and the next save drops it (so do the keys of earlier versions: hud_layout, skip_cutscenes,
- * skip_movies). The file is written whole, from the main thread, inside the paused menu: settings.tmp,
- * read back, settings.txt deleted, settings.tmp renamed. Its last line is "# end"; a file without it is ignored
- * (and kept as settings.old by the next save). config.txt is never written.
+ * it. Only the keys of the table below (21) are taken from the file; any other key is ignored and named in the log,
+ * and the next save drops it (so do the keys of earlier versions: hud_layout, skip_cutscenes, skip_movies, the
+ * stereo, stereo_depth, stereo_pop and stereo_look of the separate 3D game of 0.2.0-3d and of test builds, and the
+ * top800 of test builds: the 800-dot picture follows the 3D slider, it is no choice). The file
+ * is written whole, from the main thread, inside the paused menu: settings.tmp, read back, settings.txt deleted, settings.tmp renamed. Its last
+ * line is "# end"; a file without it is ignored (and kept as settings.old by the next save). config.txt is never
+ * written.
  *
  * Two halves. The table, the "set here" model, the parse of a file held in memory and the writer of its text
  * need no 3DS call (tests/settings_check.c compiles settings.c with -DSETTINGS_NO_3DS). The SD card, the
  * HwConfig fields and the boot log line sit in the 3DS half. On the 3DS the file is compiled only where
  * SETTINGS_ON (hw.h): the play app, not its benchmark builds.
  * Values are the HwConfig encodings (hw.h): hud 0 bottom 1 top 2 off, aspect 1 stretch 0 4:3, audio_clock
- * 1 real 0 emulated (-1: config.txt has no line), ssaa -1 auto, stereo_depth 1..4, stereo_pop 0, 25 or 50, and
- * so on. */
+ * 1 real 0 emulated (-1: config.txt has no line), ssaa -1 auto, and so on. */
 #pragma once
 
 enum {
@@ -36,17 +37,17 @@ enum {
     SK_KEEP_SPEED, /* the 18th: "Keep game speed" (hw.h keep_speed) */
     SK_TAILS_FOLLOWS, /* the 19th: "Tails follows Sonic" (hw.h tails_follows) */
     SK_VIDEO, /* the 20th: "Video mode" (hw.h video: 0 = 60, 1 = 50 here; the file's words are 60 and 50) */
-#ifdef SA_3D
-    /* the 3D build's four (docs/design/stereo-3d.md): main's table plus these, so that its keys
-     * follow main's */
-    SK_STEREO,
-    SK_STEREO_DEPTH,
-    SK_STEREO_POP,
-    SK_STEREO_LOOK, /* where the glass sits: 0 fixed, 1 by the kind of scene, 2 following the character */
-#endif /* SA_3D */
+    SK_UPDATE_CHECK, /* the 21st: "Check for updates" (hw.h update_check; update.c) */
     SK_COUNT
 };
 
+/* settings_boot_log's line: every key set, each with its value and config.txt's ("default" when that is outside the
+ * table), " key=value(config value)"; tests/settings_check.c checks that the longest possible line fits. The log
+ * itself cuts a line at HWLOG_LINE_MAX (767), so a key that would take the line past SETTINGS_LOG_CHUNK starts a
+ * second line ("keys (continued):"), leaving room for the ending "; log= line in settings.txt" (the separate 3D game's 25
+ * keys of earlier versions needed it; a table that grows may again). */
+#define SETTINGS_LOG_CHUNK 727
+#define SETTINGS_LOG_LINE 704
 #define SETTINGS_FILE_MAX 2048  /* the largest file read or written, in bytes (the full table needs about 400) */
 #define SETTINGS_LINE_MAX 120   /* longer lines are skipped (and counted) */
 #define SETTINGS_PAIRS_MAX 48   /* key lines kept per file; later ones are dropped */
@@ -58,14 +59,18 @@ enum {
 #define SETTINGS_RC_UNREAD 3    /* settings.txt (or, without it, settings.tmp) could not be read: never replaced */
 
 /* ---- the table (no 3DS) ---- */
+/* When a change of a key takes effect (the table's own column, so that the Menu's rows and the "N changed" marks
+ * read it from one place; tests/settings_check.c fails a key without one): at once; when the Menu closes; at the
+ * next start; at once when what On needs was made at boot, else On at the next start (Off always at once). */
+enum { SETTINGS_APPLY_NONE, SETTINGS_APPLY_LIVE, SETTINGS_APPLY_CLOSE, SETTINGS_APPLY_NEXT, SETTINGS_APPLY_LIVEIF };
+int settings_apply(int id);                  /* SETTINGS_APPLY_*; NONE for a bad id */
 int settings_key_id(const char *key);        /* the id of a key name (any case), -1 if not in the table */
 const char *settings_key_name(int id);       /* "hud", ...; NULL for a bad id */
 int settings_min(int id);                    /* the values a key takes in the file: min..max */
 int settings_max(int id);
-/* the menu's step for a row without options (10 for bottom_dim, else 1); stereo_pop's 25 is its grid for
- * settings_valid (its row lists the three values) */
+/* the menu's step for a row without options (10 for bottom_dim, else 1) */
 int settings_step(int id);
-/* 1 if min <= v <= max; for stereo_pop also on its steps (0, 25, 50: the only values it takes) */
+/* 1 if min <= v <= max */
 int settings_valid(int id, int v);
 /* The value in the parser's own words (hud=top, aspect=4:3, hud_gauge=center, bottom_dim=60, ...), for the file
  * and for the ui: lines. Returns buf. */
@@ -105,6 +110,11 @@ int settings_changed_now(int id);                 /* the wanted value differs fr
                                                    * log the next start gets; record: on or off) */
 int settings_launch_value(int id);                /* the launch's start (Supersampling's row compares its effect) */
 int settings_count_changed_now(void);             /* keys changed this launch (the test's; the menu counts rows) */
+/* The player leaves the Settings pages (back to the Menu's first page, or the Menu closes): a change already in
+ * effect is no longer marked, one that waits for the next start stays marked until that start. By the table's apply
+ * column: LIVE and CLOSE keys take their wanted value as their new start; NEXT keys never; LIVEIF keys when the
+ * wanted value is Off or waits(id) is 0 (waits: On would wait for the next start; NULL: never waits). */
+void settings_marks_settle(int (*waits)(int id));
 int settings_count_set(void);                     /* keys set here, log included */
 int settings_count_resettable(void);              /* keys set here but log: Reset is disabled at 0 */
 /* Sets a key (an invalid value is refused: -1, nothing changes; else 0). A value equal to config.txt's removes
