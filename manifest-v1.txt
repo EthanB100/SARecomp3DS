@@ -1,6 +1,10 @@
 sarecomp3ds-update 1 release
-seq 2
-game sarecomp3ds 0.2.0 37645760 4c3dbaf95feb753c6357159b6a8367b79136165a3fa0f62d6e40aae91a65cba1 v0.2.0/sarecomp3ds.cia
+seq 3
+game sarecomp3ds 0.5.0 37920192 7aecff63363ffe84add653f6650036314de0431b906015f458bd9f7003848512 v0.5.0/sarecomp3ds.cia
 game sarecomp3ds-3d 0.2.0 37703104 add19bd28a79c231d48abd6fe965ab258945c00e083b469e3d614dd516d551bd v0.2.0-3d/sarecomp3ds-3d.cia
+point sarecomp3ds Much faster in general
+point sarecomp3ds 3D with the 3D slider, in the one game
+point sarecomp3ds 800 pixels across while the 3D slider is down
+point sarecomp3ds Item box picture no longer blurred in Speed Highway
 end
-sig k1 2b3Ba0nQpQWJywDQe2Y3cs+kXLT94QIHX3jXnqGwtFMPUCIsAR06y376xkCcJPNIIfcgdTVNUQWk8a/fMEcRBw==
+sig k1 qLTv27m9MX8BcrADRfs1+7q5Nq3lk/eUpJ+oshiZ0H1HendV6AzbBo0IBhx7CWMCockVP0vmUZwO96MpBOsnBg==
