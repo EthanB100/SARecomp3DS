@@ -201,8 +201,8 @@ scanning the README's QR code. Playing needs only your disc.
 
 - Sonic Adventure (the European release) on the New 3DS, from the boot movies through every story, not yet at full
   speed.
-- The game's own code through an interpreter, code recompiled from your disc and hand-written native blocks; the
-  game's own sound driver on an emulated ARM7 and AICA; the graphics redrawn with citro3d.
+- The game's own code through an interpreter, code recompiled from your disc and faster replacements for the hottest
+  loops; the game's own sound driver on an emulated ARM7 and AICA; the graphics redrawn with citro3d.
 - The first start prepares the game from your disc, once, and keeps the result on the SD card.
 - The bottom screen: the HUD, boss gauges, race displays, place names, your own picture per level; Froggy turns
   there on Sand Hill and in Big's stages.

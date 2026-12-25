@@ -2,7 +2,7 @@
 
 Sonic Adventure 3DS runs the Dreamcast game Sonic Adventure (the European disc, PAL) on the New Nintendo 3DS.
 It is not a port of the game's source: the 3DS runs the Dreamcast's own program through an SH-4 interpreter, code
-recompiled ahead of time from the disc, and hand-written replacements for the hottest loops. The game's own sound
+recompiled ahead of time from the disc, and faster replacements for the hottest loops. The game's own sound
 driver runs on an emulated sound chip, and its graphics are redrawn with citro3d.
 
 This is an unofficial homebrew project. The newest release on the
