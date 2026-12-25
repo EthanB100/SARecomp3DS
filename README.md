@@ -9,7 +9,9 @@ This is an unofficial homebrew project. The newest release on the
 [Releases page](https://github.com/EthanB100/sarecomp3ds/releases) has a ready-to-install `sarecomp3ds.cia`. You
 need your own disc to play. The repository itself holds source code only.
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it works.
+**New here?** Check [what you need](#what-you-need), then follow the [setup guide](#install). It has four steps.
+
+Curious how it works? See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## New in 0.5.0
 
@@ -27,12 +29,14 @@ update from inside the game. (You have the separate 3D version? See [3D](#3d).)
 
 ## What you need
 
-- A New 3DS, or a New 2DS XL (the project has not tried one), with custom firmware (Luma3DS) and FBI.
-- Your own Sonic Adventure disc, the European release (PAL, MK-5100050), copied into files: a `.gdi` and its tracks.
-  Neither the 3DS nor an ordinary PC drive can read the game off the disc.
-- About 1.3 GB free on the SD card, nearly all for those files.
+- **A New 3DS with custom firmware** (Luma3DS) and the installer app FBI. A New 2DS XL may work too, but we haven't
+  tried one. The original 3DS and 2DS are not supported.
+- **Your own copy of the European Sonic Adventure** (PAL, MK-5100050), as a `.gdi` file with its tracks. The 3DS can't
+  read the disc itself, and neither can an ordinary PC drive. Other releases of the game won't work, and neither will
+  other kinds of disc copies (`.cdi`, `.chd`, `.cue`).
+- **About 1.3 GB of free space** on your SD card. Nearly all of it is for the game's files.
 
-This project cannot help you get the game or a disc image, and closes requests for them.
+Please don't ask us for the game or a disc image. We can't help with that, and we close such requests.
 
 ## Status
 
@@ -86,30 +90,65 @@ Beyond running the Dreamcast game, the 3DS version has:
 
 ## Install
 
-1. Get `sarecomp3ds.cia`: download it from the [Releases page](https://github.com/EthanB100/sarecomp3ds/releases), or
-   let FBI fetch it (step 4).
-2. Copy your `.gdi` and its track files into `sdmc:/3ds/sarecomp/` on the SD card. Keep the track names the `.gdi`
-   lists.
-3. Sound needs `sdmc:/3ds/dspfirm.cdc`, dumped from your own console. If your card doesn't have it, run
-   [DSP1](https://github.com/zoogie/DSP1) once from the Homebrew Launcher.
-4. Copy the CIA anywhere on the SD card, select it in FBI and choose "Install CIA". Or, with the console online, open
-   FBI's "Remote Install", choose "Scan QR Code" and scan this code, which installs version 0.5.0:
+Already have version 0.2.0? Then you only need step 3 ([more](#coming-from-020)).
 
-   ![QR code that installs sarecomp3ds.cia, version 0.5.0](docs/install-qr.png)
-5. Start "Sonic Adventure" from the HOME Menu.
+### 1. Copy the game to your SD card
 
-The very first start prepares the game from your disc: the bottom screen says "Preparing the game from your disc"
-and counts up until it says "Ready". Leave the console on until then. The result is kept on the SD card as
-`sdmc:/3ds/sarecomp/postpal-main-ram.bin`, so later starts skip this.
+Put the SD card into your PC and open the folder `3ds` on it. Make a folder called `sarecomp` in there, if you don't
+have one yet. Then copy your `.gdi` file and **all** of its track files into it. Don't rename the tracks, and keep only
+one `.gdi` in the folder.
 
-At the first start the bottom screen also asks "Help improve the game?". "Yes" keeps a log on your SD card and sends it
-nowhere; you can change your answer later in the Menu (Settings, Log). Then the boot movies play.
+When you're done, it should look something like this (your file names may be different):
 
-Coming from 0.2.0, installing over it is all there is to do ([above](#coming-from-020)). The first start after it takes
-some seconds longer, once.
+```
+SD card
+└── 3ds
+    └── sarecomp
+        ├── game.gdi
+        ├── track01.bin
+        ├── track02.raw
+        ├── track03.bin
+        └── ... and every other track
+```
 
-To build the app yourself, or to change it, follow [docs/BUILDING.md](docs/BUILDING.md): one command,
-`tools/setup.sh`, on a Windows PC.
+In other places you'll see this folder written as `sdmc:/3ds/sarecomp/`. `sdmc:` is just the 3DS's name for the SD card.
+
+### 2. Make sure you'll have sound
+
+For sound, the game needs a file called `dspfirm.cdc` in the `3ds` folder. If you use other homebrew, it may already be
+there. If not, run [DSP1](https://github.com/zoogie/DSP1) once from the Homebrew Launcher, and it makes the file from
+your own console. Without it, the game is silent.
+
+### 3. Install the app
+
+Pick whichever is easier for you:
+
+- **With a QR code:** connect the 3DS to the internet and open FBI. Choose "Remote Install", then "Scan QR Code", and
+  scan this one. It installs version 0.5.0.
+
+  ![QR code that installs sarecomp3ds.cia, version 0.5.0](docs/install-qr.png)
+
+- **By hand:** download `sarecomp3ds.cia` from the [Releases page](https://github.com/EthanB100/sarecomp3ds/releases)
+  and copy it anywhere on your SD card. Then find it in FBI and choose "Install CIA".
+
+### 4. Start the game
+
+Open "Sonic Adventure" from the HOME Menu. The very first start takes longer, because the game prepares itself from your
+files. The bottom screen says "Preparing the game from your disc" and counts up. Leave the console on until it says
+"Ready". The result is kept on your SD card (as `postpal-main-ram.bin`), so later starts skip this.
+
+The bottom screen then asks "Help improve the game?". If you say "Yes", the game keeps a log on your SD card from the
+next start on. It is never sent anywhere, and you can change your mind later in the Menu (Settings, Log).
+
+After that the opening movies play, and you're in. Have fun!
+
+### Something not working?
+
+Look for the message you see under [Troubleshooting](#troubleshooting). If it isn't there, open an
+[issue](https://github.com/EthanB100/SARecomp3DS/issues) and tell us what happened. A log helps a lot:
+[docs/LOGS.md](docs/LOGS.md) explains how to make one.
+
+Want to build the app yourself, or change it? [docs/BUILDING.md](docs/BUILDING.md) shows how, on a Windows PC.
 
 ## 3D
 
@@ -152,11 +191,11 @@ quarter stronger than the old strongest step.
 | `Not enough memory` ... `Install and launch the CIA` | You started a `.3dsx`. Install the CIA. |
 | `This release needs a New 3DS.` | The Old 3DS and the original 2DS are not supported. |
 | `The console refused the memory at ...` | Restart the console, then start the game again. If it says so once more, open an issue with the whole message. |
-| `Update stopped` | The page says why. If the download stops every time, start the game again, hold SELECT and choose "Update to ...". If that fails too, install the new version by hand: its release page has the file and a QR code for FBI ([Install](#install), step 4). |
+| `Update stopped` | The page says why. If the download stops every time, start the game again, hold SELECT and choose "Update to ...". If that fails too, install the new version by hand: its release page has the file and a QR code for FBI ([Install](#install), step 3). |
 | `3D is switched off` | The last 3D picture was never finished, so 3D is off; the rest of the game is as before. The page says when 3D is tried again. Please open an issue ([docs/LOGS.md](docs/LOGS.md)). To let this version try again at once, delete `sdmc:/3ds/sarecomp/3d_check.txt`. |
 | `SAVE ERR` on the bottom screen | Your last save could not be written: the SD card is full or failing. The game tries again by itself for a few seconds. The save before it is kept. |
 | `NO SAVE` on the bottom screen | Your progress is not being saved: the tries after `SAVE ERR` are used up (your next save starts new ones), you chose to play without saving, or something else changed the save file while you played. Free some space on the SD card and start the game again. |
-| `Audio: off (no DSP firmware?)`, no sound | `sdmc:/3ds/dspfirm.cdc` is missing: run DSP1 (Install, step 3). |
+| `Audio: off (no DSP firmware?)`, no sound | `sdmc:/3ds/dspfirm.cdc` is missing: run DSP1 ([Install](#install), step 2). |
 
 For anything else, turn the log on and look at [docs/LOGS.md](docs/LOGS.md).
 
