@@ -5,24 +5,24 @@
 Less work for the same game, one game for flat and 3D, and updates from the game itself. Install it over 0.2.0: your
 save and settings stay. Earlier versions cannot tell you about updates.
 
-- **Speed.** On a New 3DS XL, along the hardware test's own route through five of the slowest acts, the main processor
-  needs on average about 36% less time for a picture than without this version's speed work: 34.0 ms instead of 56.3 in
-  Sky Deck 3, 25.5 instead of 36.1 in Final Egg 2, 17.6 instead of 26.8 in Speed Highway 3, 29.9 instead of 44.9 in
-  Windy Valley 1 and 29.4 instead of 51.6 in Windy Valley 2 ([docs/PERFORMANCE.md](docs/PERFORMANCE.md) says how this
-  was measured; full speed is 33.4 ms a picture, and play takes longer than this route). The game still does not run at
-  full speed everywhere. You see and play the same game, but by the game's own clock a change of level or section may
-  now and then end 1/60 of a second sooner. The figures here are of a test version of 24 December, before the last parts
-  of the speed work.
+- **Speed.** The game is much faster in general. At all 60 places timed across it in an emulator, an earlier build of
+  this version showed 7 to 44% more pictures a second than the game without this version's speed work. On a New 3DS XL,
+  along the hardware test's own route through five of the slowest acts, the main processor needs on average about 40%
+  less time for a picture than without this version's speed work: 30.6 ms instead of 56.3 in Sky Deck 3, 25.1 instead of
+  36.1 in Final Egg 2, 16.3 instead of 26.8 in Speed Highway 3, 27.4 instead of 44.9 in Windy Valley 1 and 27.1 instead
+  of 51.6 in Windy Valley 2 ([docs/PERFORMANCE.md](docs/PERFORMANCE.md) says how this was measured; full speed is 33.4
+  ms a picture, and play takes longer than this route). The game still does not run at full speed everywhere. You see
+  and play the same game, but by the game's own clock a change of level or section may now and then end 1/60 of a second
+  sooner.
 - **The last fight, Perfect Chaos,** no longer drops to half its speed in the seconds after each hit, when hundreds of
   small sprites are on the screen. In one whole fight on a New 3DS XL (with a test version of 24 December) its slowest
   second now shows about 20 pictures; before, it was 13 (30 is full speed).
-- **Less delay from a button to the picture:** about 16 ms on average in five slow acts (9 to 22), worked out from a
-  console's log and not yet measured on one. Each picture is drawn while the game works on the next one, instead of when
-  its turn on the screen comes. The same pictures are shown in the same order. `present_early=0` in `config.txt` turns
-  it off.
-- **A shorter start.** The film with the company's name begins about three and a half seconds sooner (3.4 in an
-  emulator; not yet measured on a console). The game shows a black picture for four seconds before it, and this version
-  does not wait them out. `start_wait=1` in `config.txt` brings the wait back.
+- **Less delay from a button to the picture:** about 16 ms on average in five slow acts (9 to 22), worked out from the
+  logs of two runs on a New 3DS XL. Each picture is drawn while the game works on the next one, instead of when its turn
+  on the screen comes. The same pictures are shown in the same order. `present_early=0` in `config.txt` turns it off.
+- **A shorter start.** The film with the company's name begins about 2.8 seconds sooner (measured on a New 3DS XL). The
+  game shows a black picture for four seconds before it, and this version does not wait them out. `start_wait=1` in
+  `config.txt` brings the wait back.
 - **3D in the one game, on the 3D slider.** On a console with a 3D screen the slider turns the top screen's 3D on and
   sets how deep it looks, from gentle just above its bottom (4.5 pixels per eye at infinity) to strongest at its top (15
   pixels; the strongest step of 0.2.0-3d was 12), in a straight line; all the way down the picture is flat. In Sky Chase
@@ -41,12 +41,11 @@ save and settings stay. Earlier versions cannot tell you about updates.
 - **The game looks for updates.** At each start it asks GitHub for one small signed file. If a newer version is out, a
   page says so once for each version, with up to four points on what changed (these are not yet seen on a console), and
   the Menu keeps a reminder for up to 14 days after the last answer that named it. The start does not wait for the
-  answer: the page comes when the answer does, as long as you are not playing yet (seen in an emulator, not yet on a
-  console); a film or a demo is not interrupted. Once you play, a short note points to the Menu instead, and the page
-  follows at the next start. If the check cannot run or finish, a short note says why. The game sends nothing about you
-  (GitHub sees your internet address, as for any web page), and with wireless off it does not connect. Settings > Game >
-  Check for updates turns the check off; Check now, below it, asks again (not yet seen on a console). More in the README
-  under "Privacy".
+  answer: the page comes when the answer does, as long as you are not playing yet; a film or a demo is not interrupted.
+  Once you play, a short note points to the Menu instead, and the page follows at the next start. If the check cannot
+  run or finish, a short note says why. The game sends nothing about you (GitHub sees your internet address, as for any
+  web page), and with wireless off it does not connect. Settings > Game > Check for updates turns the check off; Check
+  now, below it, asks again (not yet seen on a console). More in the README under "Privacy".
 - **Update now**, in the Menu and (when this start got an answer) on that page, downloads the new version from GitHub,
   installs it through the console's installer only if its size and SHA-256 are those in the signed file, and closes the
   game; you start it again from the HOME Menu. It does so only when you choose it, and only in the release CIA installed
@@ -63,8 +62,8 @@ save and settings stay. Earlier versions cannot tell you about updates.
 Smaller things:
 
 - The sound stops at once, with a short fade, when you open the Menu or the HOME Menu or close the lid, and fades in
-  again when you go on (not yet heard on a console). Before, the way back from the HOME Menu could begin with a crack,
-  and after a visit to the Menu a fifth of a second of the music was often missing.
+  again when you go on. Before, the way back from the HOME Menu could begin with a crack, and after a visit to the Menu
+  a fifth of a second of the music was often missing.
 - Froggy on Sand Hill and in Big's stages stays with Pictures Off too, over black (before, Off hid him). In Big's stages
   he is now as large as on Sand Hill and turns as smoothly (before, smaller and in 12 steps a second), and he turns
   about the middle of his body, in the middle of the screen or of the room the HUD leaves.
@@ -73,7 +72,7 @@ Smaller things:
   there without the rest.
 - In fights with a longer boss gauge (Chaos 2, 4 and 6 and Perfect Chaos, for example) the word "Target:" lay on the
   time on the bottom screen. There it now stands above the gauge's right end, and there is clear space between the gauge
-  and the time (the clear space not yet seen on a console).
+  and the time.
 - In Sky Chase the score and the Tornado's gauge now go where the rest of the HUD goes: to the bottom screen, or larger
   on the top one (not yet seen on a console). Before, they stayed small on the top screen, and the lives could lie on
   the gauge's name.

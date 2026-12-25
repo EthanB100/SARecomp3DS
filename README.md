@@ -1,8 +1,5 @@
 # Sonic Adventure 3DS
 
-> **0.5.0 is on its way.** This page already describes it. Until it is on the
-> [Releases page](https://github.com/EthanB100/sarecomp3ds/releases), the newest file there is 0.2.0.
-
 Sonic Adventure 3DS runs the Dreamcast game Sonic Adventure (the European disc, PAL) on the New Nintendo 3DS.
 It is not a port of the game's source: the 3DS runs the Dreamcast's own program through an SH-4 interpreter, code
 recompiled ahead of time from the disc, and hand-written replacements for the hottest loops. The game's own sound
@@ -16,10 +13,11 @@ need your own disc to play. The repository itself holds source code only.
 
 ## New in 0.5.0
 
-The game is much faster in five of its slowest acts and in the last fight. The top screen shows its full 800 pixels
-across instead of 400. Flat and 3D are one game now: 800 pixels while the 3D slider is all the way down, 3D when you
-push it up. And you can update from inside the game: it tells you when a new version is out, and "Update now" in the
-Menu downloads and installs it. [CHANGELOG.md](CHANGELOG.md) has the figures and the full list.
+The game is much faster in general: at all 60 places timed across it, an earlier build of this version showed 7 to 44%
+more pictures a second (in an emulator, against the game without this version's speed work). The top screen shows its
+full 800 pixels across instead of 400. Flat and 3D are one game now: 800 pixels while the 3D slider is all the way down,
+3D when you push it up. And you can update from inside the game: it tells you when a new version is out, and "Update
+now" in the Menu downloads and installs it. [CHANGELOG.md](CHANGELOG.md) has the figures and the full list.
 
 ## Coming from 0.2.0
 
@@ -45,9 +43,8 @@ a console.
 
 It does not run at full speed (30 fps) everywhere. In five of the slowest acts one person's play of a test version
 averaged 28 to 30 fps, with 20 in the slowest second; before 0.5.0 six of the slowest acts averaged about 20 fps in the
-hardware test. In those five 0.5.0's speed work takes on average about 36% off the main processor's time for a picture
-(measured on a New 3DS XL; [docs/PERFORMANCE.md](docs/PERFORMANCE.md) has the figures). The 36% is of a test version of
-24 December, before the last parts of the speed work.
+hardware test. In those five 0.5.0's speed work takes on average about 40% off the main processor's time for a picture
+(measured on a New 3DS XL; [docs/PERFORMANCE.md](docs/PERFORMANCE.md) has the figures).
 
 Known issues:
 
@@ -56,8 +53,6 @@ Known issues:
   found.
 - As Tails in Casinopolis the sound breaks up.
 - Speed Highway's turning panels make a loud, harsh sound.
-- Coming back from the HOME Menu while music plays, there was a short crack in the sound. This version fades the sound
-  there; whether the crack is gone is not yet heard on a console.
 - A few stray bright pixels show around leaves.
 - Not drawn yet: shadows (modifier volumes), vertex fog, render to texture.
 - Not emulated yet: the sound chip's DSP effects, LFO and filter.
@@ -98,9 +93,9 @@ Beyond running the Dreamcast game, the 3DS version has:
 3. Sound needs `sdmc:/3ds/dspfirm.cdc`, dumped from your own console. If your card doesn't have it, run
    [DSP1](https://github.com/zoogie/DSP1) once from the Homebrew Launcher.
 4. Copy the CIA anywhere on the SD card, select it in FBI and choose "Install CIA". Or, with the console online, open
-   FBI's "Remote Install", choose "Scan QR Code" and scan this code, which installs version 0.2.0 until 0.5.0 is out:
+   FBI's "Remote Install", choose "Scan QR Code" and scan this code, which installs version 0.5.0:
 
-   ![QR code that installs sarecomp3ds.cia, version 0.2.0](docs/install-qr.png)
+   ![QR code that installs sarecomp3ds.cia, version 0.5.0](docs/install-qr.png)
 5. Start "Sonic Adventure" from the HOME Menu.
 
 The very first start prepares the game from your disc: the bottom screen says "Preparing the game from your disc"
@@ -133,7 +128,8 @@ screen.
 In five heavy stages on a New 3DS XL, without Supersampling, the game ran on average about 5% slower with the slider at
 the top than with it all the way down (about 9% in Final Egg 2), and the 800 pixels cost on average about 1% against
 400. That was measured before most of 0.5.0's speed work. The rest of the game takes less time now, so the share of 3D is
-probably a little larger. [docs/design/stereo-3d.md](docs/design/stereo-3d.md) says how it works.
+probably a little larger. The most seen so far is in the fight with Chaos 4: about 19 fps in 3D and 25 without, in one
+fight. [docs/design/stereo-3d.md](docs/design/stereo-3d.md) says how it works.
 
 **If you have "Sonic Adventure 3D"** (0.2.0-3d, which cannot update itself): install Sonic Adventure 0.5.0 as above,
 start it once, then delete Sonic Adventure 3D in System Settings (Data Management > Nintendo 3DS > Software). Both use
@@ -232,13 +228,13 @@ now) to learn whether a newer version is out and, only when you choose Update no
   (the points are not yet seen on a console). A start that already shows the first-start question or the page "3D is
   switched off" leaves the page for a later one. While the check is On, the Menu keeps a reminder: from this start's
   answer, or for up to 14 days from an earlier one. The start does not wait for the answer: the page comes when the
-  answer does, as long as you are not playing yet (seen in an emulator, not yet on a console); a film or a demo is not
-  interrupted. Once you play, a short note points to the Menu instead, and the page follows at the next start. If that
-  start gets no answer before the title screen, the page has neither the points nor Update now; the Menu has Update now
-  as soon as the answer is there. If the check could not run or finish (no wireless connection, no answer, GitHub busy,
-  an answer that could not be read), a short note on the bottom screen says why, once; nothing has to be closed and the
-  start is not delayed. A reminder from an earlier start then stays. When you are up to date nothing is shown. The help
-  of Settings > Game > Check for updates and of Check now says how the last check went.
+  answer does, as long as you are not playing yet; a film or a demo is not interrupted. Once you play, a short note
+  points to the Menu instead, and the page follows at the next start. If that start gets no answer before the title
+  screen, the page has neither the points nor Update now; the Menu has Update now as soon as the answer is there. If the
+  check could not run or finish (no wireless connection, no answer, GitHub busy, an answer that could not be read), a
+  short note on the bottom screen says why, once; nothing has to be closed and the start is not delayed. A reminder from
+  an earlier start then stays. When you are up to date nothing is shown. The help of Settings > Game > Check for updates
+  and of Check now says how the last check went.
 - **Update now** (the release CIA, installed as a title): only when you choose it on that page or in the Menu, the
   game downloads the new version's release file from GitHub (github.com, which sends the download on to GitHub's file
   servers, `*.githubusercontent.com`), with the same kind of request and nothing else sent. It keeps the download in

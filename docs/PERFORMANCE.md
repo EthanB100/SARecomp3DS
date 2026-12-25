@@ -20,27 +20,26 @@ because the test waits for its sound, and the other cores then slow the main one
 
 The second part is `hidden_draw`, `whole`, `njclip`, `leaves`, the bits 8, 16 and 32 of `walkcf`, the bits 4, 8 and 16
 of `onepass`, the bits of `routines` from 64 up, `ndsp_core`, `fbvram`, and the order of the code inside the program's
-functions, which has no switch ([design/code-order.md](design/code-order.md)).
-What this page says of 0.5.0 was measured with its last test version, of 2026-12-24, which lacked the last parts:
+functions, which has no switch ([design/code-order.md](design/code-order.md)). What this page says of play with 0.5.0 is
+from logs of its last test version, of 2026-12-24, unless it says "0.5.0 itself". That version lacked the last parts:
 `offscreen`, the bit 8 of `njdraw`, the bit 16384 of `routines`, and main RAM at the address the game knows it by, which
-has no switch either ([design/fixed-tables.md](design/fixed-tables.md)).
-Here is the main processor's time for a
-picture in ms from replays of the same recording on the same console, as the test shows it and at 400 dots, so not to be
+has no switch either ([design/fixed-tables.md](design/fixed-tables.md)). Here is the main processor's time for a picture
+in ms from replays of the same recording on the same console, as the test shows it and at 400 dots, so not to be
 compared with the table above to the tenth. The first column is an older build without any of this work (2026-12-22).
 The middle three are a test version of 2026-12-24, which lacked the small sprites (the bits 4096 and 8192 of `routines`)
-and had 48 whole functions. The last is 0.5.0's last test version, the same day, with 78 of them. These four ran with
+and had 48 whole functions. The last is 0.5.0 itself, of 2026-12-25, with 78 of them. These four ran with
 `hidden_draw=0`, because only then can a replay compare the game's memory; it was right at all 26 checkpoints of each:
 
 | Act | Before | Old order of the code, `whole=0` | New order, `whole=0` | New order, `whole=1`, `stripidx=1` | 0.5.0 |
 |---|---|---|---|---|---|
-| Sky Deck 3 | 56.3 | 42.9 | 39.7 | 36.4 | 34.0 |
-| Final Egg 2 | 36.1 | 30.3 | 28.4 | 26.1 | 25.5 |
-| Speed Highway 3 | 26.8 | 21.3 | 19.9 | 18.5 | 17.6 |
-| Windy Valley 1 | 44.9 | 36.5 | 33.6 | 31.2 | 29.9 |
-| Windy Valley 2 | 51.6 | 40.3 | 37.1 | 33.2 | 29.4 |
+| Sky Deck 3 | 56.3 | 42.9 | 39.7 | 36.4 | 30.6 |
+| Final Egg 2 | 36.1 | 30.3 | 28.4 | 26.1 | 25.1 |
+| Speed Highway 3 | 26.8 | 21.3 | 19.9 | 18.5 | 16.3 |
+| Windy Valley 1 | 44.9 | 36.5 | 33.6 | 31.2 | 27.4 |
+| Windy Valley 2 | 51.6 | 40.3 | 37.1 | 33.2 | 27.1 |
 
-In the mean of the five acts 0.5.0 needs 27.3 ms instead of 43.1; with `hidden_draw` on, as the game has it, it should
-be a little less still. 79% of its pictures took no longer than the 33.4 ms of full speed, before it was 29%.
+In the mean of the five acts 0.5.0 needs 25.3 ms instead of 43.1; with `hidden_draw` on, as the game has it, it should
+be a little less still. 88% of its pictures took no longer than the 33.4 ms of full speed, before it was 29%.
 
 A mixed replay of the test version gave what the parts with a switch save, in the mean of the five acts: the new bits of
 `onepass` 1.8 ms a picture, `leaves` 1.2, `njclip` 0.9, the bits 256, 512 and 1024 of `routines` 0.9, `hidden_draw` 0.5

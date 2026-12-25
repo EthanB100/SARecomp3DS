@@ -12,8 +12,6 @@ What is missing, what is open, and where help is welcome.
   found.
 - As Tails in Casinopolis the sound breaks up.
 - Speed Highway's turning panels make a loud, harsh sound.
-- Coming back from the HOME Menu while music plays, there was a short crack in the sound. This version fades the sound
-  there; whether the crack is gone is not yet heard on a console.
 - A few stray bright pixels show around leaves (the cut-out drawing, `tcut`).
 
 ## Missing or approximate
@@ -40,10 +38,8 @@ What is missing, what is open, and where help is welcome.
 - The top screen's 800 dots with Supersampling, and what a New 2DS XL shows
   ([design/stereo-3d.md](design/stereo-3d.md)).
 - What the [CHANGELOG](../CHANGELOG.md) marks as not yet seen, checked or run on a console.
-- `present_early` ([design/rendering.md](design/rendering.md), "A picture drawn before its turn"): the time it takes off
-  the way from a button to the picture, and the HOME Menu, the closed lid and the 3D slider while a picture waits.
-- The black start without waiting ([design/boot-and-hle.md](design/boot-and-hle.md)): whether the film begins in the same
-  field, with its sound.
+- `present_early` ([design/rendering.md](design/rendering.md), "A picture drawn before its turn"): the HOME Menu, the
+  closed lid and the 3D slider while a picture waits.
 - The timing of the button sampler's ring.
 - Boss names beyond Chaos 0, and the progress bar beyond Sonic's Emerald Coast.
 - The render job's verify build (`-DPVR_RJ_VERIFY`), the HOME Menu with a render job in flight, and the cross-core
