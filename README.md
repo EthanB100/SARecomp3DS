@@ -10,20 +10,20 @@ This is an unofficial homebrew project in active development. The ready-to-insta
 
 **Already playing?** See [Updating](#updating). [CHANGELOG.md](CHANGELOG.md) says what each version brings.
 
-
-
-https://github.com/user-attachments/assets/2bc745be-fd93-40a5-b1c0-1ee0b794d2e3
-
-
-https://github.com/user-attachments/assets/2a607a5a-4773-477c-857f-ebe91a91b752
-
-
-https://github.com/user-attachments/assets/dfbf15ca-bdab-4003-81c8-f60a360539f9
+<table>
+  <tr>
+    <th>Emerald Coast</th>
+    <th>Speed Highway</th>
+    <th>Ice Cap</th>
+  </tr>
+  <tr>
+    <td width="33%"><video src="https://github.com/user-attachments/assets/2bc745be-fd93-40a5-b1c0-1ee0b794d2e3" controls></video></td>
+    <td width="33%"><video src="https://github.com/user-attachments/assets/2a607a5a-4773-477c-857f-ebe91a91b752" controls></video></td>
+    <td width="33%"><video src="https://github.com/user-attachments/assets/dfbf15ca-bdab-4003-81c8-f60a360539f9" controls></video></td>
+  </tr>
+</table>
 
 All three in one video, in higher quality: [watch it on YouTube](https://www.youtube.com/watch?v=TiuWS00elLg).
-
-
-
 
 ## What it adds
 
