@@ -10,6 +10,16 @@ This is an unofficial homebrew project in active development. The ready-to-insta
 
 **Already playing?** See [Updating](#updating). [CHANGELOG.md](CHANGELOG.md) says what each version brings.
 
+
+
+https://github.com/user-attachments/assets/2bc745be-fd93-40a5-b1c0-1ee0b794d2e3
+
+
+https://github.com/user-attachments/assets/2a607a5a-4773-477c-857f-ebe91a91b752
+
+
+
+
 ## What it adds
 
 Beyond running the Dreamcast game, the 3DS version has:
