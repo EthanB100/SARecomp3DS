@@ -1,72 +1,21 @@
 # Sonic Adventure 3DS
 
-Sonic Adventure 3DS runs the Dreamcast game Sonic Adventure (the European disc, PAL) on the New Nintendo 3DS.
-It is not a port of the game's source: the 3DS runs the Dreamcast's own program through an SH-4 interpreter, code
-recompiled ahead of time from the disc, and faster replacements for the hottest loops. The game's own sound
-driver runs on an emulated sound chip, and its graphics are redrawn with citro3d.
+Play the Dreamcast's Sonic Adventure on a New Nintendo 3DS: every character's story, with 3D on the slider, the HUD on
+the bottom screen and updates from inside the game. The app reads the game from your own copy of the European release.
 
-This is an unofficial homebrew project. The newest release on the
-[Releases page](https://github.com/EthanB100/sarecomp3ds/releases) has a ready-to-install `sarecomp3ds.cia`. You
-need your own disc to play. The repository itself holds source code only.
+This is an unofficial homebrew project in active development. The ready-to-install `sarecomp3ds.cia` is on the
+[Releases page](https://github.com/EthanB100/sarecomp3ds/releases). The repository itself holds source code only.
 
 **New here?** Check [what you need](#what-you-need), then follow the [setup guide](#install). It has four steps.
 
-Curious how it works? See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+**Already playing?** See [Updating](#updating). [CHANGELOG.md](CHANGELOG.md) says what each version brings.
 
-## New in 0.5.0
-
-The game is much faster in general: at all 60 places timed across it, an earlier build of this version showed 7 to 44%
-more pictures a second (in an emulator, against the game without this version's speed work). The top screen shows its
-full 800 pixels across instead of 400. Flat and 3D are one game now: 800 pixels while the 3D slider is all the way down,
-3D when you push it up. And you can update from inside the game: it tells you when a new version is out, and "Update
-now" in the Menu downloads and installs it. [CHANGELOG.md](CHANGELOG.md) has the figures and the full list.
-
-## Coming from 0.2.0
-
-Install the new `sarecomp3ds.cia` over the game you have, with FBI as before. **That's it:** your save, your settings
-and your game files stay as they are. 0.2.0 has no updater, so this version goes in by hand; from 0.5.0 on you can
-update from inside the game. (You have the separate 3D version? See [3D](#3d).)
-
-## What you need
-
-- **A New 3DS with custom firmware** (Luma3DS) and the installer app FBI. A New 2DS XL may work too, but we haven't
-  tried one. The original 3DS and 2DS are not supported.
-- **Your own copy of the European Sonic Adventure** (PAL, MK-5100050), as a `.gdi` file with its tracks. The 3DS can't
-  read the disc itself, and neither can an ordinary PC drive. Other releases of the game won't work, and neither will
-  other kinds of disc copies (`.cdi`, `.chd`, `.cue`).
-- **About 1.3 GB of free space** on your SD card. Nearly all of it is for the game's files.
-
-Please don't ask us for the game or a disc image. We can't help with that, and we close such requests.
-
-## Status
-
-The game runs from the boot movies through every story: action stages, bosses, adventure fields, sub-games and the
-Chao gardens. A player has finished every character's story and the last fight with a published version (reported on
-Reddit, 2026-12-23). Story movies play at full speed. The Menu, warps, the bottom-screen HUD and START skipping work on
-a console.
-
-It does not run at full speed (30 fps) everywhere. In five of the slowest acts one person's play of a test version
-averaged 28 to 30 fps, with 20 in the slowest second; before 0.5.0 six of the slowest acts averaged about 20 fps in the
-hardware test. In those five 0.5.0's speed work takes on average about 40% off the main processor's time for a picture
-(measured on a New 3DS XL; [docs/PERFORMANCE.md](docs/PERFORMANCE.md) has the figures).
-
-Known issues:
-
-- A player of a published version reported that the last fight, Perfect Chaos, now and then stood still for a few
-  seconds at a time. In the project's own fights it never did, and what made it stand still for that player is not
-  found.
-- As Tails in Casinopolis the sound breaks up.
-- Speed Highway's turning panels make a loud, harsh sound.
-- A few stray bright pixels show around leaves.
-- Not drawn yet: shadows (modifier volumes), vertex fog, render to texture.
-- Not emulated yet: the sound chip's DSP effects, LFO and filter.
-
-[docs/ROADMAP.md](docs/ROADMAP.md) has the rest of what is open.
-
-## What this version adds
+## What it adds
 
 Beyond running the Dreamcast game, the 3DS version has:
 
+- **3D on the slider, 800 pixels without it.** On a console with a 3D screen the 3D slider turns 3D on and sets its
+  depth. All the way down, the top screen shows 800 pixels across instead of 400 ([below](#3d)).
 - **The bottom screen.** The HUD (rings, time, lives), boss gauges, race displays and place names are drawn there; Egg
   Viper's long gauge and Big's fishing display stay on the top screen (not yet seen on a console). In the game's menus
   it shows the game's own menu picture; in stages and fields the background is black until you add pictures of your own
@@ -85,12 +34,46 @@ Beyond running the Dreamcast game, the 3DS version has:
   "Update now" there (in the release CIA) downloads the new version, checks it and installs it over the game; your save
   and settings stay. Nothing about you or your game is sent, and Settings > Game > Check for updates turns it off
   ([Privacy](#privacy)).
-- **3D on the slider, 800 pixels without it.** On a console with a 3D screen the 3D slider turns 3D on and sets its
-  depth. All the way down, the top screen shows 800 pixels across instead of 400 ([below](#3d)).
+
+## Status
+
+The game runs from the boot movies through every story: action stages, bosses, adventure fields, sub-games and the
+Chao gardens. A player has finished every character's story and the last fight with a published version (reported on
+Reddit, 2026-12-23). Story movies play at full speed. The Menu, warps, the bottom-screen HUD and START skipping work on
+a console.
+
+It does not run at full speed (30 fps) everywhere. In five of the slowest acts one person's play of a test version
+averaged 28 to 30 fps, with 20 in the slowest second (on a New 3DS XL; [docs/PERFORMANCE.md](docs/PERFORMANCE.md) has
+the figures). Making it faster is ongoing work.
+
+Known issues:
+
+- A player of a published version reported that the last fight, Perfect Chaos, now and then stood still for a few
+  seconds at a time. In the project's own fights it never did, and what made it stand still for that player is not
+  found.
+- As Tails in Casinopolis the sound breaks up.
+- Speed Highway's turning panels make a loud, harsh sound.
+- A few stray bright pixels show around leaves.
+- Not drawn yet: shadows (modifier volumes), vertex fog, render to texture.
+- Not emulated yet: the sound chip's DSP effects, LFO and filter.
+
+[docs/ROADMAP.md](docs/ROADMAP.md) has the rest of what is open.
+
+## What you need
+
+- **A New 3DS with custom firmware** (Luma3DS) and the installer app FBI. A New 2DS XL may work too, but we haven't
+  tried one. The original 3DS and 2DS are not supported.
+- **Your own copy of the European Sonic Adventure** (PAL, MK-5100050), as a `.gdi` file with its tracks. The 3DS can't
+  read the disc itself, and neither can an ordinary PC drive. Other kinds of disc copies (`.cdi`, `.chd`, `.cue`) won't
+  work. **The American (NTSC) and Japanese releases don't work either:** they are different programs, and this app is
+  built for the European one. It plays at 60 Hz, like the American release.
+- **About 1.3 GB of free space** on your SD card. Nearly all of it is for the game's files.
+
+Please don't ask us for the game or a disc image. We can't help with that, and we close such requests.
 
 ## Install
 
-Already have version 0.2.0? Then you only need step 3 ([more](#coming-from-020)).
+Already have an older version? Then you don't need all of this: see [Updating](#updating).
 
 ### 1. Copy the game to your SD card
 
@@ -124,9 +107,9 @@ your own console. Without it, the game is silent.
 Pick whichever is easier for you:
 
 - **With a QR code:** connect the 3DS to the internet and open FBI. Choose "Remote Install", then "Scan QR Code", and
-  scan this one. It installs version 0.5.0.
+  scan this one:
 
-  ![QR code that installs sarecomp3ds.cia, version 0.5.0](docs/install-qr.png)
+  ![QR code that installs sarecomp3ds.cia](docs/install-qr.png)
 
 - **By hand:** download `sarecomp3ds.cia` from the [Releases page](https://github.com/EthanB100/sarecomp3ds/releases)
   and copy it anywhere on your SD card. Then find it in FBI and choose "Install CIA".
@@ -150,6 +133,22 @@ Look for the message you see under [Troubleshooting](#troubleshooting). If it is
 
 Want to build the app yourself, or change it? [docs/BUILDING.md](docs/BUILDING.md) shows how, on a Windows PC.
 
+## Updating
+
+When a new version is out and your 3DS is online, the game tells you at the start. Open the Menu (hold SELECT) and
+choose "Update now": it downloads the new version, checks it and installs it. You can also install a new
+`sarecomp3ds.cia` over the game with FBI, as in [step 3](#3-install-the-app). Either way your save, your settings and
+your game files stay as they are.
+
+The two oldest versions can't update themselves, so they need FBI once:
+
+- **0.2.0:** install the new `sarecomp3ds.cia` over it. That's it.
+- **"Sonic Adventure 3D" (0.2.0-3d):** 3D is part of the one game now. Install Sonic Adventure, start it once, then
+  delete Sonic Adventure 3D in System Settings (Data Management > Nintendo 3DS > Software). Both use the save and
+  settings in `sdmc:/3ds/sarecomp/`, so your progress stays. The old rows 3D, Depth, Pop-out and Screen are gone, and
+  what you chose there is not used any more, "3D: Off" included: the slider decides. At its top the depth is a quarter
+  stronger than the old strongest step.
+
 ## 3D
 
 The 3D slider does it all; there is no setting. All the way down the picture is flat, and the top screen shows it at
@@ -166,15 +165,9 @@ screen.
 
 In five heavy stages on a New 3DS XL, without Supersampling, the game ran on average about 5% slower with the slider at
 the top than with it all the way down (about 9% in Final Egg 2), and the 800 pixels cost on average about 1% against
-400. That was measured before most of 0.5.0's speed work. The rest of the game takes less time now, so the share of 3D is
-probably a little larger. The most seen so far is in the fight with Chaos 4: about 19 fps in 3D and 25 without, in one
+400. The game itself has become faster since that was measured, so the share of 3D is probably a little larger now. The
+most seen so far is in the fight with Chaos 4: about 19 fps in 3D and 25 without, in one
 fight. [docs/design/stereo-3d.md](docs/design/stereo-3d.md) says how it works.
-
-**If you have "Sonic Adventure 3D"** (0.2.0-3d, which cannot update itself): install Sonic Adventure 0.5.0 as above,
-start it once, then delete Sonic Adventure 3D in System Settings (Data Management > Nintendo 3DS > Software). Both use
-the save and settings in `sdmc:/3ds/sarecomp/`, so your progress stays. The old rows 3D, Depth, Pop-out and Screen are
-gone, and what you chose there is not used any more, "3D: Off" included: the slider decides. At its top the depth is a
-quarter stronger than the old strongest step.
 
 ## Troubleshooting
 
@@ -307,6 +300,13 @@ The app writes only to its own folder, `sdmc:/3ds/sarecomp/` (the check keeps it
 and Update now its download, in `update/`), and Update now installs the new version over the game through the console's
 installer. It keeps no log unless you turn one on. [docs/LOGS.md](docs/LOGS.md) says what a log holds and what never to
 attach to an issue.
+
+## How it works
+
+This is not a port of the game's source. The 3DS runs the Dreamcast's own program through an SH-4 interpreter, code
+recompiled ahead of time from the disc, and faster replacements for the hottest loops. The game's own sound driver runs
+on an emulated sound chip, and its graphics are redrawn with citro3d. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has
+the details.
 
 ## Documents
 
