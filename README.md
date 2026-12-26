@@ -20,6 +20,8 @@ https://github.com/user-attachments/assets/2a607a5a-4773-477c-857f-ebe91a91b752
 
 https://github.com/user-attachments/assets/dfbf15ca-bdab-4003-81c8-f60a360539f9
 
+All three in one video, in higher quality: [watch it on YouTube](https://www.youtube.com/watch?v=TiuWS00elLg).
+
 
 
 
