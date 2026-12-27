@@ -24,7 +24,7 @@
  * 8. The seams of a mesh (shared vertices, bit for bit) that fits the budget, that does not fit it at eps, that no
  *    threshold fits, and that passes the batch budget alone: with the counting pass no edge is cut by one triangle
  *    and drawn whole by another; without it (the old way) the check finds such seams.
- * 9. The same bend: for every full strength (the game's 15 and the PC tools'), pop-out and screen distance, the
+ * 9. The same bend: for every full strength (the game's 15 and 21 and the PC tools'), pop-out and screen distance, the
  *    shader's P' (pvr_s3d_vectors at 2,001 slider positions) is bit for bit pvr_s3d_pop_eff(P, S_full), and the
  *    cut's knee (pvr_s3d_cut_setup at S_full) is (1 + that) / Zc.
  * Exit code: 1 if any check failed. */
@@ -606,7 +606,7 @@ static void check_same_bend(void) {
     static const f32 pops[] = {0.0f, 0.1f, 0.25f, 0.33f, 0.5f, 0.75f, 0.9f};
     static const f32 zcs[] = {10.0f, 14.0f, 20.0f, 28.0f, 30.0f, 40.0f, 45.0f, 50.0f, 56.0f, 70.0f, 100.0f};
     long n = 0, bad = 0, knee = 0;
-    static const f32 fulls[] = {3.0f, 4.5f, 6.0f, 9.0f, 12.0f, 15.0f, 18.0f, 24.0f}; /* the game's 15 (PVR_S3D_S_MAX),
+    static const f32 fulls[] = {3.0f, 4.5f, 6.0f, 9.0f, 12.0f, 15.0f, 18.0f, 21.0f, 24.0f}; /* the game's 15 and 21,
                                                                                   * and the PC tools' strengths */
     for (unsigned d = 0; d < sizeof fulls / sizeof *fulls; d++) {
         const f32 sf = fulls[d];
@@ -629,7 +629,7 @@ static void check_same_bend(void) {
         }
     }
     CHECK(!bad && !knee, "same bend: %ld of %ld slider positions with another P', %ld knees off", bad, n, knee);
-    printf("same bend: %ld slider positions over eight full strengths, the shader's P' the cut's at every one\n", n);
+    printf("same bend: %ld slider positions over nine full strengths, the shader's P' the cut's at every one\n", n);
 }
 
 int main(void) {
@@ -639,7 +639,8 @@ int main(void) {
     check_point();
     check_shared();
     check_random(6.0f, 12.0f);
-    check_random(18.0f, 24.0f); /* a second million, as before (the game's 15: the same bend and the census proof) */
+    check_random(18.0f, 24.0f); /* a second million, as before */
+    check_random(PVR_S3D_S_MAX, (f32)PVR_S3D_STRONG_PX); /* a third at the game's two: 15, and 21 with Stronger 3D */
     check_budget();
     check_rect();
     check_mesh();

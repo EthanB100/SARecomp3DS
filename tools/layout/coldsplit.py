@@ -137,6 +137,14 @@ def is_insn(l):
 ASM_WRAP = ("\t.syntax divided", "\t.syntax unified", "\t.arm")
 
 
+def close_asm(code):
+    """What closes an asm statement that is still open behind these lines. GCC writes `.arm`, `.syntax unified` only in front
+    of the next instruction: when the statement ends its block, that is in the block behind it, and another block may come
+    next now. In the old syntax the assembler refuses `ldrbne`, `strbeq`, `movsne` and the like."""
+    at = next((l for l in reversed(code) if l in ("\t.syntax divided", "\t.syntax unified")), None)
+    return ["\t.arm", "\t.syntax unified"] if at == "\t.syntax divided" else []
+
+
 def uncond_end(l):
     """True only when l certainly never falls through."""
     m = l.split("\t")
@@ -144,8 +152,8 @@ def uncond_end(l):
         return False
     op = m[1]
     ops = m[2] if len(m) > 2 else ""
-    if op == "b":
-        return True
+    if op == "b":  # (a label with a number is an asm statement's own, maybe the one behind its last instruction)
+        return not re.match(r"\s*\d+[bf]\b", ops)
     if op == "bx":
         return True
     if op in ("pop", "ldm", "ldmfd", "ldmia") and "pc}" in ops:
@@ -460,7 +468,7 @@ def split_function(name, body):
     for bi in range(n):
         b = info[bi]
         if not mv[bi]:
-            hot.extend(b["code"]); hot.extend(tails[bi]); hot.extend(b["pool"])
+            hot.extend(b["code"]); hot.extend(close_asm(b["code"])); hot.extend(tails[bi]); hot.extend(b["pool"])
             st["kept_insns"] += sum(1 for l in b["code"] if is_insn(l))
             continue
         copies = []
@@ -489,7 +497,7 @@ def split_function(name, body):
                     if lab not in pools or off % 4:
                         return skip("pool reference " + lab)
                     pid, w0 = pools[lab]
-                    nw = 2 if (op.startswith("vldr") and reg.startswith("d")) or op == "ldrd" else 1
+                    nw = 2 if (op.startswith("vldr") and reg.startswith("d")) or op.startswith("ldrd") else 1
                     words = pool_words[pid][w0 + off // 4: w0 + off // 4 + nw]
                     if len(words) != nw:
                         return skip("pool reference past the pool")
@@ -509,6 +517,7 @@ def split_function(name, body):
         st["moved_blocks"] += 1
         hot.extend(b["pool"])
         cold.extend(newcode)
+        cold.extend(close_asm(newcode))
         cold.extend(tails[bi])
         if copies:
             # the copies go right after this block; if it can fall through to the next moved block, jump over them
@@ -738,12 +747,12 @@ def pool_load(l):
     m = re_ldrpool.match(l)
     if m:
         op, reg = m.group(1), m.group(2)
-        return op, reg, m.group(3), int(m.group(4) or 0), 2 if op.startswith("vldr") and reg.startswith("d") or op == "ldrd" else 1
+        return op, reg, m.group(3), int(m.group(4) or 0), 2 if op.startswith("vldr") and reg.startswith("d") or op.startswith("ldrd") else 1
 
 
 def reach(op):
     """bytes from a load to its word: the instruction's own limit, less a margin"""
-    return 960 if op.startswith("vldr") or op == "adr" else 200 if op in ("ldrd", "ldrh", "ldrsh", "ldrsb") else 3950
+    return 960 if op.startswith("vldr") or op == "adr" else 200 if op.startswith(("ldrd", "ldrh", "ldrs")) else 3950
 
 
 def place(B, pools, where, seq, mark, tables):
@@ -868,6 +877,8 @@ def place(B, pools, where, seq, mark, tables):
                     l = "\t%s\t%s, %s" % (op, reg, lab)
                 pos_[0] += 4 * (1 + l.count(";"))
             out.append(l)
+        if inasm:
+            out.extend(close_asm(body))
         if b.table:
             later, d = {}, 0  # the targets behind the dispatch, in reach
             for z in range(k + 1, len(seq)):

@@ -191,19 +191,26 @@ int rtsim_init(void) {
 /* movielog.c: the simulated wall clock now, in ms (0 while the real-time clock is off) */
 double rtsim_wall_ms(void) { return g_rtsim_on ? g_W / 44.1 : 0.0; }
 
+/* SA_RTSIM_STALL=f:ms,f:ms: a stall (as the console's disc-load fields) after field f: wall time passes, the game stands */
+static u32 stall_ms(u32 field) {
+    u32 sum = 0;
+    int f, ms;
+    for (const char *q = getenv("SA_RTSIM_STALL"); q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL)
+        if (sscanf(q, "%d:%d", &f, &ms) == 2 && (u32)f == field) sum += (u32)ms;
+    return sum;
+}
+
 void rtsim_field_end(u32 field) {
     if (g_rtsim_pending) rtsim_start();
     if (!g_rtsim_on && !g_aica_stream_check) return;
     double wall0 = g_Wf0;
     if (g_rtsim_on == 2) { /* the threaded test: no faster than the throttle's speed */
         g_fw0 += (u64)g_field_us;
-        static int sf = -1, sms; /* SA_RTSIM_STALL=f:ms,f:ms: a stall (as the console's disc-load fields) after field f */
-        const char *st = getenv("SA_RTSIM_STALL");
-        for (const char *q = st; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL)
-            if (sscanf(q, "%d:%d", &sf, &sms) == 2 && (u32)sf == field) {
-                Sleep((DWORD)sms);
-                g_fw0 += (u64)sms * 1000u;
-            }
+        const u32 sms = stall_ms(field);
+        if (sms) {
+            Sleep((DWORD)sms);
+            g_fw0 += (u64)sms * 1000u;
+        }
         u64 now = h_now_us();
         if (now < g_fw0) Sleep((DWORD)((g_fw0 - now) / 1000));
         else g_fw0 = now;
@@ -216,6 +223,7 @@ void rtsim_field_end(u32 field) {
         static int over = -1;
         if (over < 0) over = !(getenv("SA_START_RUSH") && atoi(getenv("SA_START_RUSH")) > 0);
         g_Wf0 = now > floor || (!over && start_rush(&over, field, movie_native_pictures(), aica_stats()->key_ons)) ? now : floor;
+        g_Wf0 += stall_ms(field) * 44.1;
         g_i0 = g_cpu.cycles;
         g_sec0 = gd_sectors();
     }

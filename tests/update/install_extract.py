@@ -2,7 +2,7 @@
 # Cuts the functions of source/platform/3ds/update.c that tests/update_install_check.c runs, unchanged, into a file it
 # includes (tests/run.sh: build/tests/update_install_frag.inc). With a mutant's name one repair is taken out again
 # first: the check must fail with it (tests/run.sh builds six of them as its own control).
-# With --download: update.txt's reader and writer, the whole of step 2 and update_pause, for
+# With --download: the request itself (net_perform), update.txt's reader and writer, the whole of step 2 and update_pause, for
 # tests/update_download_check.c, and that check's own mutants; and SHIPPED_RCVBUF, the default that the hwsys.c beside
 # update.c gives update_rcvbuf.
 # usage: python -I install_extract.py [--download] <update.c> <out.inc> [MUTANT]
@@ -102,13 +102,14 @@ for old, new in MUT[mut]:
         sys.exit(f"extract: pattern x{src.count(old)}: {old[:70]!r}")
     src = src.replace(old, new)
 
-if download: # update.txt; the state, the worker and the main thread's side, from the constants to the process exit; the pause
+if download: # the request; update.txt; the state, the worker and the main thread's side, from the constants to the process exit; the pause
     hwsys = open(os.path.join(os.path.dirname(sys.argv[1]), "hwsys.c"), encoding="utf-8").read()
     shipped = re.findall(r"^    g_cfg\.update_rcvbuf = (\d+);", hwsys, re.M)
     if len(shipped) != 1:
         sys.exit(f"extract: update_rcvbuf's default x{len(shipped)} in hwsys.c")
     out = [f"#define SHIPPED_RCVBUF {shipped[0]}\n"]
-    for head, tail in (("/* ---- update.txt (main thread only) ---- */", "/* ---- the result ---- */"),
+    for head, tail in (("/* ---- one request, and the wait for its connection (both workers) ----", "/* ---- the worker ---- */"),
+                       ("/* ---- update.txt (main thread only) ---- */", "/* ---- the result ---- */"),
                        ("#define IX_BUF (", "/* ---- the process exit (top of this file) ----"),
                        ("void update_pause(void) {", "const char *update_note_due(void) {")):
         a = src.find("\n" + head)

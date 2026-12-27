@@ -40,6 +40,17 @@ The app refuses a snapshot or disc of another release:
     boot: postpal-main-ram.bin is not the European release's snapshot (program id X, want Y)
     disc is "<product>" "<version>" area "<area>": this app runs only the European Sonic Adventure (PAL, MK-5100050); other releases are different programs
 
+It also refuses a copy of the disc that is not complete, with a page that says so:
+
+    the copy of the disc is not complete: <file> (lba N, N bytes) is not whole in the track files (N sectors in the data track). Copy the .gdi and all of its tracks again
+
+It looks for the files, not at the track's length: a rebuilt disc may be longer or shorter than the original, with its
+files anywhere. Not complete means that the track files end before the disc's header, the root directory,
+`1ST_READ.BIN` or a file of the game's table does, or that nothing was ever written where `1ST_READ.BIN` lies. There is
+one exception: a file of the game's table that lies behind the end is only a line in the log when the disc's header says
+that the track has its full length (then the table is odd, not the copy). A track whose length is not the one in the
+disc's header is a line in the log and starts.
+
 The log's `game:` line sums up what it found: the snapshot's hash, the disc's product, version and area, the
 directory (`stock`, or `resynced:N` entries) and `1ST_READ.BIN` (`stock`, `moved`, `record-differs` or
 `content-differs`). A replay compares its recording's `game:` line with its own and reports the fields that differ.
@@ -49,7 +60,7 @@ directory (`stock`, or `resynced:N` entries) and `1ST_READ.BIN` (`stock`, `moved
 | Mode | Snapshot and disc | `1ST_READ.BIN` |
 |---|---|---|
 | 0 | logged, never refused | directory record compared |
-| 1 (3DS default) | refused if not the European release | directory record compared |
+| 1 (3DS default) | refused if not the European release, or not a complete copy | directory record compared |
 | 2 (PC default) | as 1 | content compared when the size matches |
 
 Mode 0 is for a mod that rewrites IP.BIN, never for another release: with another program the warp and the HUD read

@@ -9,7 +9,14 @@ that compare the disc's header with it. This check:
   2. finds each app message that README.md and docs/MODS.md quote in the C sources as they quote it (the boot checks'
      two refusals of docs/MODS.md, word for word with their placeholders; the quoted fragments of README.md's
      troubleshooting rows);
-  3. finds the cure in the message about a cut-off postpal-main-ram.bin, and the same cure in README.md's row.
+  3. finds the cure in the message about a cut-off postpal-main-ram.bin, and the same cure in README.md's row;
+  4. finds the page about a copy of the disc that is cut off or damaged on both ways to it (main.c: the first start and
+     the later ones), its cure on the page and in README.md's row, and no line that is too long for the console;
+     docs/MODS.md quotes the log's line; and every red text of the app is written in the bright red;
+  5. finds no key that docs/CONFIG.md marks as one for tests in what players read: README.md and each version's part of
+     CHANGELOG.md before "For contributors:". A key named there is a key they try, and such a key may show a wrong
+     picture, or in config.txt stop the console at every start. Marked is a key by the first words of its row, or by the
+     words above its table: the section "Test keys", and a sentence "But for `x`, ... these keys are test keys".
 usage: python -I tests/disc_wording_check.py [ROOT]     exit code: 1 if anything failed."""
 import io
 import os
@@ -186,6 +193,95 @@ for s in cut:
 row = [l for l in rows if CUT in l.split("|")[1]]
 quote("README.md's row about it says the same cure", len(row) == 1 and
       "Delete `postpal-main-ram.bin`: the next start makes it again from your disc." in row[0].split("|")[2])
+
+# 4. a copy of the disc that is cut off or damaged: the page (main.c disc_copy_page) and its two callers
+COPY = "The copy of your disc on the SD card"
+CURE = "Copy the .gdi and all of its tracks to the SD card again."
+main = rd("source/platform/3ds/main.c")
+body = main[main.find("static void disc_copy_page("):]
+body = body[:body.find("\n}\n")]
+page = [s for s in c_literals(body)]
+quote("the page has its two reasons and one cure (%d texts)" % len(page), len(page) == 3 and
+      [s.startswith(COPY) for s in page] == [True, True, False] and "is\nnot complete." in page[0] and
+      page[2].replace("\n", " ").strip() == CURE)
+for s in page + [s for s in c_literals(main) if s.startswith("A modified disc cannot be prepared:")]:
+    for line in s.split("\n"):
+        quote("39 characters a line at most: " + line, len(line) <= 39)
+calls = re.sub(r"\s+", " ", re.sub(r"/\*.*?\*/", "", main, flags=re.S))
+quote("the first start looks at the copy and shows the page", re.search(
+    r"const int copy = st == COLD_FAILED \? gameid_copy\(gdi\) : GAMEID_COPY_UNKNOWN; "
+    r"if \(copy != GAMEID_COPY_UNKNOWN\) \{ disc_copy_page\(copy\);", calls))
+quote("a later start shows the page", "if (!ok) { if (gameid_copy_cut()) disc_copy_page(GAMEID_COPY_CUT); else {" in calls)
+row = [l for l in rows if COPY + " is not complete" in l.split("|")[1]]
+quote("README.md's row about it says the same cure", len(row) == 1 and
+      CURE[:-1] in row[0].split("|")[2].replace("`", ""))
+# the page of the first start whose disc's boot files passed: the disc may be a modified one, which nothing there can tell. It
+# asks (a statement would be wrong for a damaged copy, or for a console that computed something differently), once: with
+# disc_check=0 the sentence for modified discs follows on every page of this kind
+MOD = "Is your disc modified? Then start once\\nwith the unmodified disc.\\n"
+branch = calls[calls.find('shout(31, "The game could not be prepared on\\nthis console - %s\\n", see_log());'):]
+branch = branch[:branch.find("}")]
+quote("the page about this console asks for a modified disc", calls.count(MOD) == 1 and
+      'shout(0, "The disc\'s boot files passed their\\nchecks.\\n"); if (g_cfg.disc_check) shout(0, "' + MOD + '");' in branch)
+for line in MOD.split("\\n"):
+    quote("39 characters a line at most: " + line, len(line) <= 39)
+row = [l for l in rows if "The game could not be prepared on this console" in l.split("|")[1]]
+quote("README.md's row about it says the same", len(row) == 1 and
+      "If your disc is modified, start once with the unmodified disc ([docs/MODS.md](docs/MODS.md)); otherwise" in row[0])
+# every red text goes through ui_msg, which asks for the library's bright red (its plain one is hard to read on black)
+quote("ui_msg writes red with the bold flag, the other colours plain", main.count(
+    'if (colour) printf("\\x1b[%d%sm%s\\x1b[0m", colour, colour == 31 ? ";1" : "", buf);') == 1)
+quote("nothing in the app writes red by itself", not any(re.search(r"\\x1b\[(?:[0-9;]*;)?31[;m]", s) for s in lits))
+log = [s for s in lits if s.startswith("the copy of the disc is not complete")]
+quote("docs/MODS.md: the copy that is not complete", len(log) == 1 and
+      "\n    the copy of the disc is not complete: <file> (lba N, N bytes) is not whole in the track files (N sectors in "
+      "the data track)" + re.sub(r"%s\n$", "", log[0].split("%s", 1)[1]) + "\n" in mods and
+      any("(lba %u, %u bytes) is not whole in the track files (%u sectors in the data track)" in s for s in lits))
+
+# 5. the keys for tests: those whose row in docs/CONFIG.md begins with one of these words, and all of a table that says so
+#    above its rows, but for the keys that the sentence takes out and those that have a row of their own in another table
+MARK = re.compile(r"\b[Tt]est only\b|\bbuild only\b|\ba test\b|\bfor tests\b")
+# named to players on purpose: `stereo=0` keeps the top screen flat, no wrong picture and no stop
+ON_PURPOSE = {("README.md", "stereo")}
+WORDS = {"card", "stereo"}  # a word of plain English too: only `card` or card= names the key
+keys, plain = set(), set()
+for sec in re.split(r"(?m)^(?=## )", rd("docs/CONFIG.md")):
+    said = re.search(r"(?:But for ([^,]*),(?:(?!\n\n).)*?)?\bthese\s+keys\s+are\s+test\s+keys\b", sec, re.S)
+    whole = said is not None or sec.startswith("## Test keys\n")
+    out = set(re.findall(r"`([a-z0-9_]+)`", said[1] or "")) if said else set()
+    for line in sec.split("\n"):
+        cell = line.split("|")
+        if len(cell) >= 5 and cell[1].strip().startswith("`"):
+            names = set(re.findall(r"`([a-z0-9_]+)(?:<[a-z]+>)?`", cell[1]))  # (`stereo_k_<kind>`: the words before <)
+            marked = MARK.search("|".join(cell[3:])[:70]) or whole
+            keys |= names - out if marked else set()
+            plain |= set() if marked else names
+keys -= plain
+
+
+def names_key(text, k):
+    """does the text name the key k?"""
+    if k in WORDS:
+        return re.search(r"`%s`|(?<![a-z0-9_])%s=" % (k, k), text)
+    return re.search(r"(?<![a-z0-9_])%s%s" % (k, "" if k.endswith("_") else r"(?![a-z0-9_])"), text)
+
+
+quote("docs/CONFIG.md has its keys for tests (%d)" % len(keys), len(keys) >= 30 and keys >= {
+    "stripidx", "keymix", "card", "replay_any", "update_test_version", "stereo_force", "stereo_strong_px", "stereo_k_", "stereo"})
+quote("a key of the Menu or of another table is none for tests: %s" % (keys & {"stereo_strong", "tails_follows", "top800", "log"}),
+      not keys & {"stereo_strong", "tails_follows", "top800", "log"})
+for k in keys:  # the rule itself: such a line would be found, and a plain sentence about the SD card is no key
+    quote("a line that names `%s` would pass" % k, names_key("Set `%s%s=1` for more." % (k, "stage" if k[-1] == "_" else ""), k))
+quote("the words card and stereo alone are no keys", not any(names_key("The SD card, in stereo sound.", k) for k in WORDS))
+changes = rd("CHANGELOG.md")
+players = [("README.md", readme)] + [("CHANGELOG.md, " + v.split("\n", 1)[0].lstrip("# "), v.split("\nFor contributors:\n")[0])
+                                     for v in re.split(r"(?m)^(?=## )", changes)[1:]]
+quote("CHANGELOG.md has its parts for contributors", "\nFor contributors:\n" in changes)
+for name, text in players:
+    checks += 1
+    for k in sorted(keys):
+        if names_key(text, k) and (name, k) not in ON_PURPOSE:
+            fails.append("%s: players read of `%s`, a key for tests (docs/CONFIG.md)" % (name, k))
 
 for f in fails:
     print("FAIL: " + f)

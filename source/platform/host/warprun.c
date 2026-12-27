@@ -5,7 +5,7 @@
  *   SA_WARP_SCRIPT="F:cmd;F:cmd;..."  scripted menu commands at frames (warp.h
  *                 has the syntax: char C, warp L,A, warpd L,A, menu L,A,
  *                 cancel, lives 0|1, extras 0|1, upgrades 0|1|2, follower 0|1,
- *                 tails 0|1, btn MASK,N, end), run in
+ *                 tails 0|1, bossrings 0|1, btn MASK,N, end), run in
  *                 the input phase of field F+1 as the 3DS menu would. The
  *                 lives refill and the upgrades assist are on
  *                 (SA_WARP_LIVES=0, SA_WARP_UPGRADES=0 turn them off;
@@ -25,6 +25,23 @@
  *                 Tails follows him nowhere (the play app's default). Unset or
  *                 1: the game's behaviour, nothing written. A replay ignores it
  *                 (the recording's poke: lines make the writes).
+ *   SA_WARP_BOSS_RINGS=1 (script and bot sessions) the boss rings setting on
+ *                 (warp.h warp_set_boss_rings): the ring count written 0 at
+ *                 a boss's level start. Unset or 0: the game's behaviour,
+ *                 nothing written. A replay ignores it, as above.
+ *   SA_TEST_RINGS=N (tests, script and bot sessions) the player comes to
+ *                 every boss with N rings: the count written N once in each
+ *                 boss level's load (level state 1), a logged poke: line, so
+ *                 a replay makes it too. "rings:" lines on stdout, in replays
+ *                 too, name the count when the player is made, at his first
+ *                 control and when the level is left (test_rings below).
+ *   SA_TEST_GO="L,A;wL,A;..." (tests, script sessions) after half a second of
+ *                 free play on to the next place of the list: "L,A" by the
+ *                 words the game's own story writes for a level change (the
+ *                 next level and act, exit request 3; logged poke: lines),
+ *                 "wL,A" by a warp (not to the place he is in), "sL,A" by
+ *                 nothing: the story goes there itself. The session ends
+ *                 after the last (test_go below).
  *   SA_REPLAY=log every poke: line is applied at its boundary (after the
  *                 hash checks, in log order; the value it replaces is
  *                 checked), every arrival line is checked against the game's
@@ -104,6 +121,9 @@ static int g_prove_warp_idle;
  * replay makes them too and the shadow check passes them by */
 static int g_prove_title, g_prove_title_done;
 static u32 g_skip_ctx, g_skip_auto_at = 0xFFFFFFFFu;
+static int g_test_rings = -1; /* SA_TEST_RINGS, -1 off */
+static struct { int lv, act; char how; } g_go[48]; /* SA_TEST_GO: its places, how 0, 'w' or 's' */
+static int g_go_n, g_go_i = -1, g_go_arm, g_go_end; /* ... the one under way, 1 = arm its warp, 1 = the list's end */
 
 /* the replayed log's warp:/poke: lines, in order (shadow check, framelog copy) */
 typedef struct LLine { u32 frame; int cmd, skip; char *text; } LLine;
@@ -159,7 +179,7 @@ static int skip_cpu(u32 *pc, u32 *r15) {
 }
 static int is_skip_line(const char *line) {
     return !strncmp(line, "skip: ", 6) || strstr(line, " scene_skip:") || strstr(line, " movie_skip:") ||
-           strstr(line, " prove:") || strstr(line, " chaos7:");
+           strstr(line, " prove:") || strstr(line, " chaos7:") || strstr(line, " test:");
 }
 
 /* SA_PROVE_TITLE_SET: after the warp machine's boundary, once, at the story start (game mode 0x10) of a character
@@ -183,6 +203,79 @@ static void prove_title_set(u32 frame) {
     prove_poke(frame, 0x8C78B39Du, 1, (u32)idx, "prove:story_index");
     prove_poke(frame, 0x8C1BFF5Cu, 4, 0, "prove:last_story");
     g_prove_title_done = 1;
+}
+
+/* SA_TEST_RINGS=N, at each boundary: the count to N at the first one of a boss's load (level state 1; live only, a
+ * replay has the poke), and the lines the gate boss-rings reads: "made" the first boundary with a player object,
+ * "control" the first with the controls his, "left" the count when the level is over */
+static void test_rings(u32 frame) {
+    static u32 was_ls, was_rings, lv, act;
+    static int made, control;
+    const u32 ls = sa_rd16(SA_V_LSTATE), rings = sa_rd16(SA_V_RINGS), mode = sa_rd32(SA_V_GAMEMODE);
+    const int play = (mode == 4 || mode == 5) && sa_rd32(SA_V_PLAYER1) != 0;
+    if (made && (!play || lv != sa_rd16(SA_V_LEVEL) || act != sa_rd16(SA_V_ACT))) {
+        printf("rings: frame %u level %u act %u left with %u\n", (unsigned)frame, lv, act, was_rings);
+        made = control = 0;
+    }
+    if (play && !made) {
+        lv = sa_rd16(SA_V_LEVEL);
+        act = sa_rd16(SA_V_ACT);
+        made = 1;
+        printf("rings: frame %u level %u act %u made with %u\n", (unsigned)frame, lv, act, rings);
+    }
+    if (made && !control && ls == 0xF && sa_rd8(SA_V_CTRL) && sa_rd8(SA_V_CTRL_P1) && sa_rd32(SA_V_EVENT) == 0xFFFFFFFFu) {
+        control = 1;
+        printf("rings: frame %u level %u act %u control with %u\n", (unsigned)frame, lv, act, rings);
+    }
+    const u32 to = sa_rd16(SA_V_LEVEL);
+    if (g_live && ls == 1 && was_ls != 1 && to >= SA_LEVEL_BOSS_FIRST && to <= SA_LEVEL_BOSS_LAST)
+        prove_poke(frame, SA_V_RINGS, 2, (u32)g_test_rings, "test:rings");
+    was_ls = ls;
+    was_rings = rings;
+}
+
+/* SA_TEST_GO: its list, and at each boundary the next place once the last one has been loaded and has had 30 fields of
+ * free play in a row (SA_PRESS_START40 pauses and goes on every 40; a warp is armed in the next input phase,
+ * datarun_input, as the script's are) */
+static void test_go_parse(const char *p) {
+    while (*p) {
+        int used = 0;
+        const int w = *p == 'w' || *p == 's';
+        if (g_go_n >= (int)(sizeof g_go / sizeof *g_go) ||
+            sscanf(p + w, "%d,%d%n", &g_go[g_go_n].lv, &g_go[g_go_n].act, &used) != 2) {
+            fprintf(stderr, "SA_TEST_GO: \"%s\" (L,A;wL,A;sL,A;... at most %d)\n", p, (int)(sizeof g_go / sizeof *g_go));
+            exit(1);
+        }
+        g_go[g_go_n++].how = w ? *p : 0;
+        p += w + used;
+        while (*p == ';' || *p == ' ') p++;
+    }
+}
+static void test_go(u32 frame) {
+    static int calm, loaded;
+    const u32 ls = sa_rd16(SA_V_LSTATE), mode = sa_rd32(SA_V_GAMEMODE);
+    if (g_go_i >= g_go_n) return;
+    if (g_go_i < 0 && g_go[0].how == 's') g_go_i = 0;
+    /* (-1: the story's first place, wherever that is) */
+    const int here = g_go_i < 0 || (sa_rd16(SA_V_LEVEL) == g_go[g_go_i].lv && sa_rd16(SA_V_ACT) == g_go[g_go_i].act);
+    if (g_go_i < 0 || (here && (ls == 1 || ls == 0x16))) loaded = 1;
+    const int free_play = (mode == 4 || mode == 5) && ls == 0xF && sa_rd8(SA_V_CTRL) && sa_rd8(SA_V_CTRL_P1) &&
+                          sa_rd32(SA_V_EVENT) == 0xFFFFFFFFu && sa_rd32(SA_V_PLAYER1) && !sa_rd16(SA_V_EXIT_REQ);
+    calm = loaded && here && free_play ? calm + 1 : 0;
+    if (calm < 30) return;
+    calm = loaded = 0;
+    if (++g_go_i >= g_go_n) {
+        g_go_end = 1;
+        return;
+    }
+    if (g_go[g_go_i].how == 's') return;
+    if (g_go[g_go_i].how == 'w') {
+        g_go_arm = 1;
+        return;
+    }
+    prove_poke(frame, SA_V_NEXT_LEVEL, 2, (u32)g_go[g_go_i].lv, "test:next_level");
+    prove_poke(frame, SA_V_NEXT_ACT, 2, (u32)g_go[g_go_i].act, "test:next_act");
+    prove_poke(frame, SA_V_EXIT_REQ, 2, 3, "test:exit_req");
 }
 
 static void shadow_log(const char *line) {
@@ -276,6 +369,8 @@ int datarun_open(const char *replay, FILE *flog) {
     g_prove_warp_idle = getenv("SA_PROVE_WARP_IDLE") && getenv("SA_PROVE_WARP_IDLE")[0] == '1';
     g_prove_title = getenv("SA_PROVE_TITLE_SET") && getenv("SA_PROVE_TITLE_SET")[0] == '1';
     if (getenv("SA_SKIP_AUTO")) g_skip_auto = atoi(getenv("SA_SKIP_AUTO"));
+    if (getenv("SA_TEST_RINGS")) g_test_rings = atoi(getenv("SA_TEST_RINGS"));
+    if (getenv("SA_TEST_GO")) test_go_parse(getenv("SA_TEST_GO"));
     if (g_skip_pad && (getenv("SA_PRESS_START") || getenv("SA_PRESS_START40"))) {
         fprintf(stderr, "SA_SKIP_PAD takes skip presses from the pad: not with SA_PRESS_START or SA_PRESS_START40\n");
         exit(1);
@@ -298,9 +393,12 @@ int datarun_open(const char *replay, FILE *flog) {
     const int follower = fo && fo[0] && fo[0] != '0';
     const char *ta = getenv("SA_WARP_TAILS");
     const int no_tails = ta && ta[0] == '0';
+    const char *br = getenv("SA_WARP_BOSS_RINGS");
+    const int boss_rings = br && br[0] && br[0] != '0';
     if (replay) {
         if (follower) printf("SA_WARP_FOLLOWER: ignored in a replay (the recording's poke: line makes the write)\n");
         if (no_tails) printf("SA_WARP_TAILS: ignored in a replay (the recording's poke: lines make the writes)\n");
+        if (boss_rings) printf("SA_WARP_BOSS_RINGS: ignored in a replay (the recording's poke: lines make the writes)\n");
         if (script || bot) { fprintf(stderr, "SA_REPLAY replays a session's warps; SA_WARP_SCRIPT/SA_WARP make new ones\n"); exit(1); }
         FILE *f = fopen(replay, "r");
         if (!f) return 0;
@@ -340,7 +438,7 @@ int datarun_open(const char *replay, FILE *flog) {
         if (warp_script_parse(&g_script, script) < 0) {
             fprintf(stderr, "SA_WARP_SCRIPT: bad syntax (F:cmd;... with char C, warp L,A[,C], warpd L,A[,C],"
                             " menu L,A[,C], cancel, lives 0|1, extras 0|1, upgrades 0|1|2, follower 0|1, tails 0|1,"
-                            " btn MASK,N, end)\n");
+                            " bossrings 0|1, btn MASK,N, end)\n");
             exit(1);
         }
         g_have_script = 1;
@@ -353,6 +451,7 @@ int datarun_open(const char *replay, FILE *flog) {
     }
     if (follower) warp_set_follower(1); /* "warp: frame 0 follower on" (a command line), before the bot's lines */
     if (no_tails) warp_set_tails(0);    /* "warp: frame 0 tails follows off" (a command line) */
+    if (boss_rings) warp_set_boss_rings(1); /* "warp: frame 0 boss rings reset on" (a command line) */
     /* the drive ends a story movie of its opening (warp.h warp_set_movie_end), as the play app's always does: here
      * only where the scene skip is live to take its press (SA_SKIP), unless SA_WARP_MOVIE_END=0 (the comparison
      * without it). "warp: frame 0 movie end on" is a command line: a replay sets it from the recording */
@@ -383,6 +482,16 @@ int datarun_input(int f, DcInput *in) {
     if (g_have_script) {
         if (warp_script_run(&g_script, (u32)f)) end = 1;
         in->buttons |= (u16)warp_script_buttons(&g_script, (u32)f); /* "btn" (tests: pause) */
+    }
+    if (g_go_arm) { /* SA_TEST_GO: a warp of its list, or its end */
+        warp_arm((u32)f, g_go[g_go_i].lv, g_go[g_go_i].act, WARP_VIA_SCRIPT);
+        g_go_arm = 0;
+    }
+    /* (SA_PRESS_START40's last tap, field 2,470, may have paused the game: nobody else goes on) */
+    if (g_go_n && f >= 2500 && f % 40 >= 30 && f % 40 < 36 && sa_rd16(SA_V_LSTATE) == 0x10) in->buttons |= DC_BTN_START;
+    if (g_go_end && !end) {
+        warp_end((u32)f);
+        end = 1;
     }
     WarpStatus st;
     warp_status(&st);
@@ -470,6 +579,8 @@ void datarun_boundary(u32 frame) {
     if (g_live && g_prove_title) prove_title_set(frame);
     u32 ca, cv;
     if (g_live && chaos7bot_rings(&ca, &cv)) prove_poke(frame, ca, 2, cv, "chaos7:rings");
+    if (g_test_rings >= 0) test_rings(frame);
+    if (g_live && g_go_n) test_go(frame);
     if (g_skip || g_replaying) { /* live: the watch and a request's writes; a replay: the watch (the stop fence) */
         SkipCpu c = {g_cpu.pc, g_cpu.r[15], g_cpu.gbr, g_cpu.mach, g_cpu.macl, g_cpu.fr[12], g_cpu.fr[13],
                      g_cpu.fr[14], g_cpu.fr[15]};

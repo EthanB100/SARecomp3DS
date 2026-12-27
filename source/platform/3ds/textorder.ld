@@ -5,7 +5,7 @@
    .coldtext.F an output section of its own. build/linkorder_fast.ld (tools/layout/linkorder.py) replaces this file
    with a game-derived order and ends the same way. docs/design/link-order.md "The link-order tool".
 
-   The hand-written code (B01/B02, docs/design/hand-written-layout.md "Hand-written code: flags and layout"): the block between the
+   The hand-written code (B01/B02, docs/design/own-code-layout.md): the block between the
    HANDHOT-BEGIN and HANDHOT-END comment lines comes first in .text, right after the libgcc routines (`*(.text)`):
    the hot functions of the hand-written files that the emulation thread runs (sections .text.F of the natives,
    ta.c, hle.c, the memory slow paths, the TA and hardware register code, the interpreter's handlers, the fast

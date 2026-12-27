@@ -57,6 +57,7 @@
 #include "core/natives/native_common.h"
 #include "core/natives/walkcf.h" /* g2_walk in closed form: the switch and the host's proof hooks (empty on the 3DS) */
 #include "core/natives/onepass.h" /* the routines answered in one go (g_onepass) */
+#include "core/natives/ltclamp.h" /* lt_cvt: smallmodel.h */
 #include "core/video/drawglue.h"
 #include "core/whole.h" /* the called forms */
 #ifndef __3DS__
@@ -2686,6 +2687,9 @@ int game_native2_lookup(u32 pc, RecompFront *fe) {
         wcf_env(); /* the searches' switches (walkcf.h), also in a -DNO_NATIVE_GAME build */
         const char *o = getenv("SA_ONEPASS");           /* a mask of the routines answered in one go (game_native2.h) */
         if (o) g_onepass = (int)strtol(o, NULL, 0) & ONEPASS_BUILT;
+#if DG_G2
+        smc_env(); /* SA_SMALL_CHECK (platform/host/smallcheck.h) */
+#endif
     }
 #endif
     if (UNLIKELY(!g_g2_bits_ready)) {

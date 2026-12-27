@@ -484,9 +484,9 @@ static void one(u32 np, u32 ntris, f32 s, f32 pop, f32 eps, f32 zc, int hud, u32
 int main(void) {
     u32 frames = 0;
     for (int it = 0; it < 600; it++) {
-        static const f32 ss[] = {6.0f, 12.0f, 3.0f, 18.0f, 24.0f}, pops[] = {0.0f, 0.25f, 0.5f},
+        static const f32 ss[] = {6.0f, 12.0f, 3.0f, 18.0f, 24.0f, 15.0f, 21.0f}, pops[] = {0.0f, 0.25f, 0.5f},
                          zcs[] = {50.0f, 30.0f, 20.0f, 10.0f};
-        f32 s = ss[it % 5], pop = pops[(it / 5) % 3], zc = zcs[(it / 15) % 4], eps = it % 7 == 6 ? 0.0f : 0.12f;
+        f32 s = ss[it % 7], pop = pops[(it / 7) % 3], zc = zcs[(it / 21) % 4], eps = it % 11 == 10 ? 0.0f : 0.12f;
         u32 np = 20 + rnd() % 600, nt = 100 + rnd() % 6000;
         one(np, nt, s, pop, eps, zc, it % 2, it % 4 == 0 ? 100u : it % 4 == 1 ? 20u : it % 4 == 2 ? 5u : 1u);
         frames++;
@@ -504,9 +504,9 @@ int main(void) {
     g_tri_span = 100;
     g_topw = 320.0f; /* the 4:3 shape: the same strengths take 1.25 times the frame pixels */
     for (int it = 0; it < 150; it++) {
-        static const f32 ss[] = {6.0f, 12.0f, 18.0f, 24.0f, 3.0f}, pops[] = {0.0f, 0.25f, 0.5f};
+        static const f32 ss[] = {6.0f, 12.0f, 18.0f, 24.0f, 3.0f, 15.0f, 21.0f}, pops[] = {0.0f, 0.25f, 0.5f};
         u32 np = 20 + rnd() % 600, nt = 100 + rnd() % 6000;
-        one(np, nt, ss[it % 5], pops[(it / 5) % 3], it % 7 == 6 ? 0.0f : 0.12f, it % 2 ? 50.0f : 20.0f, it % 2,
+        one(np, nt, ss[it % 7], pops[(it / 7) % 3], it % 11 == 10 ? 0.0f : 0.12f, it % 2 ? 50.0f : 20.0f, it % 2,
             it % 4 == 0 ? 100u : it % 4 == 1 ? 20u : it % 4 == 2 ? 5u : 1u);
         frames++;
     }

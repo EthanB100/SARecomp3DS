@@ -15,6 +15,13 @@ int  gd_open(const char *gdi_path);
 const char *gd_open_error(void);
 u32  gd_sectors_read(void);
 int  gd_read_sectors(u32 fad, u32 count, u8 *dst);
+/* Is the copy of the disc whole (gameid.c)? gd_holds: do the track files, by their lengths, hold every one of these bytes from
+ * the sector fad on? gd_unwritten: 1 when the file of so many sectors at fad was certainly never written, though the track file
+ * is long enough: some programs give a file its whole length before they copy, so a copy that broke off keeps an empty or
+ * foreign end. gd_track_sectors: the whole sectors of the track file that fad lies in. */
+int  gd_holds(u32 fad, u32 bytes);
+int  gd_unwritten(u32 fad, u32 sectors);
+u32  gd_track_sectors(u32 fad);
 /* The hardware test's probe: one request of n raw sectors at fad (2352 bytes each at most) into raw, past the cache and the
  * statistics. 0: not all of them in one track, or cut short. */
 int  gd_probe_read(u32 fad, u32 n, u8 *raw);
@@ -105,6 +112,11 @@ void gd_async_diag(GdWorkerDiag *d);
 
 void hle_init(void);
 void hle_tick(void);
+/* 1 once the game has left for the console's own menu (system call 0x8C0000E0 with r4 = 1, which never returns on a
+ * Dreamcast): A+B+X+Y+START on the SEGA logo, in the opening movie and on the title screen end there (0x8C01025A shuts the
+ * game's libraries down first, so nothing can go on). There is no such menu here: the call returns into an endless wait
+ * (0x8C641F98), and the app closes as with START+SELECT at the end of that field. */
+int hle_left(void);
 /* a GD DMA end is waiting for the next line start (the fast runtime's device clock, fast.h) */
 int hle_tick_pending(void);
 void boot_apply_postpal_state(Sh4 *c);

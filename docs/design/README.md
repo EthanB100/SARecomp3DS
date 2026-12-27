@@ -22,7 +22,7 @@ How each part works; the overview is [ARCHITECTURE.md](../ARCHITECTURE.md).
 - [hot-cold-split.md](hot-cold-split.md): rare paths out of the hot text.
 - [code-order.md](code-order.md): the order inside and between the functions, by counts from the game.
 - [link-order.md](link-order.md): hot-first order of the generated functions.
-- [hand-written-layout.md](hand-written-layout.md): the hand-written code's flags and order.
+- [own-code-layout.md](own-code-layout.md): the flags and the order of the code that is not generated.
 - [3ds-performance.md](3ds-performance.md): measuring, scene maps, texture and GPU paths.
 - [fast-runtime.md](fast-runtime.md): time that passes only while the guest waits.
 - [fast-generated-set.md](fast-generated-set.md): the fast engine's generated set and its links.

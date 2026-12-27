@@ -12,7 +12,8 @@
  *
  * The models follow what the installed curl does: the name lookup blocks and calls nothing; the connection's limit
  * counts the lookup, the connection and the handshake; its own time of the connection stays 0 when the handshake never
- * ends; the callbacks come at least once a second; every failure of a lookup has the one code "no name". What a console's
+ * ends; the callbacks come at least once a second; every failure of a lookup has the one code "no name". A transfer runs in
+ * one piece here, also under curl_multi_perform (the wait for a connection is tests/update_again_check.c's). What a console's
  * sockets do is not proven here: in the scenarios that ask what happens then, a socket whose buffer was changed is simply
  * mute, or no name is found any more after it, or nothing answers until the game is started again, or soc cannot be
  * opened again for a while.
@@ -122,7 +123,7 @@ static Conn g_conn[64];
 static int g_conns, g_net_opens, g_soc_total, g_whole, g_wrong_sent, g_closed, g_b_done;
 static u64 g_b_time, g_worker_end;
 static u32 g_body_bytes;
-static int ac_open, ssl_open, soc_open, cg_open, easy_open;
+static int ac_open, ssl_open, soc_open, cg_open, easy_open, multi_open;
 static void *g_sbuf[2], *g_soc_block; /* soc's buffers; the one it was given last */
 static int g_soc_changed, g_connect_again; /* a socket's buffer was changed since soc was opened; "Connecting" after bytes */
 static int g_start_spoiled;                /* W.spoils_start, and a socket's buffer was changed in this start */
@@ -382,7 +383,7 @@ static Result socInit(u32 *b, u32 n) {
     return 0;
 }
 static Result socExit(void) {
-    CHECK(!cg_open && !easy_open, "soc closed under curl");
+    CHECK(!cg_open && !easy_open && !multi_open, "soc closed under curl");
     soc_open--;
     g_soc_closed = g_now;
     const Result r = (Result)W.soc_end;
@@ -417,14 +418,15 @@ static int setsockopt(int fd, int lv, int o, const void *v, socklen_t l) {
 typedef enum CURLcode {
     CURLE_OK = 0, CURLE_COULDNT_RESOLVE_HOST = 6, CURLE_COULDNT_CONNECT = 7, CURLE_PARTIAL_FILE = 18, CURLE_WRITE_ERROR = 23,
     CURLE_OUT_OF_MEMORY = 27, CURLE_OPERATION_TIMEDOUT = 28, CURLE_SSL_CONNECT_ERROR = 35, CURLE_ABORTED_BY_CALLBACK = 42,
-    CURLE_GOT_NOTHING = 52, CURLE_RECV_ERROR = 56
+    CURLE_BAD_FUNCTION_ARGUMENT = 43, CURLE_GOT_NOTHING = 52, CURLE_RECV_ERROR = 56
 } CURLcode;
+typedef enum CURLMcode { CURLM_OK = 0, CURLM_OUT_OF_MEMORY = 3 } CURLMcode;
 enum {
     CURLOPT_URL, CURLOPT_USERAGENT, CURLOPT_PROTOCOLS_STR, CURLOPT_FOLLOWLOCATION, CURLOPT_CONNECTTIMEOUT_MS,
     CURLOPT_LOW_SPEED_LIMIT, CURLOPT_LOW_SPEED_TIME, CURLOPT_NOSIGNAL, CURLOPT_IPRESOLVE, CURLOPT_HTTP_VERSION,
     CURLOPT_FORBID_REUSE, CURLOPT_BUFFERSIZE, CURLOPT_SSL_VERIFYPEER, CURLOPT_SSL_VERIFYHOST, CURLOPT_RANGE,
     CURLOPT_WRITEFUNCTION, CURLOPT_WRITEDATA, CURLOPT_HEADERFUNCTION, CURLOPT_HEADERDATA, CURLOPT_XFERINFOFUNCTION,
-    CURLOPT_NOPROGRESS, CURLOPT_SOCKOPTFUNCTION, CURLOPT_SSL_CTX_FUNCTION
+    CURLOPT_NOPROGRESS, CURLOPT_SOCKOPTFUNCTION, CURLOPT_SSL_CTX_FUNCTION, CURLOPT_SSL_CTX_DATA
 };
 typedef enum CURLINFO {
     CURLINFO_RESPONSE_CODE, CURLINFO_REDIRECT_URL, CURLINFO_OS_ERRNO, CURLINFO_NAMELOOKUP_TIME_T, CURLINFO_CONNECT_TIME_T,
@@ -445,7 +447,7 @@ struct CURL {
     char url[UPD_DL_URL_MAX + 1], range[32], redirect[UPD_DL_URL_MAX + 1], protocols[16];
     long connect_ms, low_limit, low_s, follow, nosignal, noprogress;
     data_cb write, header;
-    void *write_u, *header_u;
+    void *write_u, *header_u, *tls_u;
     xfer_cb xfer;
     sock_cb sock;
     tls_cb tls;
@@ -491,6 +493,7 @@ static CURLcode curl_easy_setopt(CURL *c, int o, ...) {
     case CURLOPT_XFERINFOFUNCTION: c->xfer = va_arg(ap, xfer_cb); break;
     case CURLOPT_SOCKOPTFUNCTION: c->sock = va_arg(ap, sock_cb); break;
     case CURLOPT_SSL_CTX_FUNCTION: c->tls = va_arg(ap, tls_cb); break;
+    case CURLOPT_SSL_CTX_DATA: c->tls_u = va_arg(ap, void *); break;
     default: break;
     }
     va_end(ap);
@@ -626,6 +629,7 @@ static CURLcode answer(CURL *c, int kind, int first_host) {
     return body(c, (const u8 *)page, pn, pn, W.kbs);
 }
 
+static int short_waits(void); /* the request's wait for its connection is update.c's own (net_perform) */
 static CURLcode curl_easy_perform(CURL *c) {
     const int n = g_conns < 64 ? g_conns++ : 63;
     Conn *q = &g_conn[n];
@@ -637,6 +641,7 @@ static CURLcode curl_easy_perform(CURL *c) {
     q->tries = g_net_opens;
     q->from = c->range[0] ? strtoul(c->range, NULL, 10) : 0;
     CHECK(ac_open == 1 && ssl_open == 1 && soc_open == 1 && cg_open == 1 && easy_open == 1, "a request without its network");
+    CHECK(multi_open == short_waits(), "a request %s the short waits", multi_open ? "with" : "without");
     CHECK(!c->follow && c->nosignal && c->low_limit == 1024 && c->low_s == 30 && !strcmp(c->protocols, "https") && c->xfer &&
               !c->noprogress && c->connect_ms <= 15000,
           "a request without its limits (connection %ld ms, %ld bytes for %ld s)", c->connect_ms, c->low_limit, c->low_s);
@@ -666,7 +671,7 @@ static CURLcode curl_easy_perform(CURL *c) {
         } else if (kind == K_NO_TCP) r = no_connection(c);
         else {
             r = silence(c, 60);
-            if (!r && c->tls) c->tls(c, NULL, NULL);
+            if (!r && c->tls) c->tls(c, NULL, c->tls_u);
             curl_off_t tcp = us_since(c);
             if (!r && kind == K_MUTE) r = no_connection(c);
             if (!r && kind == K_TLS_ERR) r = CURLE_SSL_CONNECT_ERROR;
@@ -684,6 +689,50 @@ static CURLcode curl_easy_perform(CURL *c) {
     q->curl = (int)r;
     q->ms = g_now - c->t0;
     return r;
+}
+
+typedef struct CURLMsg {
+    union {
+        CURLcode result;
+    } data;
+} CURLMsg;
+typedef struct CURLM {
+    CURL *c;
+    CURLMsg msg;
+} CURLM;
+static CURLM *curl_multi_init(void) {
+    multi_open++;
+    return calloc(1, sizeof(CURLM));
+}
+static CURLMcode curl_multi_add_handle(CURLM *m, CURL *c) {
+    m->c = c;
+    return CURLM_OK;
+}
+static CURLMcode curl_multi_perform(CURLM *m, int *running) {
+    m->msg.data.result = curl_easy_perform(m->c);
+    *running = 0;
+    return CURLM_OK;
+}
+static const CURLMsg *curl_multi_info_read(CURLM *m, int *left) {
+    *left = 0;
+    return &m->msg;
+}
+static CURLMcode curl_multi_poll(CURLM *m, void *fds, unsigned nfds, int ms, int *n) {
+    (void)m, (void)fds, (void)nfds, (void)ms;
+    *n = 0;
+    CHECK(0, "a wait after the transfer's end");
+    return CURLM_OUT_OF_MEMORY;
+}
+static CURLMcode curl_multi_remove_handle(CURLM *m, CURL *c) {
+    CHECK(m->c == c, "another transfer removed");
+    m->c = NULL;
+    return CURLM_OK;
+}
+static CURLMcode curl_multi_cleanup(CURLM *m) {
+    CHECK(!m->c, "the multi handle freed with its transfer");
+    multi_open--;
+    free(m);
+    return CURLM_OK;
 }
 
 /* ---- AM, FS, APT, PTMU, threads ---- */
@@ -800,7 +849,7 @@ static void *threadCreate(void (*fn)(void *), void *a, size_t s, int p, int core
 #define UPD_WIFI_MS 10000u
 static const char k_install_marker[] = "the download check", k_protocols[] = "https";
 static struct {
-    int update_install_overwrite, update_rcvbuf, update_rcvbuf_given;
+    int update_install_overwrite, update_rcvbuf, update_rcvbuf_given, update_wait;
 } g_cfg;
 static int g_use_file = 1, g_slot_done = 1, g_dirty, g_dirty_plain; /* update.txt's */
 static UpdFlavourState g_st;
@@ -838,6 +887,7 @@ static void text_args(UpdTextArgs *a, const UpdVersion *v) {
 #undef FILE
 #undef setvbuf
 #undef free
+static int short_waits(void) { return g_cfg.update_wait && !g_net_own; }
 
 /* update.txt as a start would read it: the file, or the complete update.tmp of a write cut short */
 static const char *state_text(void) {
@@ -1013,6 +1063,8 @@ static void fresh(const char *name) {
     W.page_ms = 100;
     g_cfg.update_rcvbuf = 32768;
     g_cfg.update_rcvbuf_given = 0;
+    g_cfg.update_wait = 20;
+    g_net_own = 0;
     g_card_plain = g_tv = 0;
     g_looked[0] = 0;
     g_now += 100000;
@@ -1049,8 +1101,8 @@ static void as_it_ships(void) {
     shipped("as it ships: a good network");
     r = update();
     WANT(r, UPI_DONE, 1, 2, 0, 1000, 5000);
-    CHECK(strstr(g_log, "request 1 to github.com from 0 (plain socket): name 40, connected 100, handshake 700, first byte 730, "
-                        "end 730 ms; http 302, 0 KB, 0 KB/s, curl 0\n"),
+    CHECK(strstr(g_log, "request 1 to github.com from 0 (plain socket): name 40, connected 100 (0 waits, 0 ended), "
+                        "handshake 700, first byte 730, end 730 ms; http 302, 0 KB, 0 KB/s, curl 0\n"),
           "the first request's line:\n%s", g_log);
     no_line();
     shipped("as it ships: a console on which no changed socket would work");
@@ -1128,8 +1180,8 @@ static void scenarios(void) {
     fresh("a good network");
     r = update();
     WANT(r, UPI_DONE, 1, 2, 2, 1000, 5000);
-    CHECK(strstr(g_log, "request 1 to github.com from 0 (receive buffer 8192, asked 32768, now 32768): name 40, connected 100, "
-                        "handshake 700, first byte 730, end 730 ms; http 302, 0 KB, 0 KB/s, curl 0\n"),
+    CHECK(strstr(g_log, "request 1 to github.com from 0 (receive buffer 8192, asked 32768, now 32768): name 40, "
+                        "connected 100 (0 waits, 0 ended), handshake 700, first byte 730, end 730 ms; http 302, 0 KB, 0 KB/s, curl 0\n"),
           "the first request's line:\n%s", g_log);
     CHECK(!fs_find(UPD_FILE) && !fs_find(UPD_TMP), "a good download wrote update.txt: %s", state_text());
 
@@ -1138,8 +1190,8 @@ static void scenarios(void) {
     W.script[0] = K_MUTE;
     r = update();
     WANT(r, UPI_DONE, 2, 3, 1, 8000, 13000);
-    CHECK(strstr(g_log, "request 1 to github.com from 0 (receive buffer 8192, asked 32768, now 32768): name 40, connected 100, "
-                        "handshake -, first byte -, end 8000 ms; http 0, 0 KB, 0 KB/s, curl 28\n") &&
+    CHECK(strstr(g_log, "request 1 to github.com from 0 (receive buffer 8192, asked 32768, now 32768): name 40, "
+                        "connected 100 (0 waits, 0 ended), handshake -, first byte -, end 8000 ms; http 0, 0 KB, 0 KB/s, curl 28\n") &&
               strstr(g_log, "request 2 to github.com from 0 (plain socket): name 40"),
           "the requests' lines:\n%s", g_log);
     fresh("no socket with a changed buffer ever gets an answer");
@@ -1582,6 +1634,8 @@ static void random_sessions(int n) {
         const int key = (int)rnd(8);
         g_cfg.update_rcvbuf = keys[key];
         g_cfg.update_rcvbuf_given = key > 5 || rnd(8) == 0;
+        g_cfg.update_wait = i % 4 ? 20 : 0; /* 0: curl_easy_perform itself; */
+        g_net_own = i % 5 == 0;             /* also after a check that only its second try brought through */
         /* what an earlier version or start left in update.txt, and what the check wrote there */
         static const char *const files[] = {"rubbish\n", "sarecomp3ds plain 0.0.1\n", PLAIN_LINE,
                                             "sarecomp3ds-3d announced 0.2.0\nsarecomp3ds announced 0.2.0\nsarecomp3ds known 0.2.0 2 1766480000\n"};

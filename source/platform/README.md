@@ -9,7 +9,7 @@ that the gates and the research tools drive. Both compile the same `source/core`
 | Files | What |
 |---|---|
 | `main.c` | the app: boot, the field loop and frame limiter, input, replays, the two apps (the play app and the hardware test), the hardware test's run selector |
-| `pvr_c3d.c`, `pvr_gpu.v.pica`, `c3d_flush.h` | the renderer: captured PowerVR2 frames drawn with citro3d on the top screen; the texture cache |
+| `pvr_c3d.c`, `pvr_gpu.v.pica`, `pvr_gpu_rgb.v.pica`, `c3d_flush.h` | the renderer: captured PowerVR2 frames drawn with citro3d on the top screen; the texture cache |
 | `render_job.c`, `c3d_job_part.h` | the render job's worker on core 2 and the marker of the renderer's job part |
 | `bottom_c3d.c/h`, `ui.v.pica` | the bottom screen: the game's HUD, pictures, progress bar, place names, the fps and text |
 | `audio.c`, `audio_ctl.c/h`, `audio_limit.h` | audio output through ndsp: queue depth and playback rate, fades, output gain and limiter |

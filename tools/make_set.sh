@@ -13,7 +13,8 @@
 #   --redo STEP       redo STEP and every step after it
 #   --stop-after STEP stop after STEP
 #
-# The steps, each skipped when its output is there and its inputs have not changed:
+# The steps, each skipped when its output is there and its inputs have not changed (for a step that makes something from the
+# traces: the generator itself too, with the modules and the source files that it reads):
 #   runner    the PC runner without generated code (build/host/sarecomp-host.exe)
 #   boot      two traces of the interpreter: the boot with START pressed now and then (build/trace/start40.satb,
 #             plus the sound driver's words and a sound-RAM dump) and the attract demos (build/trace/attract.satb)
@@ -91,13 +92,25 @@ redo() {
 }
 # sig FILE...: the names, sizes and times of the inputs; a step whose saved sig differs runs again
 sig() { local f; for f in "$@"; do [ -e "$f" ] && stat -c '%n %s %Y' "$f"; done; }
+# made FILE...: the names and the contents of the tools: a look at another git branch and back changes their times alone
+made() { local f; for f in "$@"; do [ -e "$f" ] && echo "$f $(sha256sum < "$f")"; done; }
+# What the generators are made of: the scanner that finds the code, and the recompiler. A new module or a new source file that
+# one of them reads belongs here (tests/build_scripts_check.py follows the imports and the file names, and compares).
+SCAN=(tools/recomp/sh4static.py tools/disc/{gdls,prs}.py source/core/sh4_optable.h)
+SETGEN=(tools/recomp/{sh4recomp,sh4gen_v2,sh4gen_thr,sh4gen_func}.py source/core/{sh4_ops,sh4_optable}.h source/core/idle_skip.c
+        source/core/fast/fast_sync.def)
 fresh() { [ -f "$W/$1.sig" ] && [ "$(cat "$W/$1.sig")" = "$2" ]; }   # fresh STEP SIG
 stopping() { [ "$STOP" = "$1" ] && { say "stopped after $1, as asked ($(mins "$T0") in all)"; exit 0; }; }
-# run_emu DIR FIELDS VAR=VALUE...: the runner in its own folder DIR (it writes build/host/ there)
+# the runner's lines for a game that went where the 3DS would end it (as in tools/gates.sh, which says more): the PC runner
+# goes on after that and ends with 0, but its trace holds nothing more of the game
+GONE_LINES='^cpu: frame [0-9]*: lost: \|^cpu: lost fields [1-9]\|^cpu: lost fields 0, .* RAM [1-9]\|^mem: frame [0-9]*: a guest store reached the pad'
+# run_emu DIR FIELDS VAR=VALUE...: the runner in its own folder DIR (it writes build/host/ there); rc.txt: its exit code, or
+# more than that when the game was lost
 run_emu() {
   local d=$1 n=$2; shift 2
   rm -rf "$d"; mkdir -p "$d/build/host"
-  (cd "$d" && env "$@" "$REPO/$RUN_EXE" "$C" "$G" "$n" > log.txt 2>&1; echo $? > rc.txt)
+  (cd "$d" && env "$@" "$REPO/$RUN_EXE" "$C" "$G" "$n" > log.txt 2>&1; rc=$?; gone=$(grep -am1 "$GONE_LINES" log.txt | tr -d '\r')
+   echo "$rc${gone:+, but the game was lost ($gone)}" > rc.txt)
 }
 abs() { cygpath -m "$REPO/$1"; }
 
@@ -151,7 +164,7 @@ step_warp() {
   for name in $names; do
     d=build/cov/${name}_trace
     # --redo warp runs every chain again; otherwise only a chain that ended badly runs again
-    # (covrun.py itself runs again a chain stopped before its done.txt)
+    # (covrun.py itself runs again a chain that was stopped)
     if redo warp || { [ -f "$d/done.txt" ] && ! { grep -q '^exit 0,' "$d/done.txt" && [ -s "$d/trace.satb" ]; }; }; then
       rm -rf "$d"
     fi
@@ -166,7 +179,8 @@ step_warp() {
     esac
     local t=$(date +%s)
     "$PY" -I tools/recomp/covrun.py matrix --exe "$(abs "$EXE")" --runs build/cov --chains "$(cygpath -m "$CHAINS")" \
-      --kind trace --jobs 2 --content "$C" --gdi "$G" || die "warp: tools/recomp/covrun.py stopped"
+      --kind trace --jobs 2 --content "$C" --gdi "$G"
+    case $? in 0|3) ;; *) die "warp: tools/recomp/covrun.py stopped" ;; esac    # 3: some chains ended badly, named below
     say "warp: the chains ran in $(mins $t)"
   else
     say "warp: all $n chains of $(basename "$CHAINS") are finished"
@@ -183,10 +197,10 @@ step_warp() {
       bad="$bad $name"
     fi
   done
-  [ -z "$bad" ] || echo "warp: WARNING: these chains left no trace (see build/cov/<name>_trace/err.txt and log.txt;" \
+  [ -z "$bad" ] || echo "warp: WARNING: these chains left no trace, or the game was lost in them (see build/cov/<name>_trace/done.txt, err.txt and log.txt;" \
                         "a rerun of make_set.sh tries them again):$bad" >&2
   [ $ok -gt 0 ] || die "warp: no chain finished"
-  local s; s=$(sig "$TR"/warp_*.satb "$TR/start40.satb" "$TR/attract.satb")
+  local s; s=$(made tools/recomp/satbtool.py; sig "$TR"/warp_*.satb "$TR/start40.satb" "$TR/attract.satb")
   if ! fresh warp "$s" || [ ! -f "$TR/manifest.csv" ]; then
     "$PY" -I tools/recomp/satbtool.py manifest "$TR/manifest.csv" "$TR"/warp_*.satb \
       --base "$TR/start40.satb" "$TR/attract.satb" > "$W/manifest.log" || die "warp: satbtool.py manifest failed"
@@ -200,7 +214,7 @@ step_warp() {
 
 # ---------------------------------------------------------------- static
 step_static() {
-  local s; s=$(sig "$TR/start40.satb" "$TR/attract.satb" "$TR"/warp_*.satb)
+  local s; s=$(made "${SCAN[@]}"; sig "$TR/start40.satb" "$TR/attract.satb" "$TR"/warp_*.satb)
   if ls "$TR"/static_*.satb > /dev/null 2>&1 && grep -q ',static,' "$TR/manifest.csv" 2>/dev/null &&
      fresh static "$s" && ! redo static; then say "static: the static traces are there"; return; fi
   say "static: static discovery of the disc's program files (a minute or two)"
@@ -219,7 +233,7 @@ GEN_ARGS=(--min-count 1 --v2 --hot-min 40000 --fpu-spec-min 2000 --budget-kb 450
 step_generate() {
   local traces=("$TR/start40.satb" "$TR/attract.satb" "$TR"/warp_*.satb "$TR"/static_*.satb) extra=()
   [ -s build/nolink_fast.txt ] && extra=(--nolink build/nolink_fast.txt)
-  local s; s=$(sig "${traces[@]}" "$TR/manifest.csv" build/nolink_fast.txt; echo "${GEN_ARGS[*]} ${extra[*]}")
+  local s; s=$(made "${SETGEN[@]}"; sig "${traces[@]}" "$TR/manifest.csv" build/nolink_fast.txt; echo "${GEN_ARGS[*]} ${extra[*]}")
   if [ -f source/recomp_fast/recomp_table.c ] && fresh generate "$s" && ! redo generate; then
     say "generate: source/recomp_fast is up to date"; return
   fi
@@ -238,7 +252,7 @@ step_generate() {
 
 # ---------------------------------------------------------------- arm7
 step_arm7() {
-  local s; s=$(sig "$W/aram.bin" "$TR/arm7_pcs.txt")
+  local s; s=$(made tools/recomp/arm7gen.py; sig "$W/aram.bin" "$TR/arm7_pcs.txt")
   if [ -f source/recomp/arm7_static.inc ] && fresh arm7 "$s" && ! redo arm7; then
     say "arm7: source/recomp/arm7_static.inc is up to date"; return
   fi
@@ -251,7 +265,8 @@ step_arm7() {
 # ---------------------------------------------------------------- hidden
 step_hidden() {
   local t=$(date +%s) s
-  s=$(sig "$SA_GDI" "$CONTENT/postpal-main-ram.bin" "$CONTENT/boot.bin" tools/recomp/{hiddentab,hiddenread,sh4live,sh4static}.py)
+  s=$(sig "$SA_GDI" "$CONTENT/postpal-main-ram.bin" "$CONTENT/boot.bin"; made tools/recomp/{hiddentab,hiddenread,sh4live}.py "${SCAN[@]}" \
+      source/core/natives/hidden_table.h)
   if [ -f source/recomp/hidden_table.inc ] && fresh hidden "$s" && ! redo hidden; then
     say "hidden: source/recomp/hidden_table.inc is up to date"; return
   fi
@@ -310,8 +325,8 @@ step_links() {
 # ---------------------------------------------------------------- whole
 step_whole() {
   local s
-  s=$(sig source/recomp_fast/recomp_table.c "$CONTENT/postpal-main-ram.bin" tools/recomp/{sh4gen_whole,sh4gen_v2,sh4recomp}.py \
-      tools/recomp/whole_{functions,natives}.txt source/core/fast/fast_sync.def)
+  s=$(sig source/recomp_fast/recomp_table.c "$CONTENT/postpal-main-ram.bin"
+      made tools/recomp/sh4gen_whole.py "${SETGEN[@]}" tools/recomp/whole_{functions,natives}.txt)
   if [ -f source/recomp_fast/recomp_whole.c ] && fresh whole "$s" && ! redo whole; then
     say "whole: source/recomp_fast/recomp_whole.c is up to date"; return
   fi

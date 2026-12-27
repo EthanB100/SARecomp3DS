@@ -11,7 +11,7 @@
  * exactly 1 in the clipper, windows outside main RAM or over each other, a watched line, a slice that may end inside)
  * they decline before anything of it is done, and nj_clip_walk goes on as before from the same place.
  *
- * NJ_PLANT(21..49): tests/njcw_check.c's planted faults (compiled out). */
+ * NJ_PLANT(21..49, 54 to 56, 60): tests/njcw_check.c's planted faults (compiled out). */
 
 #include "core/natives/offscreen.h"
 
@@ -421,10 +421,12 @@ static NATIVE_NOINLINE void nc_make(const Sh4 *c, const NcK *restrict k, const N
     nc_cut(k, e, col, t->uv + 2 * t->t, q);
     nc_cut_push(k, t->nt - t->t, t->r1, c->r[13]);
 }
-/* The corners e lie beyond one same edge of the picture. */
+/* The corners e lie beyond one same edge of the picture (g_off_wide: with the wide sides as well). */
 static inline int nc_outside(const u8 *const *e) {
     const u32 m = off_code((const OffU32 *)e[0]) & off_code((const OffU32 *)e[1]);
-    return m && (m & off_code((const OffU32 *)e[2]));
+    if (!m || !(m & off_code((const OffU32 *)e[2]))) return 0;
+    return LIKELY(!g_off_wide) || NJ_PLANT(55) || (off_code_wide((const OffU32 *)e[0]) & off_code_wide((const OffU32 *)e[1]) &
+                                                   off_code_wide((const OffU32 *)e[2])) != 0;
 }
 /* The picture's depths count a cut triangle that is not sent (its corners in front and the near plane, 1.0). */
 static NATIVE_NOINLINE void nc_cut_depth(const u8 *const *e) {
@@ -475,7 +477,7 @@ static inline __attribute__((always_inline)) int nc_strips(Sh4 *restrict c, NcK 
     /* the picture's range of depths has the model's points already, and the near plane, where a cut triangle gets corners */
     const int deep = all && !ta_z_has(g_nj_out.zlo, NJ_PLANT(54) ? g_nj_out.zhi : 0x3F800000u);
     u32 sc[4][8];
-#define NC_SEND() (nc_flush(np, len, ns, a0), base += np, a0 = r14, np = ns = 0, q = g_txf_w)
+#define NC_SEND() (nc_flush(np, len, ns, a0), base += NJ_PLANT(60) ? 0 : np, a0 = r14, np = ns = 0, q = g_txf_w)
 /* vertex j of the strip, entry e, as cw_vertex sends it, with the parameter word w */
 #define NC_PUT(e, j, w) do { \
         const CwU32 *const e_ = (const CwU32 *)(e); \
@@ -564,11 +566,8 @@ static inline __attribute__((always_inline)) int nc_strips(Sh4 *restrict c, NcK 
                 } else {
                     cost += 3;
                     if (open) {
-                        if (all) {
-                            left_out++;
-                            run = (NcTri){.ix = ix, .uv = uv, .t = t + 1};
-                            at = 1;
-                        } else {
+                        if (all) left_out++;        /* (not noted as the last run: this triangle's cut comes after it) */
+                        else {
                             NC_PUT(e1, t + 1, 0xF0000000u);
                             len[ns++] = (u32)(q - qs);
                         }

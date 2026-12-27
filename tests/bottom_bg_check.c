@@ -7,10 +7,15 @@
  * drawn only when something on it changed (bg_news, asked at every present), so a new picture that nobody notices never
  * comes. Until it is there neither the former place's picture nor the new name shows (g_bg_wait).
  *
+ * The third part: the app closed while the loader still has a request before it. An older signal that waits makes
+ * libctru's LightEvent_Signal return at once, without a barrier: the loader may take that one, not see yet that it is to
+ * end, and sleep for good, and the exit waits for it without a limit.
+ *
  * bottom_bg_frag.inc is cut out of bottom_c3d.c unchanged by tests/cut_functions.py: bg_tex_make, bg_init, bg_exit,
  * bg_news and bg_service, the call of each bottom pass. The memory (a number of free blocks), the loader thread (it reads
  * a picture between two passes), the cores and the log are models here. tests/run.sh also builds a copy without the
- * start's textures and one that compares the slots' states alone, as before: both must fail.
+ * start's textures, one that compares the slots' states alone, one whose name does not wait and one without the barrier at the
+ * exit, as before: all must fail.
  * usage: bottom_bg     exit code: 1 if any check failed. */
 #include <stdarg.h>
 #include <stdbool.h>
@@ -55,7 +60,14 @@ static void C3D_TexSetFilter(C3D_Tex *t, int a, int b) { (void)t, (void)a, (void
 static void C3D_TexSetWrap(C3D_Tex *t, int a, int b) { (void)t, (void)a, (void)b; }
 static void c3d_flush(const void *p, u32 n) { (void)p, (void)n; }
 static void LightEvent_Init(LightEvent *e, int t) { (void)t; e->set = 0; }
-static void LightEvent_Signal(LightEvent *e) { e->set = 1; }
+static volatile int g_bg_quit; /* bottom_c3d.c's, below; what the loader's core surely sees of it: at the last barrier */
+static int g_quit_seen, g_sleeps; /* g_sleeps: the loader took an older signal, saw nothing of the exit and sleeps */
+static void t_sync(void) { g_quit_seen = g_bg_quit; }
+#define __sync_synchronize() t_sync()
+static void LightEvent_Signal(LightEvent *e) {
+    if (e->set && g_quit_seen != g_bg_quit) g_sleeps = 1;
+    e->set = 1;
+}
 static Result svcGetThreadPriority(s32 *p, int h) { (void)h; *p = 0x30; return 0; }
 static u32 g_cpu_pct;
 static Result APT_GetAppCpuTimeLimit(u32 *p) { *p = g_cpu_pct; return 0; }
@@ -86,7 +98,7 @@ static int g_bg_on, g_bg_files, g_bg_want = BG_ID_NONE, g_bg_seen[BG_SLOTS], g_b
 static Thread g_bg_thread;
 static char g_bg_core_name[16];
 static LightEvent g_bg_ev;
-static volatile int g_bg_quit, g_bg_req = -1;
+static volatile int g_bg_req = -1;
 static int g_is_new3ds = 1;
 static struct { int bg_core; } g_cfg;
 static void bg_thread_fn(void *arg) { (void)arg; }
@@ -159,12 +171,14 @@ static void start(int files, int blocks, int thread_fails) {
     g_cfg.bg_core = 1;
     g_cpu_pct = 0;
     g_bg_req = -1;
+    g_quit_seen = g_sleeps = 0;
     g_bg_on = bg_init();
 }
 static void end(const char *what, int blocks) {
     bg_exit();
     CHECK(!g_threads && !g_made && g_blocks == blocks, "%s: after the exit %d threads, %d textures, %d of %d blocks", what,
           g_threads, g_made, g_blocks, blocks);
+    CHECK(!g_sleeps, "%s: the exit waits for ever: the loader sleeps", what);
 }
 
 int main(void) {
@@ -218,6 +232,12 @@ int main(void) {
         CHECK(!bg_news() && !bg_news(), "nothing changed, but the bottom screen would be drawn again");
         end("a tour", 100);
     }
+
+    /* closed right after a picture was asked for: the loader has not begun */
+    start(3, 100, 0);
+    g_bg_want = a;
+    CHECK(bg_service() < 0 && g_bg_ev.set && g_bg_req >= 0, "the first picture was not asked for");
+    end("closed while a picture is asked for", 100);
 
     printf("bottom_bg: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail != 0;

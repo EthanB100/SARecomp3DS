@@ -12,15 +12,23 @@
  *   register it would have stored to unchanged;
  * - the host's negative control (g_is_probe_unsafe) proves the counting loop: the state check is what refuses it.
  *
+ * And the clock of the runtime's watchdog on the PC (host/threadtime.h), which decides whether a field was too long: it
+ * goes on while this thread works and stands still while it does not run, however full the PC is.
+ *
  * Prints one OK or FAIL line last; exit code = failures. */
 #include "core/sh4.h"
 #include "core/idle_skip.h"
 #include "core/hw/mem.h"
+#ifdef _WIN32
+#include "platform/host/threadtime.h"
+__declspec(dllimport) void __stdcall Sleep(unsigned long ms);
+#endif
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 void dc_log(const char *fmt, ...) { (void)fmt; }
 volatile int g_render_job_step;
@@ -160,7 +168,21 @@ int main(void) {
     prog(k7, 6);
     result("inner loop", probe_at("inner loop", A + 2, 0, 2, 0, 0), 1);
 
+#ifdef _WIN32
+    /* the watchdog's clock: 300 ms of work pass on it (within a minute of trying, on the fullest PC), half a second of
+     * waiting does not (the gates' limit is 2,000) */
+    const time_t t0 = time(NULL);
+    unsigned long long a = thread_ms(), b = a;
+    expect(a > 0, "the watchdog's clock: 0 is no stamp");
+    while (b < a + 300 && time(NULL) - t0 < 60) b = thread_ms();
+    expect(b >= a + 300, "the watchdog's clock stands while the thread works");
+    a = thread_ms();
+    Sleep(500);
+    b = thread_ms();
+    expect(b - a < 100, "the watchdog's clock goes on while the thread waits");
+#endif
+
     printf("proven_wait_check: %d checks, %d failed (7 loops: proven waits, refusals by reason, every probe rolled "
-           "back)\n", g_checks, g_fails);
+           "back; the watchdog's clock)\n", g_checks, g_fails);
     return g_fails;
 }

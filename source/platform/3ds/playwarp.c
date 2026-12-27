@@ -21,7 +21,11 @@
  *
  * The tails setting (Settings, Game, "Tails follows Sonic"; config tails_follows, Off by default in the play app):
  * the machine writes the game's "no follower now" word at every level start while Sonic plays (warp.h
- * warp_set_tails). The word is not part of the save, so the save file stays open for it. */
+ * warp_set_tails). The word is not part of the save, so the save file stays open for it.
+ *
+ * The boss rings setting (Settings, Game, "Reset rings at bosses"; config boss_rings, Off by default): the machine
+ * writes the ring count 0 at a boss's level start (warp.h warp_set_boss_rings), as the game does itself for an action
+ * stage. The count in hand is not part of the save either. */
 #include <3ds.h>
 
 #include <stdio.h>
@@ -82,7 +86,7 @@ static void refresh_status(void) {
     g_st_ok = 1;
 }
 
-void data_session_start(int tails_follows) {
+void data_session_start(int tails_follows, int boss_rings) {
     g_on = 1;
     g_file_open = 0;
     warp_init(data_poke, data_log, 0);
@@ -92,6 +96,8 @@ void data_session_start(int tails_follows) {
     warp_set_upgrades(WARP_UPG_WARPED); /* only after the first warp, when the save file is closed (below) */
     if (tails_follows >= 0) warp_set_tails(tails_follows); /* logged either way: a recording says which it had */
     else hwlog_printf("sys: tails follows: the recording's poke lines (replay)\n");
+    if (boss_rings >= 0) warp_set_boss_rings(boss_rings); /* the same */
+    else hwlog_printf("sys: boss rings: the recording's poke lines (replay)\n");
     refresh_status();
     g_crash_warp_set = 1;
     hwlog_flush();
@@ -186,6 +192,13 @@ void data_cmd_tails(u32 fr, int follows) {
     (void)fr; /* the machine logs "warp: frame N tails follows on|off" with the paused boundary */
     if (!g_on || data_status()->tails_follows == (follows != 0)) return;
     warp_set_tails(follows);
+    refresh_status();
+}
+
+void data_cmd_boss_rings(u32 fr, int on) {
+    (void)fr; /* the machine logs "warp: frame N boss rings reset on|off" with the paused boundary */
+    if (!g_on || data_status()->boss_rings == (on != 0)) return;
+    warp_set_boss_rings(on);
     refresh_status();
 }
 

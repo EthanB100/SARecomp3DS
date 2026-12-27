@@ -8,4 +8,4 @@ point sarecomp3ds Settings > Game > Check now
 point sarecomp3ds-3d The 3D game's own point
 point sarecomp3ds-3d Shown only in the 3D game
 end
-sig k1 Osfh0loeyScJG1/8d/qkkcM3kXTyno/jzZttNqg8eAHLzM1brk1C/mUNPLAHp7SSIaH+loM7ypOkNEY8DltoAQ==
+sig k1 u4FR7HjKaiACuYt62fJ05PYsdbObRfsuk4uNLX6R/iZ8jUzHt8KcYZNkfRBwFPord1j6pVwm3+H6FdM+RjX8BA==

@@ -18,6 +18,8 @@
  * 3b. What is new ("point" lines, docs/design/update-notes.md): the own game's points in order, the other game's
  *    ignored, at most UPD_POINTS_MAX of at most UPD_POINT_MAX bytes, a bad point ignored and never refused, control
  *    characters, duplicates, a notice made too long by points; unknown line kinds ignored (pinned for later formats).
+ *    The longer list ("note" lines): the same rules at UPD_NOTES_MAX and UPD_NOTE_MAX; a notice with any notes at all,
+ *    good or bad, gives the version, file and points of the same notice without them.
  * 3. The manifest: a good one; unknown lines and extra tokens taken; each flavour reads only its own line
  *    (sarecomp3dsx is another name); no own line = up to date. Refused: a flipped bit at every position; another
  *    key; a key not set; the wrong channel (test or keycheck in a release app, release in a test build); a CR, a
@@ -48,7 +50,8 @@
  *    and space check; every state's page pinned word for word, its rows and keys, and every text fitting at the
  *    largest values; the tries (upd_dl_next_try): every end of every try against a table written here, and random
  *    sessions of updates (never more than two tries, the second always plain, nothing but plain tries once the
- *    network has ended one with the larger buffer).
+ *    network has ended one with the larger buffer);
+ *  - the check's own two tries (upd_check_again, upd_check_limits).
  * Exit code: 1 if any check failed. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -836,6 +839,8 @@ static void check_texts(void)
         "Your save and settings stay as they are.",
         "This page shows once for each new version. The Menu (hold SELECT) shows a reminder.",
         "OK",
+        "What's new",
+        "What's new in %v",
         "Version %v is out: see the Menu",
         "%g %v is out (you have %i). See Releases on the project's GitHub page.",
         "Check for updates",
@@ -1069,6 +1074,98 @@ static void check_rfc8032(void)
     }
 }
 
+/* the longer list: "note" lines, by the points' rules at their own bounds */
+static void check_notes(void)
+{
+    static char body[8192], file[8192 + 256], ext[6000];
+    const char *name = MYNAME, *other = upd_flavour_name(OTHER);
+    UpdManifest m;
+    size_t n, o = 0;
+
+    make_body(body, sizeof body, "release", 7, "0.5.2", "0.5.2", NULL);
+    CHECK(upd_parse_body(body, strlen(body), UPD_CH_RELEASE, name, &m) == UPD_READ_OK && m.nnotes == 0, "no notes");
+
+    /* the own notes in order, before, between and after the points; the other game's ignored */
+    snprintf(ext, sizeof ext, "note %s First, before the points\npoint %s One\nnote %s Not this one\nnote %s Second\npoint %s Two\nnote %s Third\n",
+             name, name, other, name, name, name);
+    make_body(body, sizeof body, "release", 7, "0.5.2", "0.5.2", ext);
+    n = make_file(body, 0, 1, file, sizeof file);
+    CHECK(read_exact(file, n, &g_keys, UPD_CH_RELEASE, name, &m) == UPD_READ_OK && m.nnotes == 3 &&
+              !strcmp(m.note[0], "First, before the points") && !strcmp(m.note[1], "Second") && !strcmp(m.note[2], "Third"),
+          "own notes in order (%d)", m.nnotes);
+    CHECK(m.npoints == 2 && !strcmp(m.point[0], "One") && !strcmp(m.point[1], "Two") && m.has_game && m.file.ok && m.seq == 7,
+          "notes change nothing else");
+
+    /* more than the list takes: the first UPD_NOTES_MAX, each of the longest length */
+    char longest[UPD_NOTE_MAX + 2];
+    memset(longest, 'n', sizeof longest);
+    longest[UPD_NOTE_MAX] = 0;
+    for (int i = 0; i < UPD_NOTES_MAX + 3; i++) o += (size_t)snprintf(ext + o, sizeof ext - o, "note %s %02d%s\n", name, i, longest + 2);
+    make_body(body, sizeof body, "release", 7, "0.5.2", "0.5.2", ext);
+    n = make_file(body, 0, 1, file, sizeof file);
+    int right = 0;
+    CHECK(read_exact(file, n, &g_keys, UPD_CH_RELEASE, name, &m) == UPD_READ_OK && m.nnotes == UPD_NOTES_MAX, "too many notes: %d kept", m.nnotes);
+    for (int i = 0; i < m.nnotes; i++) right += atoi(m.note[i]) == i && strlen(m.note[i]) == UPD_NOTE_MAX;
+    CHECK(right == UPD_NOTES_MAX && m.npoints == 0 && m.has_game && m.file.ok, "the longest list: %d of %d whole", right, UPD_NOTES_MAX);
+
+    /* the length and the shape: one byte more, empty, a space at either end, another word or name: ignored */
+    longest[UPD_NOTE_MAX] = 'n', longest[UPD_NOTE_MAX + 1] = 0;
+    snprintf(ext, sizeof ext, "note %s %s\nnote %s\nnote %s \nnote %s  two\nnote %s end \nnote %sx y\nnote\nnote \nnotes %s z\nNote %s z\nnote %s ok\n",
+             name, longest, name, name, name, name, name, name, name, name);
+    make_body(body, sizeof body, "release", 7, "0.5.2", "0.5.2", ext);
+    CHECK(upd_parse_body(body, strlen(body), UPD_CH_RELEASE, name, &m) == UPD_READ_OK && m.nnotes == 1 && !strcmp(m.note[0], "ok"),
+          "the notes' length and shape: %d kept (%.20s)", m.nnotes, m.nnotes ? m.note[0] : "");
+    static const char bad[] = {'\t', 0x01, 0x1B, 0x7F, (char)0x80, (char)0xE2, '\r'};
+    for (size_t b = 0; b < sizeof bad; b++) {
+        snprintf(ext, sizeof ext, "note %s A%cB\nnote %s fine\n", name, bad[b], name);
+        make_body(body, sizeof body, "release", 7, "0.5.2", "0.5.2", ext);
+        CHECK(upd_parse_body(body, strlen(body), UPD_CH_RELEASE, name, &m) == UPD_READ_OK && m.nnotes == 1 && !strcmp(m.note[0], "fine"),
+              "byte %02X in a note: ignored (%d)", (unsigned char)bad[b], m.nnotes);
+    }
+
+    /* never in the way of a version: random notes, good and bad, anywhere in the body; everything but the notes is what
+     * the notice says without them */
+    for (int c = 0; c < 4000; c++) {
+        UpdManifest plain, with;
+        char *lines[10];
+        static char b1[8192], b2[8192];
+        int nl = 0;
+        snprintf(ext, sizeof ext, "point %s One\npoint %s Theirs\npoint %s Two\n", name, other, name);
+        make_body(b1, sizeof b1, "release", 7, "0.5.2", "0.5.3", ext);
+        CHECK(upd_parse_body(b1, strlen(b1), UPD_CH_RELEASE, name, &plain) == UPD_READ_OK && plain.npoints == 2, "without notes");
+        snprintf(ext, sizeof ext, "%s", b1);
+        for (char *p = strtok(ext, "\n"); p && nl < 10; p = strtok(NULL, "\n")) lines[nl++] = p;
+        o = 0;
+        for (int i = 0; i < nl; i++) {
+            o += (size_t)snprintf(b2 + o, sizeof b2 - o, "%s\n", lines[i]);
+            for (unsigned k = i < nl - 1 ? rnd() % 4 : 0; k; k--) { /* after line 1, before "end" */
+                o += (size_t)snprintf(b2 + o, sizeof b2 - o, "note%s%s ", rnd() % 8 ? " " : "", rnd() % 4 ? name : other);
+                for (unsigned l = rnd() % 130; l; l--) b2[o++] = (char)(rnd() % 40 ? 32 + rnd() % 95 : 1 + rnd() % 9);
+                b2[o++] = '\n';
+                b2[o] = 0;
+            }
+        }
+        const UpdReadErr e = upd_parse_body(b2, strlen(b2), UPD_CH_RELEASE, name, &with);
+        int ends = 1;
+        for (int i = 0; i < with.nnotes; i++)
+            ends &= with.note[i][0] > ' ' && with.note[i][strlen(with.note[i]) - 1] > ' ' && strlen(with.note[i]) <= UPD_NOTE_MAX;
+        with.nnotes = 0;
+        memset(with.note, 0, sizeof with.note);
+        CHECK(e == UPD_READ_OK && nl == 8 && ends && !memcmp(&with, &plain, sizeof with), "a notice with notes reads otherwise (%s):\n%s", upd_read_err_name(e), b2);
+    }
+
+    /* what refuses a notice refuses one with notes: seq or a game twice, more than 4,096 bytes */
+    snprintf(ext, sizeof ext, "note %s x\nseq 8\n", name);
+    make_body(body, sizeof body, "release", 7, "0.5.2", "0.5.2", ext);
+    n = make_file(body, 0, 1, file, sizeof file);
+    CHECK(read_exact(file, n, &g_keys, UPD_CH_RELEASE, name, &m) == UPD_READ_BODY && m.nnotes == 0, "seq twice with a note");
+    o = 0;
+    for (int i = 0; i < 32; i++) o += (size_t)snprintf(ext + o, sizeof ext - o, "note %s %.110s\n", other, longest);
+    make_body(body, sizeof body, "release", 7, "0.5.2", "0.5.2", ext);
+    n = make_file(body, 0, 1, file, sizeof file);
+    CHECK(n > UPD_BODY_MAX && read_exact(file, n, &g_keys, UPD_CH_RELEASE, name, &m) == UPD_READ_SIZE, "too long a list (%zu bytes)", n);
+}
+
 /* ---- 9. the committed fixtures, signed by OpenSSL with the test key ---- */
 static void check_fixtures(void)
 {
@@ -1080,7 +1177,8 @@ static void check_fixtures(void)
               {"tests/update/fixture-newer.txt", 11, {0, 3, 1}},
               {"tests/update/fixture-stale.txt", 2, {0, 3, 1}},
               {"tests/update/fixture-unknown-lines.txt", 12, {0, 3, 2}},
-              {"tests/update/fixture-points.txt", 13, {0, 3, 3}}};
+              {"tests/update/fixture-points.txt", 13, {0, 3, 3}},
+              {"tests/update/fixture-notes.txt", 14, {0, 3, 4}}};
     UpdKeys tk;
     CHECK(upd_keys_from_hex(UPD_TEST_KEY, UPD_TEST_KEY_NONE, &tk) && tk.set[0] && !tk.set[1], "the test key");
     for (size_t i = 0; i < sizeof fx / sizeof *fx; i++) {
@@ -1107,15 +1205,22 @@ static void check_fixtures(void)
                 buf[k] ^= (char)(1 << b);
             }
         CHECK(taken == 0, "%s: %d changed bits taken", fx[i].file, taken);
-        /* the points, as update_manifest.py wrote them (FIXTURE_POINTS): each game reads only its own */
+        /* the points, as update_manifest.py wrote them (FIXTURES_NEWS): each game reads only its own */
         read_exact(buf, n, &tk, UPD_CH_TEST, MYNAME, &m);
         if (strstr(fx[i].file, "points"))
             CHECK(MY == UPD_FL_NORMAL ? m.npoints == 3 && !strcmp(m.point[0], "A faster update download") &&
                                             !strcmp(m.point[2], "Settings > Game > Check now")
                                       : m.npoints == 2 && !strcmp(m.point[1], "Shown only in the 3D game"),
                   "%s: the points (%d)", fx[i].file, m.npoints);
-        else
+        else if (strstr(fx[i].file, "notes")) {
+            CHECK(MY == UPD_FL_NORMAL ? m.npoints == 4 && m.nnotes == UPD_NOTES_MAX && strlen(m.note[0]) == UPD_NOTE_MAX &&
+                                            !strcmp(m.note[2], "A short one") && strlen(m.note[11]) == UPD_NOTE_MAX
+                                      : m.npoints == 0 && m.nnotes == 1 && !strcmp(m.note[0], "The 3D game's own note"),
+                  "%s: the points and notes (%d, %d)", fx[i].file, m.npoints, m.nnotes);
+            continue;
+        } else
             CHECK(m.npoints == 0, "%s: no points", fx[i].file);
+        CHECK(m.nnotes == 0, "%s: no notes", fx[i].file);
     }
 }
 
@@ -2005,6 +2110,27 @@ static void check_tries(void)
     }
 }
 
+/* the check's own two tries: every result, with and without a whole answer, at every edge of the time; and the limits */
+static void check_again(void)
+{
+    for (int tries = 0; tries < 4; tries++)
+        for (int r = 0; r < UPD_R_COUNT; r++)
+            for (int a = 0; a < 3; a++)
+                for (uint32_t ms = 0; ms < 40000; ms += ms < 22990 || ms > 23010 ? 97 : 1) {
+                    const int want = tries == 1 && r == UPD_R_NO_ANSWER && a == 0 && ms <= 23000;
+                    CHECK(upd_check_again(tries, (UpdResult)r, a, ms) == want, "after %d tries, %s, %d answers, %u ms", tries,
+                          upd_result_name((UpdResult)r), a, (unsigned)ms);
+                }
+    CHECK(!upd_check_again(1, UPD_R_NO_ANSWER, 0, 0xFFFFFFFFu), "a clock at its end");
+    for (int n = 1; n < 3; n++)
+        for (uint32_t left = 1; left <= UPD_DEADLINE_MS; left += 7) {
+            const long c = n == 1 ? 5000 : 10000, w = n == 1 ? 10000 : 15000, l = (long)left;
+            long cm = 0, wm = 0;
+            upd_check_limits(n, left, &cm, &wm);
+            CHECK(cm == (c < l ? c : l) && wm == (w < l ? w : l), "try %d with %ld ms left: %ld and %ld", n, l, cm, wm);
+        }
+}
+
 static void check_download(void)
 {
     check_sha256();
@@ -2039,6 +2165,7 @@ int main(int argc, char **argv)
     check_rfc8032();
     check_manifest();
     check_points();
+    check_notes();
     check_decisions();
     check_place();
     check_state();
@@ -2046,6 +2173,7 @@ int main(int argc, char **argv)
     check_junk(iters);
     check_fixtures();
     check_review_repairs();
+    check_again();
     check_download();
 
     if (g_fail)

@@ -137,11 +137,17 @@ the real one (it keeps the sign of a flushed zero, the console does not). So whe
 fast runtime changed since the last release, the hardware test of the same commit replays a recording on a New 3DS
 before the release is published. One run is enough, about nine minutes for 21,300 fields:
 
-1. Leave every switch as the game ships it: no `keymix`, `stripjob`, `stripidx`, `draw_skip`, `leaves`, `walkcf`,
-   `onepass`, `routines` or `njdraw` line in the config or the run file, and `trifar=1` for a recording made without it.
-   The log's `sys:` lines say what is in force.
+1. Run with every speed switch as the game has it. A line in the config or the run file wins over the program, so a file
+   from an older version switches off what has come since: copy this version's files over it. Name no switch (`keymix`,
+   `njdraw`, `offscreen`, `onepass`, `routines` and their like), or name each with the game's own value
+   ([CONFIG.md](CONFIG.md)). Two lines are needed: `whole=1`, which the test leaves off, and `trifar=1` for a recording
+   made without it. The log's `sys:` lines say what was in force: a run with `njdraw 3` where the game has 11, or
+   `offscreen 0` where it has 7, has not tested what is published.
 2. On the `end:` line every checkpoint must hold: `hashes N/N bad 0` when they were logged on a console from the same
-   start-up image. With the yardstick, which is made on the PC, field 7249 and no other may differ (above).
+   start-up image. With the yardstick, which is made on the PC, field 7249 and no other may differ (above). And `hwlog.py`
+   must say that the checkpoints `compared the CPU, main RAM and sound RAM`. That takes a recording made as the game runs
+   ("What you need": `SA_TRIFAR=1 SA_HIDDEN=1`). With one made without those rules `hidden_draw=1` leaves sound RAM alone to
+   compare, and `hidden_draw=0` compares everything, but not as the game runs.
 3. `log.txt` must have `mx vmla: 1152 of 1152`: the matrix library's lean forms take two instructions for equal, and this
    tries them on the chip.
 
@@ -169,7 +175,7 @@ keys override. The first `#` comment line of each run file is its label on that 
 as `# Run C: ssaa on`. The log says which run it was: `sys: run selector C file runC.txt found 1 ...`.
 
 For an A/B, give the run files one differing key. The same replay then gives the same hash checks and equal shots, and
-the difference in speed is the key's. Four keys need care:
+the difference in speed is the key's. Five keys need care:
 
 - `keep_speed`: a replay ignores it and runs as recorded. Compare recordings made with and without it, or play live.
 - `tails_follows=0` applies to any replay, but its checkpoints mismatch from the first one by design. Compare work per
@@ -177,6 +183,7 @@ the difference in speed is the key's. Four keys need care:
 - `trifar` and `hidden_draw`: a replay runs in its recording's state unless a file names the key, so name it in both run
   files (`trifar=0` and `trifar=1`). The yardstick replays in both states of each; a recording in which a load ends a
   field sooner does not ([TESTING.md](TESTING.md), "Recordings").
+- `busword`: the same, but the other state gives the game other buttons while it uses the memory card: leave it out.
 
 ## Thread layout and defaults
 
@@ -292,13 +299,14 @@ stay hidden. With `keymix=1` one yardstick replay measures every switch of a tab
 from picture to picture each one is on or off anew, by a fixed pattern. Both ways of these switches give the same game,
 so the checkpoints match as in any replay.
 
-1. Replay the yardstick with `keymix=1`, `trifar=1`, `njdraw=15`, `hidden_draw=1` and `whole=1` in the run file. A switch
-   that is off at the start stays off and is left out: without the second and the fourth key a recording from before those
-   rules runs with them off, the third brings in the lighting bit, and the fifth the routines translated in one piece,
-   which the test leaves off. With `hidden_draw` among the switches the checkpoints compare sound RAM alone. `stripidx`
-   and `stripjob`, off by default, come in with `stripidx=1` or `stripjob=1`; one of them, not both: `stripidx` goes
-   first, and with both on each does its work in only a part of the pictures. `stripidx` only on a console that has drawn
-   with it before ("The first pictures drawn by index").
+1. Replay the yardstick with `keymix=1`, `trifar=1`, `hidden_draw=1` and `whole=1` in the run file. A switch that is off
+   at the start stays off and is left out: without the second and the third key a recording from before those rules runs
+   with them off, and the fourth brings in the routines translated in one piece, which the test leaves off. With
+   `hidden_draw` among the switches the checkpoints compare sound RAM alone. `stripidx` and `stripjob`, off by default,
+   come in with `stripidx=1` or `stripjob=1`; one of them, not both: `stripidx` goes first, and with both on each does
+   its work in only a part of the pictures. `stripidx` only on a console that has drawn with it before ("The first
+   pictures drawn by index"). The report repeats the log's line `keymix: left out: ...`: what it names was not measured.
+   An `offscreen=0` or `njdraw=7` from an older run file does that.
 2. `python -I tools/reports/keymix.py <run folder>`. With `--plain <run folder>`, a replay of the same recording without
    `keymix` (an older build's will do; several may be given), the ranges get a tenth to a fifth smaller.
 
@@ -324,6 +332,12 @@ What to know when reading it:
   after", the table below and `--col gpu_us` too.
 - `njdraw.8` (a mesh set's strips in one piece) does the work of `njdraw.1` too: with it on, that one hardly runs. The time
   samples see its triangles as part of the submit (`nj_tex`), not as the capture's strips (`ta_strips`).
+- `offscreen` and `njdraw.8` share a part of their work: a model outside the picture needs no strips, neither in one piece
+  nor in parts. The sum of the two figures is right; without one of them the game loses less than its figure, as the other
+  then does more.
+- `routines.32768` (a light that stands in the library's table many times) shows its worth only after some thirty places in
+  one session, parts of the Mystic Ruins and of the Past not counted. The yardstick visits six: a figure near nothing there
+  says nothing about a long session ([design/natives.md](design/natives.md), "A light that stands there many times").
 - `routines.8`'s figure may be up to 0.015 ms too large: a door that only a mixed run has costs a little. For the same
   reason `routines.768` (a sprite's header) and `routines.12288` (its drawing state and itself) read about 4% too high in
   pictures full of sprites. A native that a whole function calls answers whatever its row says: where `whole` is on, such
@@ -354,10 +368,10 @@ reading from the main memory, writing, writing and cleaning, or copying triangle
 (`source/core/extrawork.h` has the amounts). The game, its pictures and its sound stay the same. `keymix=3` does it beside
 the mixed switches, in one run.
 
-1. Replay the yardstick with `keymix=3`, `trifar=1`, `njdraw=15`, `hidden_draw=1`, `whole=1` and `stripjob=0`. With the
-   strips on, a job may get both works at once, and `copy` reads triangles that the second core made itself. In a picture
-   drawn by index (`stripidx=1`) `copy` reads triangles that nobody made, from memory the main core has not just written:
-   leave it off when it is the price of copying you want.
+1. Replay the yardstick with `keymix=3`, `trifar=1`, `hidden_draw=1`, `whole=1` and `stripjob=0`. With the strips on, a
+   job may get both works at once, and `copy` reads triangles that the second core made itself. In a picture drawn by
+   index (`stripidx=1`) `copy` reads triangles that nobody made, from memory the main core has not just written: leave
+   it off when it is the price of copying you want.
 2. If you can, make a second replay on the same card without `keymix`, with the switches on.
 3. `python -I tools/reports/keymix.py <run folder> --plain <the second run's folder>`.
 
@@ -413,6 +427,55 @@ save, the memory-card page, Settings, the exit.
 `probe=1` runs CPU probes before the game boots, about two seconds, and writes `probe:` lines to `boot.txt`: whether a
 thread may be created on core 3, how often the system preempts core 0, the cost of the two cache-flush calls, and
 timings of preloads, cold loads, branches and float operations. In Azahar the numbers mean nothing.
+
+## The early depth probe
+
+The graphics chip can drop a dot that lies behind what is drawn already before it reads the texture and works out the
+colour. In the last fight a dot of the screen is painted about seven times and three of them are never seen, so this
+could save milliseconds. But other projects lost whole tiles of their pictures with it, no document says how it works
+inside, and an emulator does not have it. `earlydepth=1` lets the console answer (`earlydepth.h`): when the run is over
+and its log is on the card, the chip draws a set of pictures of the game with the test off and on in turn, and every dot
+is compared. The game itself never uses it. On a New 3DS XL (2026-12-26) the answer was no: with the test all 13 pictures
+of the game came out differently, in both orders (8 of them do not come out the same twice without it either).
+
+The pictures come from the file `earlydepth_pics.bin` in `sdmc:/3ds/sarecomp/`. Without the file only the made-up
+pictures are drawn. The file is made from the game: it stays on your own card and PC. To make one:
+
+1. Replay a recording with the hardware test, in an emulator or on a console, with
+   `earlydepth_grab=5624,10050,15744` in the run file (fields, rising, at most 16) and `top800=1`. The run writes the
+   picture that is drawn at or after each of those fields.
+2. `python -I tools/research/earlydepth_pics.py FILE` lists what is in it: solid, cut-out and see-through batches, layers
+   a dot. `--out NEW.bin FILE:5624="Sky Deck 3" ...` puts the chosen ones, with names, into one file.
+
+Then put `earlydepth=1` into a run file, best with `top800=1` and `stereo=0`, and the file on the card. The probe
+takes about three seconds a picture (an estimate). Do not press HOME meanwhile: the console answers after it. In
+`log.txt`:
+
+- `early: VERDICT: yes` or `no`, the probe's last line, with every reason in words. The rule stands in the line above it:
+  yes only when every picture of the file, in both orders, and every made-up one comes out the same, and the pictures
+  whose names begin with `Perfect Chaos` are drawn at least 2 ms sooner in the mean. A probe that did not run says no too,
+  and why.
+- `early: next: ...`: on the card before each picture is drawn. If the console freezes for good, the last of these lines
+  names the picture that did it.
+- `early: made-up picture: near ..., then a farther plane: dots that differ 0`: which shapes of near things the chip
+  gets wrong, if any. With `squares of 8` right and `squares of 4` or `lines` wrong, it takes a tile for covered that is
+  covered only in part.
+- `early: made-up picture: a near plane, then 12 textured ones behind it: ... less for each layer`: what a hidden layer
+  of the whole screen costs, and so what the test can save at best.
+- `early: picture 3 "...": chip 21.40 ms, with the early test 18.90 (2.50 less); dots that differ 0`: the answer for one
+  picture. `off against itself` must be 0, else the chip does not repeat itself and the comparison says nothing. `in 1 of
+  4 rounds`: a fault that comes and goes.
+- `round 2, the first that differs`, `first dot that differs` and `of the dots looked up`: that round's fault: how much,
+  where, which batch it belongs to, its depth function, whether the early test was on for it, and whether something
+  see-through or cut out lies before it.
+- `near things first`: the same with the solid batches sorted. `by the order alone` counts the dots where two things lie
+  at the same depth: they change with the order, whatever the early test does.
+- `early: RESULT`: all pictures together.
+
+It draws solid batches that write depth with the test, nothing else: `earlydepth_rule.h` has the rule and why. A list
+that the chip does not finish within two seconds ends the probe: the log up to that step is on the card, one recovery is
+tried, and if the chip does not come back the bottom screen says to hold POWER (nothing on the way there waits for the
+chip). A start that finds the note `earlydepth_note.txt` of such a run leaves the probe out; `earlydepth=2` runs it again.
 
 ## Stamps
 

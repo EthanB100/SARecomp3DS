@@ -27,6 +27,8 @@
 #define SA_V_CTRL_P1 0x8C19E2E9u    /* u8 player 1 control on */
 #define SA_V_LIVES 0x8C752B20u      /* s8 lives (4 at a story start, minus one per death) */
 #define SA_V_RINGS 0x8C752B24u      /* s16 rings in hand (the HUD's counter) */
+#define SA_LEVEL_BOSS_FIRST 15      /* the boss levels, Chaos 0 to E-101 mkII: the game's level load puts the rings */
+#define SA_LEVEL_BOSS_LAST 25       /* to 0 for the levels up to 14, 35 and 38 only (8C04E3AA), not for these */
 #define SA_V_TIME_MIN 0x8C752B21u   /* s8 minutes of the stage timer (routine 0x8C08A664 compares with 99) */
 #define SA_V_TIME_SEC 0x8C752B22u   /* s8 seconds */
 #define SA_V_TIME_FRAMES 0x8C752B23u /* s8 frames, shown as the hundredths (MM:SS:CC) */

@@ -45,6 +45,27 @@ with and without the rule, the game's memory is equal in every field up to 214, 
 the same field. From the first voice on, memory differs as it does between two starts without the rule. The log line
 `boot: the first film picture in field N, S s after the first field began` says what a console did.
 
+## The console's settings in the flash
+
+A Dreamcast keeps its language and "stereo or mono" in the system partition of its flash (`0x1C000`, 16 KiB), in a
+block only the boot ROM writes. A start from the snapshot begins with that partition empty. The game's library formats
+an empty partition by itself but has no settings block to put in, and the game's Options page "Sound Output" then asks
+for the sound up to 500,000 times (the loop at `0x8C900E80`) before it goes on: the game stood still for 2,800 fields
+on the PC runner, and players of 0.5.0 and before had to close it. So the flash call DELETE (`hle_flashrom` in
+`hle.c`) puts the block in (English, stereo or the kept choice) when the program formats a partition that has no
+header; with a header the DELETE is the library's own clearing out of a full partition, and stays plain. Until the
+program formats it the flash is empty as before, so older recordings replay unchanged, unless Sound Output was opened
+in them. `flash_settings.h` has the layout; the preparation below uses the same function. `tests/flash_check.c` plays
+the library's part.
+
+The flash itself ends with the app; the player's choice does not. The core reads it out of the partition after each
+write of the program (`dc_flash_settings_written`, `dc_sound_output`), and the app writes it into `settings.txt`
+between two fields (`sound_output`, `sound_output_keep` in the 3DS `main.c`), only when it changed. At the next start
+`dc_set_sound_output` gives it back: the block of a partition the game formats is made with it, so the page shows it,
+and the sound chip starts in it ([sound.md](sound.md), "Mono"). When the card cannot be written the choice holds until
+the app closes. A session log names the choice it started with (`sound: output mono`), and a replay starts with that;
+a log without the line is older and started in stereo. The preparation below never sees the choice.
+
 ## Without a snapshot: the preparation from the disc
 
 When the content folder holds no `postpal-main-ram.bin` (the file certainly absent: one that is there but cannot be
@@ -54,9 +75,10 @@ read is never replaced), the app makes it at its first start, and the PC runner 
 1. Main RAM as the boot ROM leaves it (the syscall vectors and stubs above, IP.BIN at `0x8C008000`, `1ST_READ.BIN` at
    `0x8C010000`, checked against its hash), and the CPU handed to IP.BIN's bootstrap at `0xAC008300`.
 2. The game's own start-up code runs on the exact engine's interpreter, so every host makes the same bytes. It needs
-   what the snapshot start never uses: a formatted flash settings block, a composite cable, the operand cache as RAM
-   for IP.BIN, the Maple list's NOP entries read as one word, an empty memory card, the drive-mode answers, a disc
-   time and a fixed clock. Each is a switch only this route turns on.
+   what the snapshot start never uses: a flash formatted from the start, a composite cable, the operand cache as RAM for
+   IP.BIN, an empty memory card, the drive-mode answers, a disc time and a fixed clock. Each is a switch only this
+   route turns on. The controller bus's list is read as in play, also where a replay reads it the old way
+   ([saves-vmu.md](saves-vmu.md), "The controller during a save").
 3. START on the TV Setting screen keeps 50 Hz, as the installer's snapshot did. The run stops at the instruction
    count of the main loop's first pass in game mode 1 (`GAMEID_COLD_CYCLES`), where `boot_apply_postpal_state`'s
    state holds.

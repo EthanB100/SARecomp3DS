@@ -7,6 +7,12 @@
 #if __has_include("recomp/hidden_table.inc")
 #include "recomp/hidden_table.inc"
 #define HID_MADE 1
+#ifndef HID_MADE_ABI
+#define HID_MADE_ABI 1 /* a table from before the number was written into it has the first form */
+#endif
+#if HID_MADE_ABI != HID_TABLE_ABI
+#error "source/recomp/hidden_table.inc has another form than hidden_table.h: make it again with tools/recomp/hiddentab.py make (tools/make_set.sh does it by itself)"
+#endif
 #endif
 #endif
 

@@ -27,6 +27,7 @@
 #include "core/natives/walkcf.h" /* the searches in closed form: the host's proof hooks (empty on the 3DS) */
 #include "core/natives/routines.h" /* the small routines answered with less work (g_routines) */
 #include "core/natives/pieces.h"
+#include "core/natives/lights.h"
 #include "core/keymix.h"           /* KEYMIX_BUILT: the doors of a mixed run */
 #include "core/fast/fast.h"        /* g_fast */
 #include "core/whole.h"            /* the called forms */
@@ -71,7 +72,7 @@ static u32 g_gn_test_rng = 7;
 /* Host profiling (SA_GAME_NATIVE_STATS=1): instructions per block. */
 enum { GN_WAIT, GN_LISTA, GN_LISTB, GN_SEARCH, GN_POLL, GN_FILL, GN_COPY, GN_SCAN, GN_LERP, GN_POLY, GN_BSEARCH,
        GN_PRS, GN_LISTC, GN_KEYS, GN_CULL, GN_NORMALS, GN_TREE, GN_LISTD, GN_LISTE, GN_VMUWAIT, GN_CWA, GN_CWB,
-       GN_PATH, GN_RANGE, GN_PAIRS, GN_HEAD, GN_HCOPY, GN_STATE, GN_SPRITE, GN_PIECES, GN_COUNT };
+       GN_PATH, GN_RANGE, GN_PAIRS, GN_HEAD, GN_HCOPY, GN_STATE, GN_SPRITE, GN_PIECES, GN_LIGHTS, GN_COUNT };
 #ifndef __3DS__
 static const char *const k_gn_name[GN_COUNT] = {
     "wait 8C641F98", "list 8C028FA6", "list 8C02901C", "search 8C64E6EE", "poll 8C051794", "fill 8C107E0E",
@@ -79,7 +80,7 @@ static const char *const k_gn_name[GN_COUNT] = {
     "list 8C02D2EE", "keys 8C057C1C", "cull 8C09133E", "normals 8C0565A4", "tree 8C056678", "list 8C028C5E",
     "list 8C029B58", "vmu wait (13 loops)", "cw loop 1 8C028F6A", "cw loop 2 8C029010",
     "path 8C089738", "range 8C09190C", "pairs 8C0342E0", "header 8C654DA0", "hd copy 8C655560", "state 8C605568",
-    "sprite 8C63EEB4", "pieces 8C02907A"};
+    "sprite 8C63EEB4", "pieces 8C02907A", "lights 8C63AC54"};
 static u64 g_gn_insns[GN_COUNT];
 #define GN_STAT(id, n) (g_gn_insns[id] += (u64)(n))
 static void gn_report(void) {
@@ -2593,9 +2594,28 @@ static void gn_pieces(Sh4 *restrict c) {
     GN_EXIT(GN_PIECES);
 }
 
+/* ---- 0x8C63CD18, 0x8C63ABC0, 0x8C63AC54, 0x8C63C8AC, 0x8C63CAC6, 0x8C63C04E: the library's lights (lights.h) ----
+ *
+ * Whole routines, back at pr; only a corner's sums are left to the game's own loop where a light of another kind comes. */
+#define GN_LIGHT(name, light) static void name(Sh4 *restrict c) { \
+    const s32 left0 = c->slice_left; \
+    s32 left = left0; \
+    u32 pc = c->pr; \
+    const s32 n = TEST_EXIT() ? 0 : RT_DO_LIGHTS(light, c, left, &pc); \
+    RT_NOTE(RTN_LIGHTS, (u32)n); \
+    left -= n; \
+    GN_EXIT(GN_LIGHTS); \
+}
+GN_LIGHT(gn_lights_queue, lt_queue)
+GN_LIGHT(gn_lights_reset, lt_reset)
+GN_LIGHT(gn_lights_matrices, lt_matrices)
+GN_LIGHT(gn_lights_distances, lt_distances)
+GN_LIGHT(gn_lights_materials, lt_materials)
+GN_LIGHT(gn_lights_corner, lt_corner)
+
 #if KEYMIX_BUILT
 /* The lookup itself reads the switches of these routines (RTN_PATH, RTN_RANGE, RTN_PAIRS, RTN_HEAD, RTN_HCOPY, RTN_STATE,
- * RTN_SPRITE, RTN_PIECES). In a mixed run (core/keymix.h) it gives these doors instead, which read them at every call. */
+ * RTN_SPRITE, RTN_PIECES, RTN_LIGHTS). In a mixed run (core/keymix.h) it gives these doors instead, which read them at every call. */
 #define KEYMIX_DOOR(fn, bit) static void fn##_door(Sh4 *c) { \
     if (RT_ON(bit)) RECOMP_MUSTTAIL return fn(c); \
     RECOMP_MUSTTAIL return keymix_behind(c); \
@@ -2609,7 +2629,23 @@ KEYMIX_DOOR(gn_hcopy, RTN_HCOPY)
 KEYMIX_DOOR(gn_state, RTN_STATE)
 KEYMIX_DOOR(gn_sprite, RTN_SPRITE)
 KEYMIX_DOOR(gn_pieces, RTN_PIECES)
+KEYMIX_DOOR(gn_lights_queue, RTN_LIGHTS)
+KEYMIX_DOOR(gn_lights_reset, RTN_LIGHTS)
+KEYMIX_DOOR(gn_lights_matrices, RTN_LIGHTS)
+KEYMIX_DOOR(gn_lights_distances, RTN_LIGHTS)
+KEYMIX_DOOR(gn_lights_materials, RTN_LIGHTS)
+KEYMIX_DOOR(gn_lights_corner, RTN_LIGHTS)
+#define GN_LIGHT_DOOR(fn) {fn, fn##_door}
+#else
+#define GN_LIGHT_DOOR(fn) {fn, NULL}
 #endif
+/* the lights' natives, each with its door; the place in this list, or -1 */
+static const struct { RecompFn fn, door; } k_gn_light[] = {GN_LIGHT_DOOR(gn_lights_corner), GN_LIGHT_DOOR(gn_lights_materials),
+    GN_LIGHT_DOOR(gn_lights_distances), GN_LIGHT_DOOR(gn_lights_matrices), GN_LIGHT_DOOR(gn_lights_reset), GN_LIGHT_DOOR(gn_lights_queue)};
+static int gn_light(RecompFn fn) {
+    for (int i = 0; i < (int)(sizeof k_gn_light / sizeof k_gn_light[0]); i++) if (k_gn_light[i].fn == fn) return i;
+    return -1;
+}
 
 #if KEYMIX_BUILT && defined(SA_STAMPS)
 /* ---- 0x8C0519C0, called at 0x8C0986F6: a clock around the level's task --------------------------------------------
@@ -2731,6 +2767,13 @@ static const GameNativeBlock k_gn[] = {
     {0x8C10FAD4u, 0x8C10FAD4u, 0x24u, 0x7DCDA82Eu, gn_poly, 0, 0, 0},
     {0x8C10FADEu, 0x8C10FAD4u, 0x24u, 0x7DCDA82Eu, gn_poly, 0, 0, 0},
     {0x8C605568u, 0x8C605568u, 0x114u, 0x99900723u, gn_state, HEAD_CODE, HCOPY_CODE},
+    {LT_RESET_PC, 0x8C63ABC0u, 0x94u, 0xE4EFB81Eu, gn_lights_reset, 0, 0, 0},
+    {LT_MATRICES_PC, 0x8C63AC54u, 0x98u, 0xDE70311Au, gn_lights_matrices, 0x8C6398BCu, 0x1D0u, 0x9071A0D8u, 0x8C638E0Cu, 0xC6u, 0xA8EEE6D0u,
+     0x8C604420u, 0x0Eu, 0x6D24F61Fu}, /* (the loop; the product; the point and the vector; the words' copy) */
+    {LT_CORNER_PC, 0x8C63C04Eu, 0x56u, 0x3DB905A7u, gn_lights_corner, LT_MAIN, 0xDCu, 0xB94CF355u, LT_POWER, 0x6Eu, 0xCBE19957u},
+    {LT_DISTANCES_PC, 0x8C63C8ACu, 0x21Au, 0xDEE229DEu, gn_lights_distances, LT_SQRT, 0x18u, 0x585F19CAu},
+    {LT_MATERIALS_PC, 0x8C63CAC6u, 0x132u, 0xF4AE2617u, gn_lights_materials, LT_POWER, 0x6Eu, 0xCBE19957u},
+    {LT_QUEUE_PC, 0x8C63CD18u, 0x4Cu, 0xBCA806C7u, gn_lights_queue, 0x8C63C5FAu, 0x332u, 0x3D7638DAu}, /* (and how a light's routine is chosen) */
     {0x8C63EEB4u, 0x8C63EEB4u, 0x69Cu, 0xD53B3DF7u, gn_sprite, 0x8C605CECu, 0x11Cu, 0x521A22D1u, 0x8C6064F0u, 0x5ACu, 0x316E4FE8u,
      0x8C608C0Cu, 0x48u, 0xAC2D05A2u}, /* (the draw and its corners; the context; the texture, the polygon; the list) */
     {0x8C63FA28u, 0x8C63FA28u, 0x60u, 0x5E493603u, gn_state, HEAD_CODE, HCOPY_CODE},
@@ -2787,8 +2830,10 @@ int game_native_lookup(u32 pc, RecompFront *fe) {
     if (lo >= GN_N || k_gn[lo].pc != pc) return 0;
     const GameNativeBlock *b = &k_gn[lo];
     RecompFn fn = b->fn;
+    const int light = gn_light(fn);
 #if KEYMIX_BUILT
-    if (keymix_mask()) fn = fn == gn_path ? gn_path_door : fn == gn_range ? gn_range_door : fn == gn_range_in ? gn_range_in_door :
+    if (keymix_mask()) fn = light >= 0 ? k_gn_light[light].door :
+                            fn == gn_path ? gn_path_door : fn == gn_range ? gn_range_door : fn == gn_range_in ? gn_range_in_door :
                             pc == RT_PAIRS ? gn_pairs_door : fn == gn_head ? gn_head_door : fn == gn_hcopy ? gn_hcopy_door :
                             fn == gn_state ? gn_state_door : fn == gn_sprite ? gn_sprite_door : fn == gn_pieces ? gn_pieces_door : fn;
     else
@@ -2796,7 +2841,7 @@ int game_native_lookup(u32 pc, RecompFront *fe) {
     if ((fn == gn_path && !RT_ON(RTN_PATH)) || ((fn == gn_range || fn == gn_range_in) && !RT_ON(RTN_RANGE)) ||
         (pc == RT_PAIRS && !RT_ON(RTN_PAIRS)) ||
         (fn == gn_head && !RT_ON(RTN_HEAD)) || (fn == gn_hcopy && !RT_ON(RTN_HCOPY)) || (fn == gn_state && !RT_ON(RTN_STATE)) ||
-        (fn == gn_sprite && !RT_ON(RTN_SPRITE)) || (fn == gn_pieces && !RT_ON(RTN_PIECES))) return 0;
+        (fn == gn_sprite && !RT_ON(RTN_SPRITE)) || (fn == gn_pieces && !RT_ON(RTN_PIECES)) || (light >= 0 && !RT_ON(RTN_LIGHTS))) return 0;
     if (!recomp_code_ok(b->lo, b->bytes, b->hash, &g_gn_epoch[lo], &g_gn_ok[lo])) return 0;
     if (b->bytes2 && !recomp_code_ok(b->lo2, b->bytes2, b->hash2, &g_gn_epoch2[lo], &g_gn_ok2[lo])) return 0;
     if (b->bytes3 && !recomp_code_ok(b->lo3, b->bytes3, b->hash3, &g_gn_epoch3[lo], &g_gn_ok3[lo])) return 0;

@@ -8,8 +8,8 @@
  * The keys are the ones compiled into the play app (update_source.h), or with --test-key the test key of
  * tests/update/test_key.h. Without --channel the channel word of line 1 is taken as it is (any of the three); the
  * app itself takes only its own. Prints the file's lines, then one line with the channel, seq and both games'
- * versions, then each game's points as the app reads them ("point NAME: TEXT"), then "OK k1" or "OK k2" (exit 0), or
- * "REFUSED: <reason>" (exit 1). Exit 2: no file or a usage error. */
+ * versions, then each game's points and notes as the app reads them ("point NAME: TEXT", "note NAME: TEXT"), then
+ * "OK k1" or "OK k2" (exit 0), or "REFUSED: <reason>" (exit 1). Exit 2: no file or a usage error. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,9 +96,12 @@ int main(int argc, char **argv)
             printf(", %s none", upd_flavour_name(fl));
     }
     printf("\n");
-    for (int fl = 0; fl < UPD_FL_COUNT; fl++) /* what is new, as each game reads it (update_core.c take_point) */
+    for (int fl = 0; fl < UPD_FL_COUNT; fl++) { /* what is new, as each game reads it (update_core.c take_text) */
         for (int i = 0; i < m[fl].npoints; i++)
             printf("point %s: %s\n", upd_flavour_name(fl), m[fl].point[i]);
+        for (int i = 0; i < m[fl].nnotes; i++)
+            printf("note %s: %s\n", upd_flavour_name(fl), m[fl].note[i]);
+    }
     printf("OK k%d\n", m[0].key);
     return 0;
 }

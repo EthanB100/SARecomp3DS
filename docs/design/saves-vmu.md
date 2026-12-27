@@ -11,6 +11,24 @@ standard raw 128 KB dump; a blank card is formatted as the BIOS would, with a fi
 `92CE07CE`. Clock reads return the emulated RTC and are counted (`vmuclock`). With a card, the title leads to card and
 file screens, so a session recorded without one desyncs when replayed with one.
 
+## The controller during a save
+
+Once a field the game sends the controller bus one list of questions (`source/core/hw/maple.h`). While it uses the card,
+every second list asks the card first and controller A behind it, both on port A. Between two questions to one port the
+game's library puts five fillers, one word each, so that the devices have time to turn round.
+
+Until 0.5.0 a filler was read as two words. Behind five of them that lands beside the controller's question, which was
+then not answered. The library keeps two answer buffers in turn and clears neither before it asks, so the buffer of those
+lists kept the pad from before the save. In play the game reads the pad every second field, always from the same of the
+two: for the whole save it saw either every press or none. A held stick did nothing or went on after it was let go, and
+buttons already let go counted as pressed again: one A+B+X+Y+START in the main menu went to the title and there on to
+the Dreamcast's menu. Lists without a card command have no fillers and were read right.
+
+Now every entry that asks nothing is one word: the fillers, the light gun's two and the reset of a port. An answer goes
+to main RAM or nowhere, and a list without an end is left after 256 entries. `g_busword` 0 is the old reading, exactly,
+for recordings made with it: a recording says how it was made (`maple: busword on` or `off`; no line: off).
+`tests/run.sh maple` checks the lists.
+
 ## Determinism
 
 The image is machine state, folded into the RAM hash while plugged. A log records its starting card (`vmu: a1 ...`), and

@@ -104,7 +104,7 @@ def put(path, data):
             os.replace(t, path)
             return True
         except PermissionError:    # open in another process (a linker, a virus scanner)
-            time.sleep(0.05 << i)
+            time.sleep(0.05 * (1 << i))
     os.remove(t)
     return False
 

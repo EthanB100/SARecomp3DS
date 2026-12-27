@@ -16,7 +16,8 @@
  *    skipping empty columns and rows, in the second an IDCT accurate to about 1e-5 (plm_sa_idct_flt: the
  *    transform's definition in single-precision floating point, each eight-point pass split by the basis's
  *    mirror symmetry), rounded half up and limited to -256..255; both write straight to the picture (set, or
- *    added with saturation).
+ *    added with saturation);
+ *  - plm_video_decode_macroblock: a macroblock in front of the picture is refused as one behind it is.
  * The rounding rules are behaviour, measured against the pictures of the game's decoder (they come close, not
  * bit-exact: the worst picture of movie1 is 52.25 dB PSNR; in the second mode every motion-compensated pixel
  * matches and the IDCT differs by 1 or 2 here and there; the worst picture of three story movies is 78.37 dB);
@@ -3236,7 +3237,7 @@ void plm_video_decode_macroblock(plm_video_t *self) {
 	self->mb_row = self->macroblock_address / self->mb_width;
 	self->mb_col = self->macroblock_address % self->mb_width;
 
-	if (self->mb_col >= self->mb_width || self->mb_row >= self->mb_height) {
+	if (self->macroblock_address < 0 || self->mb_col >= self->mb_width || self->mb_row >= self->mb_height) {
 		return; // corrupt stream;
 	}
 

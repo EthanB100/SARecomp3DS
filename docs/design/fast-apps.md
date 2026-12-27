@@ -147,8 +147,9 @@ in the arena, three for a triangle as ever (`ta_strip_idx.h`), and the chip fetc
   ends. A polygon that shows a movie picture stays out, as with `stripjob`, and so does what an arena has no room for.
 - **Which pictures:** one rule for a whole capture, settled at its TA_LIST_INIT by the renderer's answer at the last post
   (`g_ta_index_ok`): pictures without 3D outside the game's menus. The menus' mesh, 3D's classes and cut and the test key
-  `gpu_ab` look at single triangles. If the answer is no at the STARTRENDER after all, J makes the triangles as with
-  `stripjob`; `ta_frame_by_index` is the question, `ta_frame_order` and `ta_frame_strips` act on it.
+  `gpu_ab` look at single triangles. The made levels need to know which polygons are flat; `ta_idx_flat` finds that out in
+  the arena ([rendering.md](rendering.md), "Made levels"). If the answer is no at the STARTRENDER after all, J makes the
+  triangles as with `stripjob`; `ta_frame_by_index` is the question, `ta_frame_order` and `ta_frame_strips` act on it.
 - **E's part** is that of `stripjob` and the z range, because nobody looks at these vertices again: five instructions a
   vertex.
 - **The chip's part:** a batch reads the vertex array, 28 bytes a vertex, or the arena, 32 bytes with a fifth component

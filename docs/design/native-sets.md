@@ -12,7 +12,7 @@ runs generated code instead.
 |---|---|---|
 | `movie_native.c` | the movie picture decoder, for `0x8CED0000`-`0x8CEDFFFF` only | built only with `FAST_RT` or `-DMOVIE_NATIVE` |
 | `ninja_native.c` | the Ninja model draw: strip submit, transform, lighting, clipping | `-DNO_NATIVE_NINJA` |
-| `game_native.c` | short hot loops and small routines: waits, searches, copies, PRS, card waits, paths, object distances, pairs of objects, small sprites and their headers, level pieces that can move (`pieces.h`) | `-DNO_NATIVE_GAME` |
+| `game_native.c` | short hot loops and small routines: waits, searches, copies, PRS, card waits, paths, object distances, pairs of objects, small sprites and their headers, level pieces that can move (`pieces.h`), the library's lights (`lights.h`) | `-DNO_NATIVE_GAME` |
 | `game_native2.c` | the mesh-set loop, model draw entries, Kamui context, a morphing model's vertex normals, `atanf`, `asinf`, `atan2` | `-DNO_NATIVE_GAME2` |
 | `matrix_native.c` | the Ninja matrix library | `-DNO_NATIVE_MATRIX` |
 | `shcdiv_native.c` | the SH C compiler's division helpers | `-DNO_NATIVE_SHCDIV` |

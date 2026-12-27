@@ -13,7 +13,7 @@
  *   - the page comes at the first field from the answer's on at which nothing is being played (the logo, the title), a kept
  *     answer's at the title's first; never in a movie, a demo, in play, at the title after play, in the Menu;
  *   - one page a start at most, none after the question or the 3D notice, none for a version whose page had an answer;
- *   - Update now is offered exactly when this start's own answer names the version;
+ *   - Update now is offered exactly when this start's own answer names the version, and the longer list then too;
  *   - a start without a page is not paused, and update.txt is written in pauses only;
  *   - the line on the bottom screen comes in play for a version that got no page, and says why a check failed.
  * With update_late=0 the same starts have the slot's page alone. tests/run.sh also builds copies with one rule taken out:
@@ -27,11 +27,11 @@
 #include "core/types.h"
 #include "platform/3ds/update_core.h"
 #include "platform/3ds/update_dl.h"
+#include "platform/3ds/warpmenu.h"
 
 /* ---- update.c's own state, as there ---- */
-enum { UPH_NONE, UPH_WIFI, UPH_START, UPH_DNS, UPH_CONNECT, UPH_RECEIVE, UPH_CHECK, UPH_DONE };
+enum { UPH_NONE, UPH_WIFI, UPH_START, UPH_DNS, UPH_CONNECT, UPH_RECEIVE, UPH_CHECK, UPH_PAUSE, UPH_DONE };
 enum { WHY_READ, WHY_HTTP, WHY_REDIRECT, WHY_HOPS, WHY_BIG, WHY_HDR };
-enum { WM_RESUME = 0, WM_APT_EXIT = 2 };
 typedef struct UpdOut {
     int res;
     UpdManifest m;
@@ -78,7 +78,8 @@ static u32 ms_since(u64 t0) { return (u32)(t0 + 1459); }
 static void hwlog_printf(const char *fmt, ...) { (void)fmt; }
 static void ix_log_marker(void) {}
 static void ix_remember(void) {}
-static const char *warpmenu_bullet(void) { return "-"; }
+static void log_tries(const UpdOut *o) { (void)o; } /* tests/update_again_check.c */
+const char *warpmenu_bullet(void) { return "-"; }
 
 /* the card: update.txt and update.tmp in memory */
 typedef struct { char b[UPD_STATE_MAX + 1]; int n; } CardFile; /* n -1: no such file */
@@ -124,9 +125,13 @@ static int g_title, g_answer;            /* running as the installed title; what
 static int g_pages, g_page_inst, g_installs; /* since the start: pages, whether the last one offered Update now, installs */
 static char g_page_p1[UPD_TEXT_MAX];
 static int update_install_offered(void) { return g_seen && g_res == UPD_R_NEWER && g_out.m.file.ok && g_title; }
-static int warpmenu_update_page(u32 frame, const char *title, const char *p1, const char *p2, const char *p3, const char *ok,
-                                const char *ok2, int *row) {
+static int g_page_notes; /* the last page's notes behind "What's new" (0: no such row) */
+int warpmenu_update_page(u32 frame, const char *title, const char *p1, const char *p2, const char *p3, const char *ok,
+                                const char *ok2, const WarpMenuNotes *notes, int *row) {
     (void)frame;
+    g_page_notes = notes ? notes->n : 0;
+    CHECK(!notes || (notes->n > 0 && !strcmp(notes->row, "What's new") && !strcmp(notes->title, "What's new in 0.6.0")), "the notes' row or title");
+    for (int i = 0; i < g_page_notes; i++) CHECK(!strcmp(notes->text[i], g_out.m.note[i]), "note %d", i);
     CHECK(title[0] && p1[0] && p2[0] && ok[0] && (p3[0] || g_out.m.npoints), "a page with an empty text");
     CHECK(g_pause, "a page while the game runs");
     g_pages++;
@@ -135,7 +140,7 @@ static int warpmenu_update_page(u32 frame, const char *title, const char *p1, co
     *row = g_answer == ANS_OK ? 1 : g_answer == ANS_UPDATE ? 1 + (ok2 != NULL) : 0;
     return g_answer == ANS_EXIT ? WM_APT_EXIT : WM_RESUME;
 }
-static int warpmenu_install_page(u32 frame, int in_menu) {
+int warpmenu_install_page(u32 frame, int in_menu) {
     (void)frame;
     CHECK(!in_menu && g_page_inst, "Update now without the row");
     g_installs++;
@@ -224,6 +229,8 @@ static void start(int arrive, int answer, int q, int n3, int ui, int late, int m
     g_out.m.file.ok = 1, g_out.m.file.size = 39000000;
     g_out.m.npoints = rnd(3);
     for (int i = 0; i < g_out.m.npoints; i++) snprintf(g_out.m.point[i], sizeof g_out.m.point[i], "Point %d", i);
+    g_out.m.nnotes = rnd(3) ? 0 : 1 + rnd(UPD_NOTES_MAX);
+    for (int i = 0; i < g_out.m.nnotes; i++) snprintf(g_out.m.note[i], sizeof g_out.m.note[i], "Note %d", i);
     if (arrive < 0) g_done = 1;
     /* what the card says: a newer version, not older than 14 days, whose page had no answer yet */
     UpdFlavourState k;
@@ -246,6 +253,7 @@ static void start(int arrive, int answer, int q, int n3, int ui, int late, int m
     if (may && (arrive < 0 ? wants : !late && kept)) expect_pages = 1, done = 1, g_seen_slot++;
     CHECK(g_pages == expect_pages, "the slot showed %d pages, not %d", g_pages, expect_pages);
     if (expect_pages) CHECK(g_page_inst == (arrive < 0 && answer == UPD_R_NEWER && g_title), "the slot's page: Update now %d", g_page_inst);
+    if (expect_pages) CHECK(g_page_notes == (arrive < 0 && answer == UPD_R_NEWER ? g_out.m.nnotes : 0), "the slot's page: %d notes", g_page_notes);
     exited = r == WM_APT_EXIT;
 
     int confirmed = expect_pages && (g_answer == ANS_OK || g_answer == ANS_UPDATE);
@@ -291,6 +299,7 @@ static void start(int arrive, int answer, int q, int n3, int ui, int late, int m
                     CHECK(g_pages == pages0 + 1 && !done, "%d pages in one pause, %d at this start", g_pages - pages0, g_pages);
                     CHECK(!g_dirty, "the page's pause did not write update.txt");
                     CHECK(g_page_inst == (own && g_title), "the late page: Update now %d", g_page_inst);
+                    CHECK(g_page_notes == (own ? g_out.m.nnotes : 0), "the late page: %d notes", g_page_notes);
                     CHECK(strstr(g_page_p1, "0.6.0 is out. You have 0.5.0.") != NULL, "the page's version: %s", g_page_p1);
                     CHECK(g_installs == (own && g_title && g_answer == ANS_UPDATE), "%d installs", g_installs);
                     CHECK((r == WM_APT_EXIT) == (g_answer == ANS_EXIT || (g_installs && (g_case & 1))), "the page's answer %d", r);

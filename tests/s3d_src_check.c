@@ -1,6 +1,6 @@
 /* Check of 3D's strength lines in the source text (host only, no game data). The 3DS render code
  * (source/platform/3ds/pvr_c3d.c) cannot be compiled on the PC, and the helpers it calls are checked by
- * tests/s3d_check.c; this check holds the CALLS: that the post, the strength sample (the slider alone) and the
+ * tests/s3d_check.c; this check holds the CALLS: that the post, the strength sample (the slider) and the
  * present use the helpers of core/video/pvr_s3d.h, and that the PC picture models (the host runner's stereo_soft.c,
  * tools/research/s3d_render.c) use the same effective pop-out, so that a PC picture is what the console shows at
  * every strength. The same for the calls of the flat pictures' rule (check_pictures; tests/picflat_check.c holds its
@@ -135,6 +135,27 @@ static void need_body(const char *file, const char *text, const char *head, cons
         g_fail++;
         printf("FAIL: %s: the body of %s is not the pinned one: %s\n  found:  %s\n  wanted: %s\n", file, head, why,
                b ? b : "(none)", w);
+    }
+    free(b);
+}
+
+/* the body of the function with this head (with its "{" where the file also declares it) holds these lines, one after the
+ * other */
+static void need_order(const char *file, const char *text, const char *head, const char *const *line, int n, const char *why) {
+    char *b = body_of(text, head);
+    const char *p = b;
+    int i = 0;
+    for (; p && i < n; i++) {
+        char pat[512];
+        squeeze(line[i], pat, sizeof pat);
+        p = strstr(p, pat);
+        if (!p) break;
+        p += strlen(pat);
+    }
+    g_checks++;
+    if (!p) {
+        g_fail++;
+        printf("FAIL: %s: %s does not have \"%s\" at its place: %s\n", file, head, b ? line[i] : "(the function)", why);
     }
     free(b);
 }
@@ -337,7 +358,7 @@ static void check_modes(const char *c3d, const char *t) {
          "C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, g_top_x0 * w.sc.sx, 240 * w.sc.sy, (g_top_x0 + g_top_w) * w.sc.sx);", 1,
          "its target, link, mode and scissor");
     /* it is drawn from its own buffers (the present flipped them) and is in flight again */
-    need(c3d, t, "g_build ^= 1; draw_frame_gpu(); TOPCMD_END(); g_build ^= 1; g_flight_verts = g_frame_verts;", 1,
+    need(c3d, t, "g_build ^= 1; draw_frame_flat(); TOPCMD_END(); g_build ^= 1; g_flight_verts = g_frame_verts;", 1,
          "the picture taken back: its own buffers, in flight again");
     need(c3d, t, "} else C3D_FrameDrawOn(target);", 1, "the left eye's picture kept: its target presented again");
     need(c3d, t, "if (unpair) { g_s3d_pair_shown = 0; g_shown_fb_r = NULL; s3d_log_state(0.0f); }", 1,
@@ -387,14 +408,14 @@ static void check_modes(const char *c3d, const char *t) {
               "{ if (!g_top800) return px; if (s3d_dwell(&g_s3d_dwell, px > 0.0f, (unsigned)(u64)(svcGetSystemTick() / "
               "TICKS_PER_MS))) return px; if (px > 0.0f) S3X_ADD(dwell); return 0.0f; }",
               "the hold at the slider's bottom end, at 800 dots only");
-    need(c3d, t, "if (s3d_flat_here()) return s3d_held(pvr_s3d_filter(&g_s3d_filter, 0.0f)); if (g_cfg.top_switch > 0)", 1,
+    need(c3d, t, "if (s3d_flat_here()) return s3d_held(pvr_s3d_filter(&g_s3d_filter, 0.0f, g_s3d_full.now)); if (g_cfg.top_switch > 0)", 1,
          "a level without 3D: strength 0, before every way to have one");
     need_body(c3d, t, "static int s3d_flat_here(void)",
               "{ return pvr_s3d_flat_place(sa_rd32(SA_V_GAMEMODE), sa_rd16(SA_V_LEVEL)); }", "the level asked of the game");
     need(c3d, t, "if (g_cfg.top_switch > 0) return (g_renders / (u32)g_cfg.top_switch) & 1u ? s3d_full_px() : 0.0f; "
          "if (g_cfg.stereo_force > 0 && (g_is_emu || sl > 0.1f)) return s3d_held(s3d_full_px());", 1,
          "the test keys' strengths");
-    need(c3d, t, "return s3d_held(pvr_s3d_filter(&g_s3d_filter, raw));", 1, "the slider's strength");
+    need(c3d, t, "return s3d_held(pvr_s3d_filter(&g_s3d_filter, raw, g_s3d_full.now));", 1, "the slider's strength");
     need(c3d, t, "s3d_held(", 4, "s3d_held: defined, a level without 3D, the forced strength's call, the slider's");
 }
 
@@ -576,7 +597,17 @@ static void check_wiring(const char *root) {
     need(wm, ws, "static const char *const k3[] = {k_next_start, k_ssaa_3d, k_no3d};", 1,
          "the 3D sentences in the order of S3D_HELP_*");
     need(wm, ws, "when = k3[s3d_help_ssaa(pvr_c3d_console_3d(), pvr_c3d_ssaa3d())];", 1, "the sentence from the rule");
-    need(wm, ws, "pvr_c3d_console_3d()", 1, "the 3D rule asked at one place of the Menu");
+    need(wm, ws, "pvr_c3d_console_3d()", 2, "the 3D rule asked at two places of the Menu: Supersampling's sentence, the row");
+    /* Stronger 3D: its row only where this console can show 3D, and two states; nothing of it outside the row's page */
+    need(wm, ws, "static int row_hidden(const SRow *r) { return r->key == SK_STEREO_STRONG && !pvr_c3d_console_3d(); }", 1,
+         "the row's rule is the texts' rule");
+    need(wm, ws, "if (r->grp != g || row_hidden(r)) continue;", 1, "a hidden row is not in the list");
+    need(wm, ws, "&& !row_hidden(&k_rows[i]))", 1, "a hidden row is in no count");
+    need(wm, ws, "row_hidden(", 3, "row_hidden: defined, the list, the counts");
+    need(wm, w, "{G_PICTURE, SK_STEREO_STRONG, \"Stronger 3D\", OPT(o_off_on),", 1, "the row: its name, Off and On");
+    need(wm, w, "Stronger 3D\"", 1, "the name once");
+    need(wm, ws, "case SK_STEREO_STRONG: g_cfg.stereo_strong = v; break;", 1, "the row's change at once");
+    need(wm, ws, "SK_STEREO_STRONG", 3, "the key: the row, its rule, its change");
     need(wm, w, "static const char k_ssaa_3d[] = \" Pictures rendered while the 3D slider is up are drawn without it. Applies at the next start.\";", 1,
          "Supersampling beside 3D: the sentence");
     need(wm, w, "static const char k_no3d[] = \" While it is on, the 3D slider does nothing. Applies at the next start.\";", 1,
@@ -628,7 +659,7 @@ static void check_wiring(const char *root) {
     free(rj);
     need(c3d, t, "pic_flat_lod(", 3, "pic_flat_lod: defined, the build's and the log line's");
     need(c3d, t, "const int sx = sc.sx, sy = sc.sy;", 1, "the bias from the build's target");
-    need(c3d, t, "s3d_scale(", 6, "s3d_scale: the build's two biases, the log lines' three, the knob's (the pictures' own come with s3d_show)");
+    need(c3d, t, "s3d_scale(", 9, "s3d_scale: the build's three biases, the log lines' five, the knob's (the pictures' own come with s3d_show)");
     need(c3d, t, "top_left_link(target);", 2, "the present and the picture taken back link their targets (inside the frame)");
     /* the link is called at exactly two places (the present, the unpair), so a
      * stray extra link (after TOPCMD_BEGIN, outside the hashed commands, say) fails */
@@ -746,16 +777,121 @@ static void check_pictures(const char *root) {
     free(pb), free(hb);
     need(c3d, t, "j->flat_tsp = g_cfg.mipflat && g_cfg.mips;", 1, "on every target; off with mipflat=0 or mips=0");
     need(c3d, t, "flat_tsp =", 1, "set at the post only");
-    need(c3d, t, "if (j->flat_lod | j->flat_tsp | j->tcut) {", 1, "the vertex verdicts of each render start unknown");
-    need(rjc, h, "if (g_flat_lod | g_flat_tsp | g_tcut) memset(o->memo, 0, o->npolys);", 1, "the same in the PC copy");
-    need(c3d, t, "static inline u32 tex_lod(const Tex *t, u32 tsp, s32 flat_lod) { return pvr_lod_word(t->tex.maxLevel, tsp, flat_lod); }",
-         1, "the chip's level word");
-    need(c3d, t, "lod = tex_lod(b->tex, b->tsp, b->flat_lod);", 4,
+    need(c3d, t, "if (j->flat_lod | j->flat_tsp | j->tcut | j->made) {", 1, "the vertex verdicts of each render start unknown");
+    need(rjc, h, "if (g_flat_lod | g_flat_tsp | g_tcut | g_made) memset(o->memo, 0, o->npolys);", 1, "the same in the PC copy");
+    need_body(c3d, t, "static inline u32 tex_lod(Tex *t, u32 tsp, s32 flat_lod, int mk)",
+              "{ if (LIKELY(!mk)) return pvr_lod_word(t->tex.maxLevel, tsp, flat_lod); t->made.want = 1; "
+              "return g_made_hide ? 0 : pvr_made_word(t->made.n, flat_lod); }",
+              "the chip's level word; made levels only for a batch that asks for them");
+    need(c3d, t, "lod = tex_lod(b->tex, b->tsp, b->flat_lod, b->mk);", 4,
          "each way of drawing (plain, by index, a cut's parents, an eye) takes it from the batch's words");
     need(c3d, t, "return (s16)pvr_pic_flat_bias((float)w, (float)h, (float)(g_top_w * sx), (float)(240 * sy));", 1,
          "the bias from the picture's size on the target");
     need(sys, y, "g_cfg.mipflat = 1;", 1, "mipflat's default: 1");
     need(sys, y, "g_cfg.texsharp = 0;", 1, "texsharp's default: 0, the GPU's own level");
+    /* made levels (config mipmake): core/video/pvr_mipmake.h has the arithmetic, tests/mipmake_check.c its check;
+     * tests/mipmake_run_check.c runs the renderer's functions. Here is where they are called. Off,
+     * nothing asks for them: no batch, no lookup. On, never a flat picture nor one whose light they do not give; in a frame
+     * drawn by index the same, without a look at vertices that are not there */
+    need_body(c3d, t, "static __attribute__((noinline)) int poly_made(const RjJob *j, RjResult *r, const PvrPoly *pp, u32 pi, u32 tr)",
+              "{ if (!((pp->isp >> 25) & 1) || !pvr_made_levels(pp->tcw, pp->tsp) || !pvr_made_fits(pp->list, pp->tcw, pp->tsp)) return 0; "
+              "if (r->by_index && pp->list == PVR_LIST_OPAQUE) return !poly_flat_idx(j, r, pi, tr); "
+              "return !(poly_vtx(j, r, pi, tr, PIC_FLAT) & PIC_FLAT); }",
+              "which polygons ask for made levels");
+    need_body(rjc, h, "static int poly_made(RjOut *o, const PvrFrame *f, const PvrPoly *pp, u32 pi, u32 tr)",
+              "{ if (!((pp->isp >> 25) & 1) || !pvr_made_levels(pp->tcw, pp->tsp) || !pvr_made_fits(pp->list, pp->tcw, pp->tsp)) return 0; "
+              "if (o->by_index && pp->list == PVR_LIST_OPAQUE) return !poly_flat_idx(o, f, pi, tr); "
+              "return !(poly_vtx(o, f, pi, tr, PIC_FLAT) & PIC_FLAT); }",
+              "which polygons ask for made levels, the PC copy");
+    need(c3d, t, "const u8 mk = j->made && made_again(j, r, pp, pi, tr); if (mk) flat = j->made_lod;", 1, "with mipmake=0 nobody is asked");
+    need(rjc, h, "const u8 mk = g_made && poly_made(o, f, pp, pi, tr);", 1, "the same in the PC copy");
+    for (int i = 0; i < 2; i++) {
+        const char *const src[2] = {t, h};
+        need(f2[i], src[i], "b->flat_lod == flat && b->mk == mk", 1, "a batch is joined by what it asks for");
+        need(f2[i], src[i], "b->mk = mk;", 1, "a batch keeps what it asks for");
+    }
+    need(c3d, t, "j->made = g_cfg.mipmake && g_cfg.mips;", 1, "off with mipmake=0 and with mips=0");
+    need(c3d, t, "j->made =", 1, "set at the post only");
+    need(c3d, t, "if (g_cfg.mipmake && pvr_made_due(&slot->made)) tex_make(slot, pvr_made_levels(tcw, tsp), prev_used);", 1,
+         "made at a lookup that finds the texture unchanged, only with mipmake");
+    need(c3d, t, "tex_make(", 2, "tex_make: its body and that one call");
+    need(c3d, t, "nt.maxLevel = 0;", 1, "whoever does not ask for the levels draws the full picture, as without them");
+    need(c3d, t, "pvr_made_changed(&slot->made);", 1, "new contents: the levels of the old ones are gone");
+    need(c3d, t, "slot->made.room = 0;", 1, "new memory has no room for levels");
+    /* What tests/mipmake_run_check.c cannot see, as it runs these pieces out of their places: the chip gets every changed
+     * word, the post's lines come before the lookups they are for, and mipmake_ab's before and after the drawing that they
+     * are about; a time goes to the side of the picture that took it */
+    need(c3d, t, "if (b->tex != s.tex || p != s.tparam || lod != s.tlod) { cmd_tex0(b->tex, p, lod); s.tex = b->tex; s.tparam = p; "
+                 "s.tlod = lod; }", 4, "each way of drawing tells the chip when the level word changes, the texture being the same");
+    need_body(c3d, t, "static inline void cmd_tex0(const Tex *t, u32 param, u32 lod)",
+              "{ u32 v[5] = {t->tex.border, t->tex.dim, param, lod, t->pa3}; cmd_w5(GPUREG_TEXUNIT0_BORDER_COLOR, v); "
+              "cmd_w(GPUREG_TEXUNIT0_TYPE, 0xF, (u32)t->tex.fmt & 0xF); cmd_w(GPUREG_TEXUNIT_CONFIG, 0x4, 0x10000); }",
+              "the address and the level word are this texture's");
+    static const char *const k_post[] = {"s3d_post(j);", "j->sharp_lod = ", "j->made = ", "j->made_lod = ", "g_made_left = MADE_BUDGET;",
+                                         "rj_lookup_all(j)", "rj_shadow_run(j);", "rj_build(j, &j->tgt, &j->res);"};
+    need_order(c3d, t, "static void rj_render(const PvrFrame *f) {", k_post, 8, "the kind of picture, its bias, the budget, then the lookups");
+    need(c3d, t, "g_made_left =", 1, "the budget is given at the post only");
+    static const char *const k_show[] = {"gpu_frame_begin();", "top_time_sample();", "gpu_idle();", "g_made_hide = ", "s3d_draw_pair(",
+                                         "draw_frame_flat();", "gpu_frame_end(", "g_made_ab.sub = "};
+    need_order(c3d, t, "static int present_draw(int use_fb, int fresh, int unpair_held, int early) {", k_show, 8,
+               "the time of the picture before, then this one with or without the levels, then its side");
+    static const char *const k_low[] = {"gpu_time_sample();", "gpu_idle();", "g_made_ab.sub = 0;"};
+    need_order(c3d, t, "static int present_bottom_only(int capture) {", k_low, 3, "the time of the picture before, then no side");
+    /* config colofs: whose rule a picture is drawn by, chosen once and before its words, and its program: the two are one */
+    static const char *const k_ofs[] = {"gpu_frame_begin();", "g_ofs_rgb = g_rgb_ok;", "g_ofs_rgb = g_rgb_ok && ", "s3d_draw_pair(", "draw_frame_flat();",
+                                        "gpu_frame_end(", "g_ofs_ab.sub = "};
+    need_order(c3d, t, "static int present_draw(int use_fb, int fresh, int unpair_held, int early) {", k_ofs, 7, "a picture's offset colours");
+    need(c3d, t, "g_ofs_rgb = ", 3, "at the start of a present, by colofs_ab, and 0 where the programs are freed");
+    need_body(c3d, t, "static void draw_frame_flat(void)",
+              "{ if (g_ofs_rgb) C3D_BindProgram(&g_prog_rgb[0]); draw_frame_gpu(); if (g_ofs_rgb) C3D_BindProgram(&g_prog); }",
+              "a picture with one eye: its program, and the 2D one again");
+    need(c3d, t, "draw_frame_gpu();", 2, "called there and for the two eyes of a pair");
+    need(c3d, t, "C3D_BindProgram(g_ofs_rgb ? &g_prog_rgb[1] : &g_prog3d);", 1, "a pair's program");
+    need(c3d, t, "C3D_TexBind(1, g_ofs_rgb ? &g_ramp_b : &g_ramp);", 1, "unit 1's ramp");
+    static const char *const k_pair[] = {"C3D_BindProgram(g_ofs_rgb ? &g_prog_rgb[1] : &g_prog3d);", "draw_frame_gpu();", "g_s3d_eye = 0; C3D_BindProgram(&g_prog);"};
+    need_order(c3d, t, "static void s3d_draw_pair(float px, u32 share) {", k_pair, 3, "a pair's program, and the 2D one again after it");
+    need(c3d, t, "const char *const why = g_cfg.colofs ? ofs_rgb_make() : \"\"; if (why) ofs_rgb_free(); g_rgb_ok = !why;", 1,
+         "a refusal is heeded, and what was made is taken back");
+    need(c3d, t, "g_rgb_ok =", 2, "there and where it is taken back (with g_ofs_rgb) only");
+    char *hud = body_of(t, "static void hud_pass_state(const PvrVert *v) {");
+    need(c3d, hud ? hud : "", "if (g_ramp_ok) { C3D_TexBind(1, &g_ramp); C3D_TexBind(0, &g_ramp); }", 1, "the bottom screen's HUD has the grey ramp again");
+    free(hud);
+    char *ed = stripped_file(root, "source/platform/3ds/earlydepth.h");
+    need("source/platform/3ds/earlydepth.h", ed ? ed : "", "C3D_BindProgram(&g_prog); g_ofs_rgb = 0;", 1, "the early depth probe draws by the words of colofs=0");
+    free(ed);
+    /* ... and colofs_ab: which side is which, from the picture to the words of the log's line */
+    need(c3d, t, "g_ofs_ab.sub =", 2, "a picture's side in colofs_ab, and none for the bottom screen's frame");
+    need(c3d, t, "g_ofs_ab.sub = (u8)(!g_cfg.colofs_ab || !g_rgb_ok || use_fb ? 0 : 2 - g_ofs_rgb);", 1, "side 1 is the picture with its colours, 2 the one without");
+    need_body(c3d, t, "static void ofs_ab_sample(float d)",
+              "{ if (!g_ofs_ab.sub) return; g_ofs_ab.n[g_ofs_ab.sub - 1]++; g_ofs_ab.ms[g_ofs_ab.sub - 1] += d; }", "a time goes to its picture's side");
+    char *raw = squeeze_file(root, c3d), *keys = squeeze_file(root, sys); /* with the literals */
+    need(c3d, raw ? raw : "", "colofs_ab: with %lu pictures gpu %.2f ms, without %lu gpu %.2f ms\\n\", (unsigned long long)frame, "
+         "(unsigned long)g_ofs_ab.n[0], (double)(g_ofs_ab.n[0] ? g_ofs_ab.ms[0] / (float)g_ofs_ab.n[0] : 0.0f), "
+         "(unsigned long)g_ofs_ab.n[1], (double)(g_ofs_ab.n[1] ? g_ofs_ab.ms[1] / (float)g_ofs_ab.n[1] : 0.0f));", 1, "with: side 1, without: side 2");
+    /* the keys of config.txt: each read by its name, and taken as it stands there */
+    need(sys, keys ? keys : "", "else if (!strcasecmp(k, \"backdrop\")) { if (!strcmp(v, \"0\") || !strcmp(v, \"1\")) g_cfg.backdrop = x; else cfg_unknown(k, v); }",
+         1, "config backdrop");
+    need(sys, keys ? keys : "", "else if (!strcasecmp(k, \"colofs\")) { if (!strcmp(v, \"0\") || !strcmp(v, \"1\")) g_cfg.colofs = x; else cfg_unknown(k, v); }",
+         1, "config colofs");
+    need(sys, keys ? keys : "", "else if (!strcasecmp(k, \"colofs_ab\")) { if (v[0] >= '0' && v[0] <= '9' && strlen(v) <= 4 && x >= 0) g_cfg.colofs_ab = x;",
+         1, "config colofs_ab");
+    free(raw), free(keys);
+    need(c3d, t, "g_made_hide =", 1, "set for a picture that is about to be drawn only");
+    need(c3d, t, "g_made_ab.sub =", 2, "a picture's side, and none for the bottom screen's frame");
+    static const char *const k_time[] = {"if (!g_gpu_busy) return 0.0f;", "float d = C3D_GetDrawingTime();", "made_ab_sample(d);", "ofs_ab_sample(d);", "return d;"};
+    need_order(c3d, t, "static float gpu_time_sample(void) {", k_time, 5, "every time measured once");
+    need(c3d, t, "static void top_time_sample(void) { float d = gpu_time_sample();", 1, "... at a new top picture through this one");
+    char *mt = stripped_file(root, "source/platform/3ds/main.c");
+    need("source/platform/3ds/main.c", mt ? mt : "", "pvr_c3d_made_line(s->frames);", 1, "the log's line of each second");
+    need("source/platform/3ds/main.c", mt ? mt : "", "pvr_c3d_ofs_line(s->frames);", 1, "... and colofs_ab's");
+    free(mt);
+    need(sys, y, "g_cfg.mipmake = 1;", 1, "mipmake's default: 1");
+    need(rjc, h, "g_made = getenv(\"\") ? atoi(getenv(\"\")) : 1;", 1, "... and the PC copy's, as the apps have it");
+    need(sys, y, "if (!LOG_ALWAYS && g_cfg.mipmake_ab) { cfg_ignored(\"\"); g_cfg.mipmake_ab = 0; }", 1,
+         "the measuring key: the hardware test's only");
+    need(sys, y, "g_cfg.colofs = 1;", 1, "colofs's default: 1");
+    need(sys, y, "g_cfg.backdrop = 1;", 1, "backdrop's default: 1");
+    need(sys, y, "if (!LOG_ALWAYS && g_cfg.colofs_ab) { cfg_ignored(\"\"); g_cfg.colofs_ab = 0; }", 1, "... and its measuring key");
     free(t), free(h), free(y);
 }
 
@@ -770,13 +906,46 @@ int main(int argc, char **argv) {
             return 1;
         }
     const char *c3d = files[0];
-    /* the post: the near limit and the job's pop-out from the full strength (PVR_S3D_S_MAX) */
+    /* the post: the near limit and the job's pop-out from the full strength (s3d_full_px) */
     need(c3d, t[0], "j->s3d_zn = pvr_s3d_zn_eff(cpop, j->s3d_sfull, czc);", 1, "the class rule's near limit");
     need(c3d, t[0], "j->s3d_pop = pvr_s3d_pop_eff(cpop, j->s3d_sfull);", 1, "the job's pop-out without a look");
     need(c3d, t[0], "j->s3d_pop = pvr_s3d_pop_eff(lk.pop, j->s3d_sfull);", 1, "the job's pop-out with the look");
     need(c3d, t[0], "pvr_s3d_zn(", 0, "the old near limit of the configured pop-out");
-    /* the strength sample: the slider alone (4.5 px just above its bottom to PVR_S3D_S_MAX at its top) */
-    need(c3d, t[0], "raw = pvr_s3d_slider_px(sl, &g_s3d_slider_on);", 1, "the slider's strength");
+    /* the menus' layers: right after the basic rule's loop, in a picture of the menus only, on the PC as on the 3DS */
+    need(c3d, t[0], "PVR_S3D_SCREEN : c); } } if (j->s3d_menus) { PvrS3dMenu menu; pvr_s3d_menu_classes(&menu, f->verts, "
+                    "tri_poly, f->ntris, f->polys, np, (float)j->frame_w, (float)j->frame_h, t->s3d_cls); }", 1, "the menus' layers");
+    need(c3d, t[0], "pvr_s3d_menu_classes(", 1, "the menus' layers in one place");
+    /* ... and which picture is one of the menus: the game's own flag and its game mode when the picture was posted, handed
+     * on with the job to the loop that keeps the words for the layers' placement */
+    need(c3d, t[0], "p.menus = pvr_s3d_menus(pvr_hud_menus(), p.mode);", 1, "a picture of the menus: from the game's flag and mode");
+    need(c3d, t[0], "; p.menus =", 1, "... at one place");
+    need(c3d, t[0], "const PvrS3dLook lk = pvr_s3d_look(&cfg, &p, &g_s3p.st); j->s3d_menus = p.menus;", 1, "... for the job");
+    need(c3d, t[0], "j->s3d_menus = 0;", 1, "... which has none before it is asked");
+    need(c3d, t[0], "s3d_menus = ", 2, "... and nothing else sets it");
+    need(c3d, t[0], "s3d_menus_job = ", 2, "the present's: the job's, or 0 with a dropped picture");
+    need(c3d, t[0], "g_s3d_job = j->s3d; g_s3d_menus_job = j->s3d_menus;", 1, "the present's from the job");
+    need(c3d, t[0], "const u32 room_end = (g_s3d_menus_job ? 8 + 16 : 8) + (g_ofs_rgb ? 8 : 0);", 1, "the loop's room from the present's");
+    /* which eye is which: the vectors are the right eye's, the sign is the eye's, the second target the right screen's */
+    need(c3d, t[0], "pvr_s3d_vectors(px, +1, g_s3d_zc_job,", 1, "the vectors of the right eye");
+    need(c3d, t[0], "C3D_RenderTarget *tg = eye ? g_target_r : left;", 1, "the second eye into the right target");
+    need(c3d, t[0], "C3D_FVUnifSet(GPU_VERTEX_SHADER, g_unif_eye, s3d_eye_sign(eye), 0.0f, 0.0f, 0.0f);", 1, "the eye's sign");
+    need(c3d, t[0], "C3D_RenderTargetSetOutput(g_target_r, GFX_TOP, GFX_RIGHT, DISPLAY_TRANSFER_FLAGS);", 1, "the right target is the right eye's");
+    need(files[1], t[1], "if (ci.menus) {", 1, "the PC's menus' layers, in the menus only");
+    need(files[1], t[1], "pvr_s3d_menu_classes(&menu, f->verts, f->tri_poly, f->ntris, f->polys, np, fw,", 1, "the PC's menus' layers");
+    /* the strength sample: the slider (4.5 px just above its bottom to 15 at its top, or Stronger 3D's line), by the full
+     * strength in force, which the setting changes at a STARTRENDER only (s3d_plan.h s3d_full_step), before the sample */
+    need(c3d, t[0], "raw = pvr_s3d_slider_px(sl, &g_s3d_slider_on, g_s3d_full.now);", 1, "the slider's strength");
+    need(c3d, t[0], "s3d_full_step(&g_s3d_full, s3d_full_want())", 1, "the setting taken at one place");
+    need(c3d, t[0], "g_off_wide = s3d_full_wide(&g_s3d_full, PVR_S3D_S_MAX); g_s3d_post_px = s3d_sample();", 1,
+         "... with the sides of what the game leaves out, before the strength is read");
+    need(c3d, t[0], "s3d_full_start(&g_s3d_full, s3d_full_want()); g_off_wide = s3d_full_wide(&g_s3d_full, PVR_S3D_S_MAX);", 1,
+         "the start takes the setting at once");
+    need(c3d, t[0], "g_off_wide =", 2, "the wide sides: at a STARTRENDER and at the start only");
+    need(c3d, t[0], "static float s3d_full_want(void) { return pvr_s3d_full(g_cfg.stereo_strong, g_cfg.stereo_strong_px); }", 1,
+         "the setting's strength");
+    need(c3d, t[0], "g_cfg.stereo_strong", 2, "the setting read there only (with its test key)");
+    need(c3d, t[0], "pvr_s3d_cull_pad(s3d_full_px(),", 1, "the draw order's margin from the same strength");
+    need(c3d, t[0], "PVR_S3D_S_MAX", 4, "15 px named only where the latch begins and where the sides are asked");
     need(c3d, t[0], "stereo_depth", 0, "the Depth step of earlier versions");
     /* the game's fixed 3D choices (the slider alone, by scene, no pop-out, no frame in front, cut for the top) */
     need(c3d, t[0], "const float cpop = 0.0f,", 1, "no pop-out");
@@ -785,7 +954,10 @@ int main(int argc, char **argv) {
     need(c3d, t[0], "cfg.look = PVR_S3D_LOOK_K;", 1, "the look is by scene");
     need(c3d, t[0], "PVR_S3D_LOOK_E", 0, "the look that follows the character");
     need(c3d, t[0], "cfg.pop = cpop;", 1, "the look's pop-out is none");
-    need(c3d, t[0], "return PVR_S3D_S_MAX;", 1, "the cut strength is the slider's top");
+    need(c3d, t[0], "const float full = g_s3d_full.now; return g_cfg.stereo_force > 0 && "
+         "(float)g_cfg.stereo_force < full ? (float)g_cfg.stereo_force : full; }", 1,
+         "the cut strength is the slider's top, or a forced one below it");
+    need(c3d, t[0], "j->s3d_sfull = s3d_full_px();", 1, "every picture is cut for it");
     /* the present: the full strength handed over with the job, the shown strength held under it (the pair, and the
      * log lines and the s3d statistics) */
     need(c3d, t[0], "g_s3d_sfull_job = j->s3d_sfull;", 1, "the hand-over of the job's full strength");
@@ -804,7 +976,7 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof heads / sizeof *heads; i++) armed_first(c3d, t[0], heads[i]);
     need(c3d, t[0], "if (g_s3d_armed) { const float px = g_s3d_post_have ? g_s3d_post_px : s3d_sample();", 1,
          "the post's 3D block only when armed");
-    need(c3d, t[0], "if (g_s3d_armed) g_ta_cull_xpad = s3d_cull_xpad;", 1, "the cull hook only when armed");
+    need(c3d, t[0], "if (g_s3d_armed) { g_ta_cull_xpad = s3d_cull_xpad;", 1, "the cull hook only when armed");
     need(c3d, t[0], "int split = g_s3d_armed &&", 1, "the cut's buffers only when armed");
     need(c3d, t[0], "g_dvlb3d = DVLB_ParseFile(", 1, "the 3D program made at one place (s3d_make, only for an armed start)");
     need(c3d, t[0], "int p = s3d_plan(&in);", 1, "the start's one decision");

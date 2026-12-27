@@ -17,8 +17,11 @@ a hot loop's not-taken branch would run threaded. The v2 blocks' C is identical 
 Fast set only: `--tier-rules FILE` (with `--untimed` and an explicit `--out`) gives v2 code to blocks the global count
 leaves threaded. A count rule `<group|*> <LO-HI|*> <min>` applies the `--hot-min` test to one manifest group and
 physical address range; a pin `pin <PC> <HASH> <BYTES>` names one block by its table key; `cap <KB>` stops an oversized
-run. Guards keep a block threaded when a v2 block already starts at its PC or v2 cannot make it. A rule changes which
-function a row names, never the row, so function-tier, nolink and pin lists stay valid. With rules only 1ST_READ and the
+run. `tools/recomp/pins_from_trace.py` writes the pins of a place from the block trace of a recording: a stage no trace had
+reached runs its code in the slow form, however hot it is there. A key holds the PC as the table has it, all 32 bits: some
+blocks have a row at `0C......` and one at `8C......`, and only the row of the address that runs counts. The generator
+warns about pins that name no block. Guards keep a block threaded when a v2 block already starts at its PC or v2 cannot
+make it. A rule changes which function a row names, never the row, so function-tier, nolink and pin lists stay valid. With rules only 1ST_READ and the
 libraries hold link targets ([fast-generated-set.md](fast-generated-set.md)). The run writes `recomp_rulecounts.txt` and
 `recomp_pins.txt`; `--install` runs `fpfold_check.py` first.
 

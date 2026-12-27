@@ -26,12 +26,12 @@
  *   build's reference. SA_S3D_TOPW=w: the picture's width on the 400-pixel screen
  *   (default 400; 320 for aspect=4:3). SA_S3D_TABLE_RANGE=A-B: a table for every render of fields A to B as well.
  *   Every table row ends with the first triangle's x range, its whole-pixel flag and that 3DS 3D class (0 screen,
- *   1 world, 2 front, 3 far), whatever SA_S3D_FLAT says.
+ *   1 world, 2 front, 3 far; from 4 on the menus' layers), whatever SA_S3D_FLAT says.
  * The 3DS's 3D options (docs/design/stereo-3d.md), each mirroring a 3DS key; all off by default, and then every
  * picture is the basic one, bit for bit:
  *   SA_S3D_EX=1          the extended class rule, pvr_s3d_class_ex (stereo_cursor: the Sky Chase cursor; the
- *                        Game Instruction pages as menus) with SA_S3D_GLOW=0/1/2 (stereo_glow; 2: the sun's
- *                        light at infinity in sun levels)
+ *                        Game Instruction pages as menus; the menus' layers, core/video/pvr_s3d_menu.h) with
+ *                        SA_S3D_GLOW=0/1/2 (stereo_glow; 2: the sun's light at infinity in sun levels)
  *   SA_S3D_SPLIT=1       the cut at the pop-out limit (stereo_split), SA_S3D_SPLIT_EPS=px (stereo_split_eps, 0.12),
  *                        SA_S3D_SFULL=S the full strength the cut is made for (the game's 3D: 15; default: the largest of
  *                        SA_S3D_S)
@@ -47,6 +47,7 @@
 #include "core/video/ta.h"
 #include "core/video/pvr_s3d.h"
 #include "core/video/pvr_s3d_cut.h"
+#include "core/video/pvr_s3d_menu.h"
 #include "core/video/pvr_s3d_look.h"
 #include "core/video/pvr_s3d_post.h"
 #include "core/video/pvr_s3d_focus.h"
@@ -113,7 +114,7 @@ typedef struct PolyStat {
     int tw;   /* the first triangle's x range, and its six coordinates whole */
 } PolyStat;
 static PolyStat *g_ps;
-static u8 *g_hud, *g_flat, *g_cls; /* g_cls: the 3DS's 3D class of every polygon (always pvr_s3d_class) */
+static u8 *g_hud, *g_flat, *g_cls; /* g_cls: the 3DS's 3D class of every polygon (pvr_s3d_class, or with SA_S3D_EX the 3DS's whole rule) */
 static u32 g_cap;
 static u32 *g_owner;
 
@@ -264,6 +265,11 @@ static void stats(const PvrFrame *f, u32 np) {
         for (u32 i = 0; i < np; i++)
             g_cls[i] = g_ps[i].ntri ? (u8)pvr_s3d_class_ex(&f->verts[g_ps[i].t1 * 3], f->polys[i].isp, f->polys[i].tsp, &ci)
                                     : (u8)PVR_S3D_WORLD;
+        if (ci.menus) { /* the layers of the menus (core/video/pvr_s3d_menu.h) */
+            const u32 fh = (((tc >> 16) & 0xF) + 1) * 32;
+            PvrS3dMenu menu;
+            pvr_s3d_menu_classes(&menu, f->verts, f->tri_poly, f->ntris, f->polys, np, fw, fh > 480 ? 480.0f : (f32)fh, g_cls);
+        }
         return;
     }
     for (u32 i = 0; i < np; i++)

@@ -9,14 +9,19 @@ usage: python -I tools/reports/hwlog.py RUN [RUN ...] [options]
   --labels a,b,c     names for the runs (default: model/env from boot.txt)
   --seg N            segment size in frames (default 1000)
   --worst N          worst frames listed per run (default 15)
-  --elf PATH         ELF of the build (default: build/elf/<build id>.elf if it exists)
+  --elf PATH         ELF of the build (default: the one in build/elf that says the log's build id and flags). The names and
+                     lines of a crash's addresses are printed only from the program that crashed: the game and the
+                     hardware test of one release have the same build id, so the flags must be the same too
   --addr2line PATH   arm-none-eabi-addr2line (default: devkitARM's)
   --csv DIR          also write the segment tables as CSV files
 
 The first run is the reference for ratios and hash comparisons. Times: work = wall - excl - sleep
 (excl = logging, SD flushes, hashes, screenshots, console; sleep = frame limiter).
 """
-import argparse, bisect, csv, glob, math, os, re, struct, subprocess
+import argparse, bisect, csv, filecmp, glob, math, os, re, struct, subprocess, sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packaging"))
+import elfid  # noqa: E402
 
 PHASES = ["boot", "input", "emu", "hash", "present", "audio", "log", "flush", "shot", "sleep", "console", "csv",
           "exit", "done"]
@@ -68,6 +73,7 @@ class Run:
             self._read_log(os.path.join(path, "boot.txt"))
         self.sys = [r for t, r in self.lines if t == "sys"]
         self.build = self._find(r"^build (\S+ \S+)") or self._find(r"^build (\S+)") or "?"
+        self.flags = self._find(r'^build .*? flags "([^"]*)"')
         self.model = self._find(r"^model (\S+)") or "?"
         self.env = self._find(r"^env (\S+)") or ("host" if self.model == "host" else "?")
         self.memtype = self._find(r"^memtype (\d+ \(\S+\))") or "-"
@@ -81,6 +87,8 @@ class Run:
             if t == "keymix" and r.startswith("other instruction counts: "):
                 self.trifar, self.hidden = ("mixed" if name in r else old for name, old in
                                             (("trifar", self.trifar), ("hidden_draw", self.hidden)))
+        # the controller bus's list (config busword): "maple: busword on|off", no line: off
+        self.busword = next((r.split()[1] for t, r in self.lines if t == "maple" and re.match("busword (on|off)$", r)), "off")
         self.config = self._find(r"^config (.*)$") or "-"
         self.label = label or ("%s/%s" % (self.model, self.env))
         self.tick_hz, self.frames = self._read_csv(os.path.join(path, "frames.csv"))
@@ -95,11 +103,19 @@ class Run:
                 m = re.match(r"frame (\d+) replay (\S+)", r)
                 if m:
                     self.checks[int(m.group(1))] = m.group(2)
+        # what the replay's checkpoints compared, in the log's own words: less than everything when the run leaves out work
+        # that its recording did not (trifar, hidden_draw), or mixes that (keymix)
+        said = [r for t, r in self.lines if "the checkpoints compare " in r]
+        self.compared = ("sound RAM alone" if any("compare sound RAM alone" in r for r in said) else
+                         "main and sound RAM, not the CPU" if said else "the CPU, main RAM and sound RAM")
         self.typed = {}
         for t, r in self.lines:
             self.typed.setdefault(t, []).append(r)
         self.crash = self._read_text("crash.txt")
         self.hang = self._read_text("hang.txt")
+        # a crash names its own build: the log beside it may be of a later start, after an update
+        m = re.search(r"^crash: build (\S+ \S+) flags ([^\r\n]*)", self.crash or "", re.M)
+        self.crashed = (m.group(1), m.group(2).strip()) if m else (self.build, self.flags)
         self.shots = sorted(glob.glob(os.path.join(path, "shots", "*.bmp")))
 
     def _read_log(self, p):
@@ -224,8 +240,17 @@ def hashes(runs):
         rows.append([f] + [("%s %s %s" % v if v else "-") for v in vals] + [agree] +
                     [" ".join(r.checks.get(f, "-") for r in runs)])
     table(rows, ["frame"] + [r.label for r in runs] + ["runs", "check (vs replay.txt)"])
+    for r in runs:
+        if r.checks:
+            print("%s against its replay.txt: %d of %d checkpoints match; they compared %s%s" % (
+                r.label, sum(v == "match" for v in r.checks.values()), len(r.checks), r.compared,
+                "" if r.compared.startswith("the CPU") else " (the recording was not made as this run plays: docs/CONSOLE_TESTING.md)"))
     ref = runs[0]
     for r in runs[1:]:
+        if r.busword != ref.busword:
+            print("%s vs %s: busword %s and %s: the game gets the pad in fields in which the other run's got none, from the "
+                  "first use of the memory card on: a difference from there on is expected" %
+                  (r.label, ref.label, r.busword, ref.busword))
         if r.trifar != ref.trifar or r.hidden != ref.hidden:
             hid = r.hidden != ref.hidden
             common = sorted(set(ref.hashes) & set(r.hashes))
@@ -387,6 +412,44 @@ def elf_info(path, nm):
     return lo, hi, blocks
 
 
+def kind(flags):
+    return "the hardware test" if "-DSA_HWTEST" in flags.split() else "the game"
+
+
+def find_elf(build, flags, given, elfdir):
+    """(the ELF of the program that a log is of, or None; what to say about it, or None). Addresses mean something only in
+    that very program: every candidate is asked which build it is (elfid.py), its file name is not enough."""
+    if build == "?" and not given:
+        return None, None
+    who = build + (", flags '%s'" % flags if flags is not None else "")
+    if given:
+        if not os.path.isfile(given):
+            return None, "no file %s (--elf)" % given
+        said = elfid.build_of(given)
+        if not said:
+            return given, "%s does not say which build it is: its names are right only if it is the program of %s" % (given, who)
+        if said == (build, flags if flags is not None else said[1]):
+            return given, None
+        if flags == said[1] and said[0].split()[0] == build.split()[0] and not re.search("-dirty|^nogit", build):
+            return given, ("%s is the same commit built at another time (%s): its names are right only if it was made from the same "
+                           "generated files" % (given, said[0]))
+        return None, "%s is another program (%s, %s, flags '%s') than the log's (%s): no names from it" % (
+            given, kind(said[1]), said[0], said[1], who)
+    near, right = [], []
+    for p in sorted(glob.glob(os.path.join(glob.escape(elfdir), "*.elf"))):
+        said = elfid.build_of(p)
+        if said and said[0] == build:
+            (right if flags in (None, said[1]) else near).append((p, said[1]))
+    if len(right) > 1 and not all(filecmp.cmp(right[0][0], p, shallow=False) for p, _ in right[1:]):
+        return None, "several programs in %s say %s: choose one with --elf (%s)" % (elfdir, who, ", ".join(p for p, _ in right))
+    if right:
+        return right[0][0], None
+    if near:
+        return None, "%s has only another program of the build %s (%s): no names from it, pass --elf. The log's flags: '%s'" % (
+            elfdir, build, "; ".join("%s: %s, flags '%s'" % (os.path.basename(p), kind(f), f) for p, f in near), flags)
+    return None, None
+
+
 def guest_name(pc, blocks):
     if not blocks:
         return ""
@@ -429,7 +492,7 @@ def worst(runs, n, elfs):
             continue
         section("[%s] worst %d frames by work time" % (r.label, n))
         top = sorted(r.frames.values(), key=r.work, reverse=True)[:n]
-        blocks = elfs.get(r.build, (None, None, []))[2]
+        blocks = elfs[r.build, r.flags][1][2]
         rows = []
         for x in top:
             fl = ",".join(v for k, v in FLAG_NAMES.items() if x.get("flags", 0) & k)
@@ -578,8 +641,7 @@ def crashes(runs, elfs, a2l):
     for r in runs:
         if not r.crash and not r.hang:
             continue
-        lo, hi, blocks = elfs.get(r.build, (None, None, []))
-        elf = elfs.get(r.build + "#path")
+        elf, (lo, hi, blocks) = elfs[r.crashed]
         if r.crash:
             section("[%s] CRASH" % r.label)
             head = [l for l in r.crash.splitlines() if l.startswith("crash:")][:8]
@@ -601,6 +663,8 @@ def crashes(runs, elfs, a2l):
                       " compare with sys: ptr" % m["far"])
         if r.hang:
             section("[%s] HANG" % r.label)
+            of = re.search(r"^hang: build (\S+ \S+)", r.hang, re.M)      # it names its own build too, but not the flags
+            blocks = elfs[r.build, r.flags][1][2] if not of or of.group(1) == r.build else []
             for l in r.hang.splitlines():
                 if l.startswith("hang:"):
                     print(l)
@@ -680,14 +744,14 @@ def main():
             seen[r.label] = 1
     if a.csv:
         os.makedirs(a.csv, exist_ok=True)
-    elfs = {}
+    elfs = {}       # (build id, flags): (the ELF or None, what elf_info read from it)
     for r in runs:
-        if r.build in elfs or r.model == "host":
-            continue
-        cand = a.elf or os.path.join(a.elfdir, r.build.replace(" ", "_").replace(":", "-") + ".elf")
-        if os.path.exists(cand):
-            elfs[r.build] = elf_info(cand, a.nm)
-            elfs[r.build + "#path"] = cand
+        for of in ((r.build, r.flags), r.crashed):
+            if of not in elfs:
+                elf, say = find_elf(*of, a.elf, a.elfdir) if r.model != "host" else (None, None)
+                elfs[of] = elf, elf_info(elf, a.nm) if elf else (None, None, [])
+                if say:
+                    print("WARNING: [%s] %s" % (r.label, say))
     overview(runs)
     hashes(runs)
     topcmds(runs)

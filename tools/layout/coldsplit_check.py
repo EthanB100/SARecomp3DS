@@ -3,7 +3,8 @@
 program as a plain build of the same sources.
 
 usage: python -I tools/layout/coldsplit_check.py PLAIN.elf MOVED.elf [--only REGEX] [--report N] [--plant N[,SEED]]
-                                                 [--where ADDRESS...]
+                                                 [--book FILE] [--where ADDRESS...]
+       python -I tools/layout/coldsplit_check.py --proven PROGRAM.elf [--book FILE]
 
 Both programs are read with their relocations (ld --emit-relocs, which the 3DS link uses). Functions are paired by the
 object file and the name (by the name alone when it is global), a function and its F.cold being one.
@@ -22,11 +23,18 @@ object file and the name (by the name alone when it is global), a function and i
    of the tables followed and the build label (the commit and the minute, g_build_id): another label is named, not a fault.
    The compiler may write the label's first letter into the code (`mov rX, #'1'`): in a function that has the label's
    address, and only there, the one letter stands for the other.
+   One harmless thing looks like a fault: the table of a switch stays when the linker leaves its function out of the app,
+   and nothing reads it. If the function had been moved, the table differs. The message then has the line for
+   build/blockorder that leaves the function as it is.
 Anything not understood is a mismatch, never a note. Nothing is said about what no path reaches.
 
 --plant then puts N faults of each of 13 kinds into MOVED's code (in memory), one at a time, and requires that the check
 finds every one: a branch the wrong way round, to another place, a lost jump, another constant, another entry of a
 switch's table and so on.
+
+--book: a proof with nothing wrong and every planted fault found notes the SHA-256 of MOVED there (build/proven.txt), if PLAIN is
+the compiler's own output (RAWTWIN=1), which has no F.cold: coldsplit.py makes those. --proven asks only whether that very
+file was proven (exit 0) or not (1), as tools/packaging/build_cia.sh --release does: every build makes another file.
 
 --where gives for addresses of MOVED the addresses in PLAIN of the same instructions (a crash dump's, for
 arm-none-eabi-addr2line -e PLAIN.elf: the files split by counts are compiled without line numbers).
@@ -34,16 +42,22 @@ arm-none-eabi-addr2line -e PLAIN.elf: the files split by counts are compiled wit
 Exit 1 on any mismatch. Standard library only."""
 import array
 import bisect
+import hashlib
+import os
 import random
 import re
 import struct
 import sys
+import time
+
+BOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "build", "proven.txt")
 
 
 class Elf:
     def __init__(self, path):
         self.path = path
         d = self.data = bytearray(open(path, "rb").read())
+        self.sha = hashlib.sha256(d).hexdigest()  # (now: the check and its planted faults write into self.data)
         if d[:7] != b"\x7fELF\x01\x01\x01":
             sys.exit("%s: no 32-bit little-endian ELF file" % path)
         so, = struct.unpack_from("<I", d, 32)
@@ -72,6 +86,16 @@ class Elf:
         self.textrel = self.rel.get(".text", [])
         self.textrel_at = [r[0] for r in self.textrel]
         self.absolute = set(a for a, inf in self.textrel if inf & 0xFF == 2)
+        # the addresses made from a variable: the variable's section and where that begins
+        data = dict((i, (name, s[3])) for name, (i, s) in self.sections.items() if s[2] & 2 and name != ".text")
+        st = self.sections[".symtab"][1][4]
+        self.of_data = {}
+        for r in self.rel.values():
+            for a, inf in r:
+                if inf & 0xFF == 2:
+                    k = struct.unpack_from("<H", d, st + 16 * (inf >> 8) + 14)[0]
+                    if k in data:
+                        self.of_data[a] = data[k]
 
     def _symbols(self, sh, t):
         d = self.data
@@ -245,6 +269,12 @@ class Pair:
             return True
         return t == u
 
+    def variable(self, pa, pb, x, y):
+        """whether the addresses x at pa in PLAIN and y at pb in MOVED are made from the same place in the data. With a large offset
+        (`table - 0x95198`, for an index that begins there) the number itself may point anywhere, into the code too"""
+        u, v = self.A.of_data.get(pa), self.B.of_data.get(pb)
+        return bool(u and v) and u[0] == v[0] and x - u[1] == y - v[1]
+
     def letter(self, key, x, y):
         """whether x in PLAIN and y in MOVED are one `mov rX, #letter`, each with the first letter of its build label"""
         if key not in self.labelled or x & 0x0FFF0F00 != 0x03A00000 or x >> 8 != y >> 8 or (x & 0xFF, y & 0xFF) != (self.labels[0][0], self.labels[1][0]):
@@ -298,7 +328,7 @@ class Pair:
                 if not self.alike(btarget(x, pa) + h[0], btarget(y, pb) + h[1]):
                     return False
             elif t == 2:
-                if not self.alike(x, y):
+                if not self.variable(pa, pb, x, y) and not self.alike(x, y):
                     return False
             elif t in (3, 107):  # from here to a place (R_ARM_REL32, R_ARM_TLS_IE32: the variable's word in .got)
                 if not self.alike(x + pa & 0xFFFFFFFF, y + pb & 0xFFFFFFFF):
@@ -482,6 +512,8 @@ class Pair:
                 if x != y:
                     raise Mismatch("literal %08X against %08X at %08X (plain %08X)" % (x, y, b, a))
                 continue
+            if self.variable(pa, pb, x, y):
+                continue
             ia = any(p <= x < q for p, q in ra) and x != ra[0][0]
             ib = any(p <= y < q for p, q in rb) and y != rb[0][0]
             if ia or ib:  # the address of a label of this function
@@ -645,11 +677,14 @@ class Pair:
             if [(p - la, i & 0xFF) for p, i in ra] != [(p - lb, i & 0xFF) for p, i in rb]:
                 bad.append((("", name), "other relocations"))
                 continue
+            if any(not 0 <= p - la <= size - 4 for p, i in ra):  # (the unwind tables of newlib's functions leave such places)
+                bad.append((("", name), "a relocation outside the section, which this check cannot follow"))
+                continue
             for p, i in ra:
                 k = p - la
                 va, vb = struct.unpack_from("<I", x, k)[0], struct.unpack_from("<I", y, k)[0]
                 if i & 0xFF == 2:
-                    if not self.alike(va, vb):
+                    if not self.variable(p, p - la + lb, va, vb) and not self.alike(va, vb):
                         bad.append((("", name), "+%X: %s against %s" % (k, self.thing(0, va), self.thing(1, vb))))
                 elif va != vb:
                     bad.append((("", name), "+%X: %08X against %08X" % (k, va, vb)))
@@ -659,8 +694,30 @@ class Pair:
                     x[k:k + z] = y[k:k + z] = bytes(z)
             if x != y:
                 k = next(k for k in range(size) if x[k] != y[k])
-                bad.append((("", name), "+%X: %02X against %02X" % (k, x[k], y[k])))
+                bad.append((("", name), "+%X: %02X against %02X%s" % (k, x[k], y[k], self.left_out() if name == ".rodata" else "")))
         return bad
+
+    def left_out(self):
+        """for a difference in .rodata: the functions of MOVED that the linker left out (their marks have no address) and whose blocks
+        coldsplit.py had moved, by an order or by GCC's guess: for each the line of an order that leaves it as it is"""
+        B, r, obj = self.B, [], None
+        if ".debug_sablk" not in B.sections:
+            return ""
+        s = B.sections[".debug_sablk"][1]
+        k, end = s[4], s[4] + s[5]
+        while k + 4 <= end:
+            w, n = struct.unpack_from("<2I", B.data, k)
+            if w == 0x4B424153:
+                obj = B.data[k + 8:k + 8 + 4 * n].rstrip(b"\0").decode()
+                k += 8 + 4 * n
+                continue
+            f, c, h0, h1, n = struct.unpack_from("<5I", B.data, k)
+            at = struct.unpack_from("<%dH" % n, B.data, k + 20)
+            k += 20 + 2 * (n + n % 2)
+            if not B.lo <= f < B.hi and list(at) != sorted(at):  # (a cold block's place has the top bit)
+                r.append("\n    %s.txt: %08x%08x %d 0-%d" % (obj, h0, h1, n, n - 1))
+        return "; it may be the table of a switch in a function that the linker left out (nothing reads it then): with such a line at the end of its " \
+               "file in build/blockorder the function stays as it is" + "".join(r[:20]) + ("\n    and %d more" % (len(r) - 20) if len(r) > 20 else "") if r else ""
 
     def where(self, vb):
         """the plain address of the instruction at vb of MOVED: (address, function) or None"""
@@ -856,9 +913,19 @@ def plant(P, count, seed):
     return done, missed
 
 
+def proven(book, sha):
+    """the line of the program with this SHA-256 among the proven ones, or None"""
+    if os.path.exists(book):
+        with open(book, encoding="utf-8") as f:
+            for l in f:
+                if l.split(" ", 1)[0] == sha:
+                    return l.strip()
+    return None
+
+
 def main():
     args = sys.argv[1:]
-    only, report, pos, places, faults = None, 30, [], [], None
+    only, report, pos, places, faults, book, ask = None, 30, [], [], None, BOOK, False
     while args:
         x = args.pop(0)
         if x == "--only":
@@ -870,10 +937,20 @@ def main():
         elif x == "--where":
             places = [int(v, 16) for v in args]
             args = []
+        elif x == "--book":
+            book = args.pop(0)
+        elif x == "--proven":
+            ask = True
         else:
             pos.append(x)
-    if len(pos) != 2:
+    if len(pos) != (1 if ask else 2):
         sys.exit(__doc__.split("\n\n")[1])
+    if ask:
+        with open(pos[0], "rb") as f:
+            sha = hashlib.sha256(f.read()).hexdigest()
+        line = proven(book, sha)
+        print("coldsplit_check: %s: %s" % (pos[0], "proven: " + line if line else "not proven: no %s in %s" % (sha, book)))
+        sys.exit(0 if line else 1)
     P = Pair(Elf(pos[0]), Elf(pos[1]))
     bad = P.run(only)
     n = dict((k, sum(i[k] for i in P.info.values())) for k in ("turned", "inner", "dead_ends"))
@@ -893,6 +970,14 @@ def main():
         print("coldsplit_check: %d faults planted in the moved code, %d not found" % (done, len(missed)))
         for m in missed[:report]:
             print("  NOT FOUND " + m)
+        if not missed and not only and any(e[3] for e in P.A.funcs):
+            print("coldsplit_check: not noted as proven: %s has gone through coldsplit.py too, it is not the compiler's own output" % pos[0])
+        elif not missed and not only:
+            if not proven(book, P.B.sha):
+                os.makedirs(os.path.dirname(os.path.abspath(book)), exist_ok=True)
+                with open(book, "a", encoding="utf-8") as f:
+                    f.write("%s %s, %d planted faults found, against %s\n" % (P.B.sha, time.strftime("%Y-%m-%d %H:%M"), done, P.A.sha))
+            print("coldsplit_check: proven: %s %s (noted in %s)" % (P.B.sha, pos[1], book))
     sys.exit(1 if bad or missed else 0)
 
 

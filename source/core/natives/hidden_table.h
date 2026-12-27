@@ -5,6 +5,11 @@
  * for every way through a piece; the rows of a place follow each other. */
 #include "core/types.h"
 
+/* The number of the table's form: of all that stands below. The tool writes its own (TABLE_ABI in hiddentab.py) into the
+ * table, and hidden_table.c refuses a table with another one, so that an old table never runs by new rules. Whoever
+ * changes the form raises both; tests/run.sh hidden_table knows each number's form and says so when it was forgotten. */
+#define HID_TABLE_ABI 1
+
 typedef struct HidRow {
     u32 ret;        /* the place: what its matrix push returns to */
     u32 go;         /* where the game goes on after the matching pop; below 256: the stack offset that holds it */

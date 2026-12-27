@@ -62,10 +62,16 @@ A play session recorded for a bug report, with supersampling on:
 | `text_filter` | 1 | Smooth filtering of subtitles and hint windows so the letters survive the small screen ([design/rendering.md](design/rendering.md)) |
 | `mips` | 1 | Use the game's mip levels, so distant textures don't shimmer. `0`: top level only |
 | `mipflat` | 1 | With `mips=1`: flat 2D pictures pick a sharper level, and the picture that slides in when an item box breaks is not blurred by the 3D object drawn before it. `0`: neither |
+| `mipmake` | 1 | With `mips=1`: `1` makes the smaller copies (mip levels) of a texture that the game gives none, and draws surfaces far away or seen at a slant from them, as it does with the game's own. The graphics chip then has less to read, above all in Chaos 4's water, and such a surface shimmers less but looks softer. `2` takes them half a level earlier: softer still. `0`: such a texture is drawn from its full picture at every distance, as up to 0.5.0. Flat pictures (HUD, text, films, sprites that face the screen) stay as they are. The log says `c3d: mipmake` ([design/rendering.md](design/rendering.md), "Made levels") |
+| `mipmake_ab` | 0 | Hardware test only, with `mipmake` on: the made levels are left out for this many pictures, then drawn with for as many, over and over. The log's line of each second has the graphics chip's time for both, so one run measures what they save |
 | `texsharp` | 0 | With `mips=1`: sharper floors and walls near the player, in quarters of a level: `0` the level the 3DS picks by itself, `2` half a level sharper, `4` a whole one, the Dreamcast's own choice for a floor. The part of a floor in full detail then reaches about a fifth further with `2` and two fifths with `4`. It costs the graphics chip more time, and fine patterns crawl a little more in motion. Where that chip has less than 6.3 ms of a picture's time to spare (at 30 pictures a second: more than 27 ms of work) it glides back by itself, to `0` if need be, half a level in half a second; after 5 seconds with room it glides forth again, in two seconds. No effect with `ssaa=1`. The log says `c3d: texsharp` ([design/rendering.md](design/rendering.md), "Mip levels") |
 | `texsharp_drill` | 0 | Hardware test only: from the picture with this number on `texsharp` is told that the graphics chip has no room for 150 pictures, then that it has for 300, over and over, so that its way back and forth can be watched anywhere, also in an emulator and with a screenshot of every picture |
 | `tcut` | 1 | Tree leaf cards drawn as cut-outs resolved by depth, then blended. `0` the game's plain blending. `2` cut-out only (test value) |
 | `tnear` | 1 | See-through pictures that lie on a floor or a wall, such as the red arrows in Sky Deck, are compared a hair nearer than they are, so that they do not flicker ([design/rendering.md](design/rendering.md), "Pictures on a surface"). `0`: at their own depth |
+| `layers` | 1 | Flat pieces of a menu page that lie closer together than the 3DS's depth buffer can tell are drawn in the order of their depths: the bars in Options, in the song lists of Sound Test, on Emblem Results and on Trial Action Stage and the fields on Select a file show their colour ([design/rendering.md](design/rendering.md), "Layers of a page"). `0`: their shadows cover them, and they are black |
+| `backdrop` | 1 | The plane behind everything has the colours the game gives its corners, evenly from one to the other, such as the sky from dark blue to violet and pink in Ice Cap 2 ([design/rendering.md](design/rendering.md), "Backdrop"). `0`: one colour, the first corner's |
+| `colofs` | 1 | The light and gloss the game adds to a surface keep their colour, such as the blue moonlight in Big's opening scene ([design/rendering.md](design/rendering.md), "The offset colour"). `0`: only their brightness is added, so they look grey, as up to 0.5.0. The log says `c3d: colofs` |
+| `colofs_ab` | 0 | Hardware test only, with `colofs` on: this many pictures are drawn with it, then as many as with `0`, over and over. The log's line of each second has the graphics chip's time for both, so one run measures what the colour costs |
 | `tsort` | 2 | Order of see-through triangles. `2` sorted and repaired on a grid. `0` unsorted. `1`, `3` another sort key without and with the repair |
 | `tlocal` | 2 | Fixes layered close-ups such as Sonic's eyes. `0` off, `1` always, `2` only in story cutscenes |
 | `tex_hold` | 1 | Hold the previous picture for a render that would show textures being overwritten at a level load |
@@ -99,13 +105,15 @@ A play session recorded for a bug report, with supersampling on:
 | Key | Default | Meaning |
 |---|---|---|
 | `audio_ms` | 90 | Sound queued ahead in ms (20 to 300). More rides through stalls; less means less delay |
-| `audio_stretch` | 1 | Percent the sound may slow down (and drop in pitch) instead of breaking up while the game runs slow (0 to 20) |
+| `audio_stretch` | 1 | Emulated clock only (`audio_clock`), so it does nothing in the app as it ships: percent the sound may slow down (and drop in pitch) instead of breaking up while the game runs slow (0 to 20) |
 | `audio_gain_db` | 6 | Output gain in dB (0 to 12) with a soft limiter. Output only |
-| `audio_gate` | 0 | `1` mutes the sound after a second below half speed |
-| `mix` | `auto` | Sound mixing: `auto`, `0`, `1` |
+| `audio_gate` | 0 | Emulated clock only, like `audio_stretch`: `1` mutes the sound after a second below half speed |
+| `mix` | `auto` | Sound mixing: `auto`, `0`, `1`. With `0` nothing is mixed: you hear silence, while the sound chip goes on for the game as usual |
 | `audio_clock` | app `real`, test `emulated` | `real` runs the sound by wall time, so it keeps tempo when the game is slow. `emulated` follows the game and is repeatable. A replay always uses `emulated`, so only recordings made with `emulated` replay |
 | `audio_hold_ms` | 250 | Real clock only: fade out and hold after the game stops time for this long, such as a disc load (50 to 5000) |
 | `audio_quiet` | 1 | Real clock only: when you leave the game for HOME, close the lid or open the Menu, the sound fades out at once and stands still with the game, and it fades in again when the game goes on. `0`: it runs on for `audio_hold_ms`, and after HOME or the lid what was still queued is played first, which can crack. The log says `audio: frame N quiet ...` at each way back |
+| `audio_runs` | 1 | Real clock only: the mixer takes each of the sound chip's channels up to 64 samples in one go, which costs the sound thread a fraction of the time. `0`: sample by sample, as before. You hear no difference (now and then a single sample is another one, [design/sound.md](design/sound.md)) |
+| `sound_output` | `stereo` | `stereo` or `mono`: what "Sound Output" in the game's own Options starts with. The app writes it to `settings.txt` when you choose there, so the choice is still there at the next start. A replay takes its recording's |
 
 ## Threads and cores
 
@@ -136,10 +144,11 @@ only the work behind the picture, not the picture. Leave them at their defaults.
 | `functier` | 1 | The function tier ([design/function-tier.md](design/function-tier.md)). `0` plain blocks |
 | `cwindex` | 1 | Collision searches answered from an index ([design/natives.md](design/natives.md)) |
 | `walkcf` | 63 | The game's searches (collision, items, motion keys) answered in one go, a bit per search ([design/natives.md](design/natives.md), "The searches in closed form"). `0` off, `on` every one that is built |
-| `onepass` | 31 | Routines answered in one go, a bit each: `1` the vertex normals of a morphing model, `2` the draw context copied before and after each model, `4` the loop over a model's mesh sets, `8` a model's cull and what surrounds its drawing, `16` the arcs (asin, atan2) of the game's maths library ([design/natives.md](design/natives.md)). `0` off, `on` every one that is built. The log's `sys: onepass` line says what is on |
-| `routines` | 32767 | Small routines of the game answered with less work, a bit each: `1` the search for a joint in a skeleton, `2` the walk along a path, `4` which objects of the level come near, `8` whether an object is near enough to stay, `16` the copy into and out of video memory, `32` the record scan, `64` unpacking files, `128` the search for a record, `256` building a sprite's polygon header, `512` handing that header to the library, `1024` the test of every object against every other, `2048` a very long search along a line, which "Tails follows Sonic" can cause as an act begins, `4096` one item of a sprite's drawing state set, its header built and handed over in the same go, `8192` a small sprite drawn, `16384` the level's pieces that can move, made into collision triangles again at every step ([design/natives.md](design/natives.md), "Small routines", "Level pieces that can move", "A very long line"). `0` off, `on` every one that is built. The log's `sys: routines` line says what is on |
+| `onepass` | 63 | Routines answered in one go, a bit each: `1` the vertex normals of a morphing model, `2` the draw context copied before and after each model, `4` the loop over a model's mesh sets, `8` a model's cull and what surrounds its drawing, `16` the arcs (asin, atan2) of the game's maths library, `32` a see-through model of up to 8 points (a shard of glass) drawn in one piece; it needs `8` ([design/natives.md](design/natives.md), "One pass"). `0` off, `on` every one that is built. The log's `sys: onepass` line says what is on |
+| `routines` | 65535 | Small routines of the game answered with less work, a bit each: `1` the search for a joint in a skeleton, `2` the walk along a path, `4` which objects of the level come near, `8` whether an object is near enough to stay, `16` the copy into and out of video memory, `32` the record scan, `64` unpacking files, `128` the search for a record, `256` building a sprite's polygon header, `512` handing that header to the library, `1024` the test of every object against every other, `2048` a very long search along a line, which "Tails follows Sonic" can cause as an act begins, `4096` one item of a sprite's drawing state set, its header built and handed over in the same go, `8192` a small sprite drawn, `16384` the level's pieces that can move, made into collision triangles again at every step, `32768` a light that stands in the library's table many times: its work done once (`32767` turns only this one off) ([design/natives.md](design/natives.md), "Small routines", "Level pieces that can move", "A light that stands there many times", "A very long line"). `0` off, `on` every one that is built. The log's `sys: routines` line says what is on |
 | `trifar` | 1 | The game's tests of a moving sphere step over the triangles out of its reach ([design/natives.md](design/natives.md), "The sphere query's far triangles"). `0` off. A replay runs in its recording's state (`fast: trifar on` or `off` in the recorded log; without the line: off), unless a config or run file names this key: then the key decides, and where it is not the recording's state the checkpoints compare main and sound RAM, not the CPU's hash, which counts instructions. The log says `sys: trifar` and `fast: trifar on` or `off`; the `perf:` line has the triangles of the second as `tri` and those stepped over as `trifar` |
 | `hidden_draw` | 1 | The game runs its objects twice for a picture that takes two fields and draws one of the steps; in the other the drawing work is left out, and in both an inverse that nobody reads ([design/natives.md](design/natives.md), "The work of the step that is not drawn"). `0` off; always off in a build without the table that `tools/make_set.sh` makes from the disc (the line `sys: hidden_draw` says so). A replay runs in its recording's state (`fast: hidden on` or `off` in the recorded log; without the line: off), unless a config or run file names this key: then the key decides, and where it is not the recording's state the checkpoints compare sound RAM alone. The log says `sys: hidden_draw` and `fast: hidden on` or `off`; the `perf:` line has the pieces of work left out in the second as `hid`, those that a check let run as `hidrun` and the inverses left out as `hidinv` |
+| `busword` | 1 | An entry of the controller bus's list that asks nothing is one word, as on the Dreamcast, so the controller answers while the game uses the memory card too ([design/saves-vmu.md](design/saves-vmu.md), "The controller during a save"). `0`: two words, as until 0.5.0. A replay runs in its recording's state (`maple: busword on` or `off` in the recorded log; without the line: off), unless a config or run file names this key: then the game gets other buttons while it saves, and the checkpoints from there on may differ. The log says `sys: busword` and `maple: busword on` or `off` |
 | `njdraw` | 11 | The model draw natives' second pass, a bit per change: `1` strips written straight into a list in RAM, `2` runs of triangles in front of the near plane, `8` a mesh set's strips in one piece ([design/natives.md](design/natives.md)); `4` is built but off. `0` off |
 | `njclip` | 7 | The triangles near the camera cut and walked with less work, a bit each: `1` those wholly in front of the near plane skipped in one loop, `2` the cutting as one routine, `4` whole strips at once ([design/natives.md](design/natives.md), "The near clip as plain code"). `0` off, `on` all. The log's `sys: njclip` line says what is on |
 | `offscreen` | 7 | What lies outside the picture is not sent to the graphics chip, a bit each: `1` models in front of the camera with every point beyond one edge, `2` such models around the camera, `4` triangles near the camera that lie outside ([design/natives.md](design/natives.md), "What lies outside the picture"). The picture is the same. `0` off, `on` all. The log's `sys: offscreen` line says what is on, its `rjob: ... offscreen` lines what was left out |
@@ -167,11 +176,13 @@ only the work behind the picture, not the picture. Leave them at their defaults.
 | `buttons` | 1 | `1`: A and B jump, X and Y act (spin dash), B is back in menus. `0`: by name, the only way to press the Dreamcast's X and Y |
 | `keep_speed` | 0 | `1`: when the console falls behind, the game runs a third logic step per picture, as a lagging Dreamcast does: 20 fps, but the game keeps its pace ([design/lag-step.md](design/lag-step.md)). Not in 50 Hz mode |
 | `tails_follows` | app 0, test 1 | `0`: Tails doesn't follow Sonic in most stages, which makes busy stages faster. `1`: the game decides, as on the Dreamcast. Applies at the next stage start |
+| `boss_rings` | 0 | App only. `0`: you keep your rings when you go to a boss, as on the Dreamcast. `1`: all eleven bosses start with 0 rings; Super Sonic still gets his 50 against Perfect Chaos. The rings you brought are gone then, also in the field after the boss. Nothing else is reset: not the fields, and not the fights between two characters there. Applies at the next boss |
 | `home` | 1 | `0` blocks the HOME button |
 | `gdi` | none | Which `.gdi` in the folder to open when there are several |
-| `update_check` | 1 | App only. `1`: at each start the game asks GitHub for one small signed file that says whether a newer version is out, and tells you once per version (README, "Privacy"). `0`: the game never connects (no Update now, and Check now is greyed). Applies at the next start. When the check cannot run or finish, a short note on the bottom screen says why (never with `0`). The hardware test reads the key and does nothing with it: it has no network code |
+| `update_check` | 1 | App only. `1`: at each start the game asks GitHub for one small signed file that says whether a newer version is out, and tells you once per version (README, "Privacy"). `0`: the game never connects (no Update now, and Check now is greyed). Applies at the next start. When the network breaks off before GitHub has answered, the check asks once more two seconds later (not after more than 23 seconds); when it cannot run or finish, a short note on the bottom screen says why (never with `0`). The hardware test reads the key and does nothing with it: it has no network code |
 | `update_late` | 1 | App only. The answer of that check often comes a moment after the start. `1`: the page "A new version is out" then still comes at this start, as long as nothing is being played: at the logo, at the title or in its menus (a movie or a title demo is not interrupted). `0`: only the line on the bottom screen, and the page at the next start |
-| `disc_check` | 1 | `1` refuses a snapshot or disc that isn't the European release. `2` also checks `1ST_READ.BIN`. `0` only logs, for a mod that changes IP.BIN ([MODS.md](MODS.md)). A modified disc cannot take the first start: start once with the unmodified disc, or copy the image to the card |
+| `update_wait` | 20 | App only. While a connection for that check or for Update now's download comes about, the game looks every so many milliseconds (5 to 1000) whether it stands. `0`: as in 0.5.0, where it could be noticed up to a second late. The check's second attempt always goes the earlier way, and so does the download after it |
+| `disc_check` | 1 | `1` refuses a snapshot or disc that isn't the European release, and a copy of the disc that isn't complete. `2` also checks `1ST_READ.BIN`. `0` only logs, for a mod that changes IP.BIN ([MODS.md](MODS.md)). A modified disc cannot take the first start: start once with the unmodified disc, or copy the image to the card |
 
 Skipping is always on; no key and no Menu row turns it off. START ends a story cutscene. After a warp, or with `card=0`:
 almost every one. On your own save: at most the first scene of Sonic's, Tails', Knuckles', Amy's and Big's story, and
@@ -196,15 +207,20 @@ For unattended runs, on a console or in the Azahar drivers (`tools/azahar/`). Th
 | `replay_any` | 0 | `1` replays a recording of another version without the version check. It won't match |
 | `draw_skip` | 0 | Test only, a measuring key. Leaves out part of the model drawing (`1` lighting, `2` strips, `3` both) to time it. The picture is wrong; use it only in a yardstick replay. See [CONSOLE_TESTING.md](CONSOLE_TESTING.md), "The measuring key draw_skip" |
 | `keymix` | 0 | Test only, a measuring key. `1` turns every switch of its table on or off anew for each picture, so that one yardstick replay says what each of them saves; the game stays the same. `2` gives the second core some useless work beside most pictures, to measure what work there costs the main core; `3` does both. See [CONSOLE_TESTING.md](CONSOLE_TESTING.md), "The measuring key keymix" |
+| `earlydepth` | 0 | Test only. `1`: when the run is over, the hardware test draws the pictures of `earlydepth_pics.bin` with the graphics chip's early depth test off and on, compares every dot and logs what the test saves (`early:` lines). `2` does so also after a start that did not come to the probe's end; `3` is a drill of that end: one of its lists counts as stuck; with `4` the graphics chip also counts as stopped for good, and the bottom screen says to hold POWER. See [CONSOLE_TESTING.md](CONSOLE_TESTING.md), "The early depth probe" |
+| `earlydepth_grab` | none | Test only. Up to 16 rising field numbers with commas between them: the picture drawn at or after each of them is written to `earlydepth_pics.bin`, for the probe above. The file is made from the game: keep it to yourself |
+| `movie_lose` | none | Test only. `PICTURE,KICKS`: from that film picture on (counted from 0 since the start) so many of the film worker's wake-ups are lost on purpose, as the console's system might lose one. The film must go on, with a log line `movie: picture N was not begun, decoded on the main thread`. `15,3` does it in the opening film |
 | `update_test_version` | none | App only. `X.Y.Z`: the update check compares the answer with this version instead of the app's own, and neither uses nor changes its own lines in `update.txt` (any value does that; a value that is not a version is named in the log and the app's own version is used). With `0.1.0` and the published file naming a later version, the page "A new version is out" shows at every start whose answer is there in time for it (the start does not wait; a later answer gives the note instead); for testing the page. In the release CIA installed as a title it also keeps Update now on offer for that answer's version, so the maintainer can try the whole second step (download, check, install) with the published file the manifest names. As the kept answer is not used, an older signed answer is not refused either: with this key Update now can offer and install an older signed release |
 | `update_install_overwrite` | 0 | App only. The plain call, `AM_StartCiaInstall`, installs over the running game (tried on a New 3DS XL): leave this at 0. `1`: Update now installs through `AM_StartCiaInstallOverwrite` instead, and the log's `sys: update check` line ends with `install overwrite`. What that call leaves after a cancel or a failure has not been seen on a console (the worst case is installing the CIA again by hand; the save and settings in `sdmc:/3ds/sarecomp/` are not touched by the installer) |
 | `update_rcvbuf` | 0 | App only, for tests of Update now's download. `0`: its connections are as the system gives them (a receive buffer of 8 KB on a New 3DS XL), and there is one try. If no connection comes about within 15 seconds, or less than 1 KB a second comes for 30, the page "Update stopped" says that the download stopped; what came so far stays on the SD card, and a later Update now goes on from there. 1024 to 1048576: the receive buffer, in bytes, asked for each connection of a first try, which waits 8 seconds for a connection (any other value is named in the log and the default stays). When the network ends that try, a second one follows at once, as with `0`; only when no address is found for the first host (`github.com`), before any connection, does none follow. From then on the game asks for no buffer until it is started again. `32768` has not been tried on a console yet. `65536` is what a test version asked for whose downloads got no answer on a New 3DS XL: with it a console shows whether the second try comes through. The log's `sys: update check` line names the value, and each request's line the buffer it got (`plain socket`: none was asked for) |
 
 ## 3D
 
-3D has no Settings row: the 3D slider alone turns it on and sets how deep the picture looks
-([design/stereo-3d.md](design/stereo-3d.md)). Just above its bottom each eye's picture shifts 4.5 pixels at infinity, at
-its top 15, in a straight line between; at the bottom, and in Sky Chase always, the picture is flat. The look is always
+The 3D slider alone turns 3D on and sets how deep the picture looks ([design/stereo-3d.md](design/stereo-3d.md)). Just
+above its bottom each eye's picture shifts 4.5 pixels at infinity, at its top 15, in a straight line between; at the
+bottom, and in Sky Chase always, the picture is flat. The Settings row Stronger 3D (`stereo_strong=1`, Off by default)
+makes the whole line 1.4 times as strong, 6.3 to 21 pixels; the row is not there where no text mentions 3D (below), nor
+after a stop of the guard that lasts, nor with `stereo=0`. The look is always
 "by scene" and nothing comes out of the screen. The game makes nothing of 3D, and the slider does nothing, when at the
 start any of these holds: the console is a 2DS, its model cannot be read (it may be a 2DS; the log says `c3d: stereo not
 armed: model not read`), `stereo=0`, `ssaa3d=0` with Supersampling on, or the guard below has stopped 3D. The flat
@@ -217,16 +233,19 @@ the flat target as without 3D; the log's `c3d: stereo armed` line names the plai
 dots 3D comes back half a second after it last went at the earliest, so that a finger resting at the slider's bottom end
 changes the screen at most four times a second. The project has not tried any of this on a 2DS.
 
-These keys are test keys, read from `config.txt`, `test_config.txt` or a run file; a value out of range keeps the
-default. The keys of earlier versions `stereo_depth`, `stereo_pop`, `stereo_look`, `stereo_window`, `stereo_flat`
-and `stereo_e_*` are ignored (named in the log as unknown keys); a `stereo` line in `settings.txt` (the separate 3D
-game's row) is ignored and dropped at its next save, as are the other old rows' lines.
+But for `stereo_strong`, which the Menu also writes to `settings.txt`, these keys are test keys, read from
+`config.txt`, `test_config.txt` or a run file; a value out of range keeps the default. The keys of earlier versions
+`stereo_depth`, `stereo_pop`, `stereo_look`, `stereo_window`, `stereo_flat` and `stereo_e_*` are ignored (named in the
+log as unknown keys); a `stereo` line in `settings.txt` (the separate 3D game's row) is ignored and dropped at its
+next save, as are the other old rows' lines.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `stereo` | 1 | `0`: the top screen is always flat (nothing of 3D is made) |
 | `ssaa3d` | 1 | `0`: with Supersampling on nothing of 3D is made and the slider does nothing (as in 0.2.0-3d); `1`: 3D beside Supersampling, as above |
-| `stereo_force` | 0 | Hardware test and benchmark build only: this strength in pixels (0 to 15) whatever the slider says (on a console while the slider is above 0.1) |
+| `stereo_strong` | 0 | The Settings row Stronger 3D. `1`: the strength is 6.3 pixels just above the slider's bottom and 21 at its top (`stereo_strong_px`) instead of 4.5 and 15. A change in the Menu counts when the game goes on: Off from the next picture the game renders, On from the third |
+| `stereo_strong_px` | 21 | With `stereo_strong=1`: the strength at the slider's top in pixels, 15 to 24, to try another one. The rest of the line goes with it (just above the bottom 0.3 times as much) |
+| `stereo_force` | 0 | Hardware test and benchmark build only: this strength in pixels (0 to 24) whatever the slider says (on a console while the slider is above 0.1), but never more than the slider's top: 15, or `stereo_strong_px` with `stereo_strong=1` |
 | `top_switch` | 0 | Hardware test and benchmark build only: a number of renders (2 to 3600) after which the picture changes between flat and 3D at full strength (or `stereo_force`'s), over and over, whatever the slider says |
 | `stereo_zc` | 50 | The screen's distance in cutscenes and the scenes the table below does not set (5 to 200) |
 | `stereo_k_<kind>` | see below | The screen's distance per kind of scene: `stage` 30, `field` 30, `boss` 20, `garden` 20, `subgame` 45, `sandhill` 30, `pause` 20, `results` 20, `menus` 40, `cutscene` and `other` 0 (= `stereo_zc`) |
@@ -246,7 +265,8 @@ game's row) is ignored and dropped at its next save, as are the other old rows' 
 `stereo_glow`, the bars, `stereo_list`, `stereo_split`, and Supersampling or `top800` on or off, which put the left
 eye on a target of its own or not) the apps write `sdmc:/3ds/sarecomp/3d_check.txt` with `state=trying`, and
 `state=ok` after four 3D pictures finished. A start that finds `trying` (the console froze or lost power in between),
-or a 3D picture that stays on the GPU for 2 seconds, turns 3D off and says so: the play app shows a page once, and
+or a 3D picture that stays on the GPU for 2 seconds of the app's own time (Luma's menu does not count), turns 3D off
+and says so: the play app shows a page once, and
 from then on the slider does nothing until a different build (a newer version, for example) tries again, or the file
 is deleted. The play app and the hardware test share the file. A file left by the separate 3D game of 0.2.0-3d is read
 by the same rule: its build is another, so an `ok` or a stopped state is tried again; a `trying` (that game froze on
@@ -263,6 +283,7 @@ until you leave Settings; one that applies at the next start says so and stays g
 |---|---|---|---|
 | Picture | Shape | `aspect` | next start |
 | | Supersampling | `ssaa` | next start |
+| | Stronger 3D (only where the console can show the game in 3D) | `stereo_strong` | when the Menu closes |
 | | Smooth text | `text_filter` | at once |
 | | Distant textures | `mips` | next start |
 | HUD and bottom screen | HUD | `hud` | at once |
@@ -277,6 +298,7 @@ until you leave Settings; one that applies at the next start says so and stays g
 | | Face buttons | `buttons` | at once |
 | Game | Keep game speed | `keep_speed` | at once |
 | | Tails follows Sonic | `tails_follows` | next stage start |
+| | Reset rings at bosses | `boss_rings` | next boss |
 | | Video mode | `video` | next start |
 | | Check for updates | `update_check` | next start |
 | | Check now | (none: an action) | at once: it checks on request, while Check for updates is On |
@@ -284,14 +306,16 @@ until you leave Settings; one that applies at the next start says so and stays g
 | | Bug-report recording | `record=1` with `audio_clock=emulated` | next start |
 
 Up and Down pick a row, A or Left and Right change it, B goes back. The last row, "Reset to config.txt" (or "Reset to
-defaults" without a `config.txt`), puts every row except the Session log back. There is no row for skipping: START
-skipping is always on ("Game, disc and buttons" above).
+defaults" without a `config.txt`), puts every row except the Session log back (and leaves `sound_output`, which is no
+row: the game's own Options have it). There is no row for skipping: START skipping is always on ("Game, disc and
+buttons" above).
 
 The choices are saved to `settings.txt` when you leave Settings, if anything changed. The file holds only these keys
-(one for each row but the Bug-report recording, which writes `record` and `audio_clock`), 21 in all, in the same
-words `config.txt` uses; it wins over `config.txt` for them. A line of another key (such as the separate 3D game's
-`stereo`) is ignored and dropped at the next save. It must end with a `# end` line; a file without it is not used, and
-the app keeps it as `settings.old` when it next saves. To start over, use the reset row or delete `settings.txt`.
+(one for each row but the Bug-report recording, which writes `record` and `audio_clock`), and `sound_output`, 24 in
+all, in the same words `config.txt` uses; it wins over `config.txt` for them. A line of another key (such as the
+separate 3D game's `stereo`) is ignored and dropped at the next save. It must end with a `# end` line; a file without
+it is not used, and the app keeps it as `settings.old` when it next saves. To start over, use the reset row or delete
+`settings.txt`.
 
 ### Log and record
 

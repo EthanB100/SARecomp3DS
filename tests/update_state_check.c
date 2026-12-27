@@ -19,7 +19,7 @@
 #include "platform/3ds/update_core.h"
 
 /* ---- update.c's own state, as there ---- */
-enum { UPH_NONE, UPH_WIFI, UPH_START, UPH_DNS, UPH_CONNECT, UPH_RECEIVE, UPH_CHECK, UPH_DONE };
+enum { UPH_NONE, UPH_WIFI, UPH_START, UPH_DNS, UPH_CONNECT, UPH_RECEIVE, UPH_CHECK, UPH_PAUSE, UPH_DONE };
 enum { WHY_READ, WHY_HTTP, WHY_REDIRECT, WHY_HOPS, WHY_BIG, WHY_HDR };
 typedef struct UpdOut {
     int res;
@@ -56,6 +56,7 @@ static FILE *count_fopen(const char *path, const char *mode) {
     return fopen(path, mode);
 }
 static void ix_remember(void) {} /* Update now's line "plain": tests/update_download_check.c */
+static void log_tries(const UpdOut *o) { (void)o; } /* the lines of the check's tries: tests/update_again_check.c */
 #define fopen count_fopen
 #include "update_state_frag.inc"
 #undef fopen

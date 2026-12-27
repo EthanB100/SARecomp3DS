@@ -61,12 +61,12 @@ int main(void) {
     static const f32 areas[][2] = {{640, 480}, {320, 240}, {704, 480}, {640, 512}, {32, 32}, {1024, 512}};
     const int na = (int)(sizeof areas / sizeof areas[0]);
     /* special values for x and y: the edges of every area, a step either side, and the awkward floats */
-    u32 sp[64];
-    int ns = 0;
     const u32 fixed[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x80000001u, 0x7F7FFFFFu, 0xFF7FFFFFu, 0x7F800000u,
                          0xFF800000u, 0x7FC00000u, 0xFFC00000u, 0x7F800001u, 0xFF800001u, 0x3F800000u, 0xBF800000u};
-    for (unsigned k = 0; k < sizeof fixed / 4; k++) sp[ns++] = fixed[k];
     const f32 edges[] = {640.0f, 480.0f, 704.0f, 512.0f, 1024.0f, 645.0f, 650.0f, 655.0f, 660.0f, 5.0f, 10.0f, 20.0f, 0.5f};
+    u32 sp[sizeof fixed / 4 + 4 * (sizeof edges / 4)]; /* one for each of the first, four for each edge */
+    int ns = 0;
+    for (unsigned k = 0; k < sizeof fixed / 4; k++) sp[ns++] = fixed[k];
     for (unsigned k = 0; k < sizeof edges / 4; k++) {
         u32 b = f2u(edges[k]);
         sp[ns++] = b, sp[ns++] = b + 1, sp[ns++] = b - 1, sp[ns++] = b | 0x80000000u;

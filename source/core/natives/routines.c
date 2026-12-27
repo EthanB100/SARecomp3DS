@@ -29,6 +29,7 @@ static const char *const k_name[] = {   /* in the order of the bits */
     "record scan 8C664A3C",
     "unpacker 8C04C5E0", "record search 8C64E6EE", "header 8C654DA0", "header copy 8C655560",
     "pairs 8C0342E0", "long line 8C032D98", "state item 8C605568", "sprite 8C63EEB4", "pieces 8C02907A",
+    "lights 8C63AC54",
 };
 #define RT_NB (int)(sizeof k_name / sizeof k_name[0])
 static struct { u64 calls, answered, insns, checked, whole, bad; } g_n[RT_NB];
@@ -113,6 +114,12 @@ static void rt_words_diff(const char *what, const u8 *x, const u8 *y, u32 n) {
     }
 }
 
+/* whatever the idle detector holds, its next question starts it anew: stores came after its last one, or it counts one of the two
+ * loops of the lights that may go round without a store (lights.h LT_IDLE) */
+static int rt_idle_over(const Sh4 *c) {
+    return c->idle_stores != c->mem_stores || c->idle_target == 0x8C63C8C6u || c->idle_target == 0x8C63AC02u;
+}
+
 void rt_cmp(int bit, const Sh4 *c, u32 pc, s32 left) {
     const int i = rt_index(bit);
     g_n[i].checked++;
@@ -122,8 +129,9 @@ void rt_cmp(int bit, const Sh4 *c, u32 pc, s32 left) {
     g_ref.pc = c->pc;
     g_ref.cur_pc = c->cur_pc;
     g_ref.slice_left = c->slice_left;
-    if ((bit == RTN_COPY || bit == RTN_PIECES) && c->idle_stores != c->mem_stores &&
-        (g_ref.idle_stores != g_ref.mem_stores || (bit == RTN_COPY && g_ref.idle_target == 0x8C652480u))) {
+    if (((bit == RTN_COPY || bit == RTN_PIECES) && c->idle_stores != c->mem_stores &&
+         (g_ref.idle_stores != g_ref.mem_stores || (bit == RTN_COPY && g_ref.idle_target == 0x8C652480u))) ||
+        (bit == RTN_LIGHTS && rt_idle_over(c) && rt_idle_over(&g_ref))) {
         /* a loop that stores in every pass, or stores behind the last branch back: whatever the idle detector holds, its next
          * question resets it (game_native.c, pieces.h) */
         g_ref.idle_target = c->idle_target;

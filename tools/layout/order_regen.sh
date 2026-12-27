@@ -18,9 +18,10 @@
 #                   serves both: --only hwtest needs --prove or --check
 #   --places N      only N pictures of each place are counted for the order (all: some 900 pictures, 10 minutes for each
 #                   app). What an earlier order knows of code that did not run this time is kept
-#   --set "NAME=VALUE ..."   variables of the program (switches of the core) for the counts, where the app gives a switch
-#                   another value than the core's own (hwsys.c, g_cfg). A switch forgotten here makes its code look as if it
-#                   never ran: it is laid with the cold code
+#   --set "NAME=VALUE ..."   variables of the program (switches of the core) for the counts, where they shall not be as the
+#                   app sets them for a player: those the simulator sets by itself (armsim.c, the list on[], which
+#                   tests/run.sh order_tools compares with the app). Code behind a switch that is off looks as if it never
+#                   ran: it is laid with the cold code
 #   --also "NAME=VALUE ..."  count every picture a second time with these set as well, and make the order from both: for
 #                   code that only runs with a switch on, say in a mixed run of the hardware test
 #   --no-plain      without the app of step 1, which is a third of the time: step 6 then compares with the compiler's own
@@ -78,10 +79,10 @@ WORK=${WORK:-$REPO/build/code-order}; mkdir -p "$WORK" || exit 1
 T="$(m "$REPO")/tools/layout"
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(date +%s)}   # the programs that are compared carry the same label
 build() { # build WHEN APP FLAG...: the app, kept as WORK/WHEN-APP.elf
-    local n=$1-$2 e=sarecomp3ds.elf f=() x
-    [ "$2" = play ] || { e=sarecomp3ds-hwtest.elf; f=(--hwtest); }
+    local n=$1-$2 app=$2 e=sarecomp3ds.elf f=() x
+    [ $app = play ] || { e=sarecomp3ds-hwtest.elf; f=(--hwtest); }
     shift 2
-    for x in "$@"; do [ "$x" = --release ] && [ ${#f[@]} != 0 ] || f+=("$x"); done   # (a hardware test is never a release)
+    for x in "$@"; do [ "$x $app" = "--release hwtest" ] || f+=("$x"); done   # (a hardware test is never a release)
     [ "${n%%-*}" != order ] || f+=(RAWTWIN=1)
     say "   ./build.sh ${f[*]} ($n)"
     ./build.sh "${f[@]}" > "$WORK/build-$n.txt" 2>&1 || { tail -5 "$WORK/build-$n.txt"; fail "the build $n failed ($WORK/build-$n.txt)"; }

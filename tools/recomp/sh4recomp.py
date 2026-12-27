@@ -1520,6 +1520,20 @@ def main():
                     if u.get("shadow"):
                         st_ += " shadows=%d" % u["shadow"]
                 f.write("%08X %08X %d %s\n" % (key[0], key[1], key[2], st_))
+        # a pin that names nothing is said aloud: a new trace may have moved its key, or the address is not the table's (the
+        # main program is at 8C......, the stages mostly at 0C......; the engine compares all 32 bits)
+        lost = [k for k in sorted(pins) if k not in ukey and k not in pin_held]
+        if lost:
+            print("tier rules: WARNING: %d of %d pins name no block of this set and do nothing (%s; all of them: \"absent\" in "
+                  "recomp_pins.txt)" % (len(lost), len(pins), ", ".join("%08X %08X %d" % k for k in lost[:3])))
+            lostp = {}
+            for k in lost:
+                lostp.setdefault((k[0] & 0x1FFFFFFF,) + k[1:], k)
+            there = sorted((lostp[p], k) for k in ukey for p in [(k[0] & 0x1FFFFFFF,) + k[1:]] if p in lostp)
+            if there:
+                print("tier rules: WARNING: %d of these blocks are in the set at another address, for example %08X where the "
+                      "pin says %08X: write the pin with the table's address"
+                      % (len(set(k for k, _ in there)), there[0][1][0], there[0][0][0]))
     if groups:
         lines = ["%-28s %4s %8s %8s %8s %9s %10s %s" % ("group", "prio", "records", "added", "blocks", "insns", "est KB", "status")]
         for grp, st in sorted(groups.items(), key=lambda kv: (kv[1]["prio"], kv[0])):

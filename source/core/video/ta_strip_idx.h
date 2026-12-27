@@ -6,7 +6,9 @@
  * ring's two vertices and the new one): v + t, v + t + 1, v + t + 2, the first two the other way round when t is odd. */
 #ifndef TA_STRIP_IDX_H
 #define TA_STRIP_IDX_H
-#include "core/types.h"
+#include <string.h>
+#include "core/video/pvr_picflat.h"
+#include "core/video/ta.h"
 
 typedef u32 __attribute__((may_alias)) TaIdxPair; /* two index numbers written at once */
 
@@ -46,19 +48,64 @@ static inline __attribute__((always_inline)) u16 *ta_strip_idx(u16 *restrict p, 
     }
     return p;
 }
+
+/* Where ta_idx_loop is: the strip at l of record rec, whose first vertex is v and first triangle's slot t (none left: t past
+ * every slot). The slots before t are triangles of the vertex array. */
+typedef struct TaIdxAt {
+    const TaFrameStrips *s;
+    const TaStripRec *rec;
+    const u32 *l;
+    u32 v, t;
+} TaIdxAt;
+
+/* 1 when every corner of polygon pi from slot tr on, its first, lies at one depth: the verdict a look at PvrFrame.verts gives
+ * (pvr_c3d.c poly_vtx) once the triangles are made, with the corners read where they are. As a rule the first triangle of a
+ * 3D polygon ends it. */
+static __attribute__((noinline, unused)) int ta_idx_flat(const PvrFrame *f, const TaIdxAt *from, u32 pi, u32 tr) {
+    TaIdxAt a = *from;
+    const TaStripRec *const recs = a.s->r + a.s->nr;
+    f32 z = 0, c;
+    for (int any = 0; tr < f->ntris && f->tri_poly[tr] == pi;) {
+        if (tr < a.t) {
+            const PvrVert *const q = &f->verts[tr++ * 3];
+            if (!any++) z = q->z;
+            for (int k = 0; k < 3; k++)
+                if (!pvr_pic_one_depth(q[k].z, z)) return 0;
+            continue;
+        }
+        const u32 n = *a.l;
+        for (u32 k = 0; n > 2 && k < n; k++) { /* (two make no triangle) */
+            memcpy(&c, a.s->v + (size_t)(a.v + k) * 8 + 3, sizeof c);
+            if (!any++) z = c;
+            if (!pvr_pic_one_depth(c, z)) return 0;
+        }
+        tr += n - 2;
+        a.v += n;
+        a.t += n - 2;
+        if (++a.l == (a.rec + 1 < recs ? a.rec[1].l : a.s->lend)) { /* the next record */
+            a.t = 0xFFFFFFFFu;
+            if (++a.rec < recs) {
+                a.l = a.rec->l;
+                a.v = (u32)(a.rec->w - a.s->v) >> 3;
+                a.t = a.rec->tri0;
+            }
+        }
+    }
+    return 1;
+}
 #endif
 
 /* The batch loop of a picture drawn by index: rj_build's own loop for the triangles in the TA's vertex array; those of a
  * record get the index numbers of their vertices in the arena, strip by strip. A batch has one source (its src: 1 the
  * arena, 0 the vertex array), so one ends where the source changes: as a rule once a picture, where the opaque list ends and
  * the state changes anyway. The records are in slot order and all of the opaque list, which is drawn in slot order. Nothing
- * here reads a vertex, and the includer's functions may not read those of an opaque polygon: verts has none for a record's
- * slots.
+ * here reads a vertex, and the includer's functions may not read those of an opaque polygon in verts: it has none for a
+ * record's slots. ta_idx_flat looks at them where they are.
  * The includer names, before it includes this:
  *   IDX_BATCH                      its batch: first, count, src
  *   IDX_PARAMS                     what its functions need, as the first parameters here
- *   IDX_POLY(pi, tr, b, n, base)   the batch for polygon pi, reached at triangle tr with n index numbers written: b, or a
- *                                  new one, b ended (NULL: the table is full)
+ *   IDX_POLY(pi, tr, b, n, base, at)  the batch for polygon pi, reached at triangle tr with n index numbers written: b, or a
+ *                                  new one, b ended (NULL: the table is full); at: a TaIdxAt, for ta_idx_flat
  *   IDX_WINDOW(b, tr, n, base)     the batch from triangle tr on with another base (NULL: the table is full)
  *   IDX_WIN_TRIS                   how many triangles from the base on the index numbers reach
  * f->order in slot order, lim of them at most: there is room for that many triangles at ib, and for the gaps the batches
@@ -102,7 +149,7 @@ static __attribute__((noinline)) u32 ta_idx_loop(IDX_PARAMS, const PvrFrame *con
                 if (pi != cur_poly) {
                     if (UNLIKELY(hud_skip != NULL) && (hud_skip[pi] & PVR_HUD)) continue; /* on the bottom screen only */
                     cur_poly = pi;
-                    IDX_BATCH *const nb = IDX_POLY(pi, tr, b, (u32)(p - ib), base);
+                    IDX_BATCH *const nb = IDX_POLY(pi, tr, b, (u32)(p - ib), base, ((TaIdxAt){s, rec, l, v, t}));
                     if (!nb) goto out;
                     if (nb != b) { nb->src = 0; b = nb; p = ib + b->first; }
                 }
@@ -138,7 +185,7 @@ static __attribute__((noinline)) u32 ta_idx_loop(IDX_PARAMS, const PvrFrame *con
             if (pi != cur_poly) {
                 if (UNLIKELY(hud_skip != NULL) && (hud_skip[pi] & PVR_HUD)) goto next;
                 cur_poly = pi;
-                IDX_BATCH *const nb = IDX_POLY(pi, t, b, (u32)(p - ib), 0);
+                IDX_BATCH *const nb = IDX_POLY(pi, t, b, (u32)(p - ib), 0, ((TaIdxAt){s, rec, l, at, t}));
                 if (!nb) goto out;
                 if (nb != b) { nb->src = 1; b = nb; p = ib + b->first; }
             }

@@ -15,6 +15,7 @@ be a logged config key, off by default, with every check passing with it off.
 | Frame rate | Gameplay runs 60 logic steps a second but draws 30 | Gameplay drawn at 60 | The PC runner has a 60 fps mode for its checks ([design/fps60.md](design/fps60.md)); the 3DS apps don't, the console can't hold 30 yet |
 | 50/60 Hz | PAL asks at start; 50 Hz adds make-up steps to keep the pace | PAL GameCube runs at 50 | `video=60` by default, `video=50` in Settings |
 | Ring counter in the fields | Shown for a moment after a pickup | | Always shown on the bottom screen (`bottom_rings`) |
+| Rings at bosses | A stage starts with 0 rings; at a boss you keep the ones you have | Reset at boss fights (seen by the maintainer; no public page found that says so for every boss) | Settings > Game > Reset rings at bosses (`boss_rings`), Off by default. On: all eleven bosses start with 0 rings, however you get there; Super Sonic still gets his 50 against Perfect Chaos. The fights between two characters take place in the fields and do not change. The rest of the fight is the Dreamcast's with 0 rings: the first hit costs a life, the life for 100 rings comes later, and E-101 mkII's hidden help for a player without rings (rarely, with B or X held, a strike of his beam scatters rings) can come from the first beam on |
 
 ## Candidates for a DX option
 
@@ -23,7 +24,7 @@ In the order a DX player would notice them. Each would be a small game-code patc
 | Difference | Dreamcast | DX | Patch |
 |---|---|---|---|
 | Field music at area doors | Stops and restarts from the beginning in the new area | Keeps playing | Skip the stop and the restart when the new area plays the same song, and keep the music stream fed through the load |
-| Rings at bosses and fields | Reset only at the start of action stages, Twinkle Circuit and Sand Hill, so a stage's rings carry into the field and the next boss | Reset at boss fights and on return to the fields | Extend the level-start check to reset rings for bosses (levels 15 to 25) and, if DX does, fields. Check DX's exact rule first |
+| Rings in the fields | Reset only at the start of action stages, Twinkle Circuit and Sand Hill, so a stage's rings carry into the field | Said to be reset on the way back into a field; not checked | The bosses' setting (above) for the fields too. Check DX's exact rule first |
 | Manual camera | Automatic camera only | A pause-menu switch and a free camera | Large: a new camera mode on the C-stick |
 | Looping sounds at act changes | Some loops and reverb tails outlast the change (Ice Cap's wind into act 2) | They stop | Call the game's stop-looping-sound routine correctly on an act change |
 | Ring, monitor and emblem sounds | Higher pitch | Lower (documented for GameCube) | A pitch offset on those sounds |

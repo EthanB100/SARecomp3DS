@@ -58,8 +58,8 @@ static int bank_of(u32 mode) {
  * board asks for program 23) leaves the base at -1 and the old tone pointer, so the walk starts near 20 MB with a
  * layer count of 0: with zeros up there it found no layer until the pointer wrapped past 4 GB (the driver hung for
  * minutes, its looped voices stuck on and the music stream unfed); with the 16 MB repeat it lands in sound RAM and
- * finds one after a few steps (docs/design/sound.md, "The ARM7's address space"). The Dreamcast itself was not
- * measured here. The sound-RAM path below 0x800000 is unchanged; the decode runs only on the out-of-line paths. */
+ * finds one, seldom only after a long walk (docs/design/sound.md, "The ARM7's address space"). The Dreamcast itself was
+ * not measured here. The sound-RAM path below 0x800000 is unchanged; the decode runs only on the out-of-line paths. */
 #ifndef ARM7_PLANT /* tests/arm7_decode_check.c: 1 no 24-bit repeat, 2 nothing at 0x810000 and above (1 and 2 together:
                     * the old decode) */
 #define ARM7_PLANT(n) 0

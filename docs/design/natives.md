@@ -1,6 +1,6 @@
 # Native blocks
 
-The hand-written sets in detail; [native-sets.md](native-sets.md) lists them and their switches.
+The sets of native blocks in detail; [native-sets.md](native-sets.md) lists them and their switches.
 
 ## The contract
 
@@ -94,8 +94,11 @@ vertices were made, sent and turned into triangles. Now they are not sent:
 
 The question is asked right after the transform, on the points as it leaves them (`md_outside`): the first point is
 inside in most models, and that is the end of it. The edges are 32 dots outside the picture, for the rounding of the
-transform and of the clipper and for 3D, where each eye sees up to 25 dots past the sides. Behind the eye the comparisons
-turn round. A half space holds the whole triangle when it holds its corners, so nothing of one that is left out can be seen.
+transform and of the clipper and for 3D, where each eye sees up to 25 dots past the sides (31 with Shape = 4:3). With
+Stronger 3D on it is more, up to 49, and the sides lie 50 dots out (`g_off_wide`): what the question with 32 dots
+finds outside is asked again with 50, so a model inside the picture costs nothing more. A 3D stronger than these needs
+wider edges; the test asks. Behind the eye the comparisons turn round. A half space holds the whole triangle when it
+holds its corners, so nothing of one that is left out can be seen.
 
 **The game sees no difference.** The strip routines still walk the lists' counts and charge every instruction and store,
 and they leave the registers, the store queues and the stack as before (`tx_out`, `nc_walk_out`). For that the last strip's
@@ -108,14 +111,22 @@ last two vertices, and what the clipper leaves of the last cut triangles, are ma
   plane.
 - The first triangle of a polygon, by which 3D sorts it: a cut triangle is left out only when the polygon has something.
 
-The rule holds for a picture of 640 x 480. The game has no other; the capture looks at the register at its start and again
-when it is drawn, and turns the rule off for good if it ever changes (`g_ta_640`). Only the fused draw asks
-(`drawglue.h`). A texture that is seen only outside is decoded when it comes into view, not some pictures earlier.
+Two rules of the renderer ask every triangle of a see-through polygon: whether it is a flat picture, which picks its
+texture's level, and whether it is a leaf card. In eleven recordings no polygon got another answer without its triangles
+outside, but that is the game's data, not a proof. A rule that leaves out more than this one has to look again (the gate
+`offscreen` compares both answers, in its acts).
 
-Proofs: `tests/run.sh offscreen` (the question against doubles; the strips of a model outside), `nearclip` (the clipper's
-side) and `onepass_draw` (asked where it should be), each with planted faults; the gate `offscreen`: with the triangles left
-out of the hash that lie whole more than 31.9 dots beyond an edge (`SA_PVRHASH_IN`), the pictures are equal with the rule
-off and on, and so is the game but for the bytes sent to the chip.
+The rule holds for a picture of 640 x 480. The game has no other; the capture looks at the register at its start and again
+when it is drawn, and turns the rule off for good if it ever changes (`g_ta_640`). About whole models only the fused draw
+asks (`drawglue.h`), about a cut triangle every clip walk. A texture that is seen only outside is decoded when it comes
+into view, not some pictures earlier.
+
+Proofs: `tests/run.sh offscreen` (the question against doubles; the strips of a model outside), `nearclip` (the
+clipper's side) and `onepass_draw` (asked where it should be), each with planted faults; the gate `offscreen`: with
+the triangles left out of the hash that lie whole more than 31.9 dots beyond an edge (`SA_PVRHASH_IN`), the pictures
+are equal with the rule off and on, and so is the game but for the bytes sent to the chip. With the wide sides the
+same holds for 49.9 dots at the left and right (above and below it stays 31.9: 3D moves nothing up or down), and there
+the narrow ones fail.
 
 ### The lighting clamp in integer
 
@@ -154,9 +165,12 @@ native must then be refused (its guard covers all the code it answers for).
 
 ### Small routines
 
-Config `routines` (a bit each, default 32767; host `SA_ROUTINES`), `routines.h`: routines that did step by step what one
-pass can answer (bits 2048 and 16384 have their own sections: "A very long line", "Level pieces that can move", below). Memory, stack leftovers, registers, instruction and store counts and the idle detector end up the same. What
-the conditions do not cover runs as before.
+Config `routines` (a bit each, default 65535; host `SA_ROUTINES`), `routines.h`: routines that did step by step what one
+pass can answer (bits 2048, 16384 and 32768 have their own sections below: "A very long line", "Level pieces that can
+move", "A light that stands there many times"). Memory, stack leftovers, registers, instruction and store counts end up
+the same, and so does the idle detector, but for the bits 16, 16384 and 32768: behind these it may hold something else,
+though only where its next question starts it anew, so nothing comes of it. What the conditions do not cover runs as
+before.
 
 - `rt_tree`, bit 1: the search for a joint in a skeleton (`0x8C056678`), which calls itself at every node. The calls are
   kept in two small arrays; the counter and the stack words of the last call at each depth are written once.
@@ -168,7 +182,8 @@ the conditions do not cover runs as before.
   against the first point; the game's code asks the others and removes the object.
 - `rt_words`, bit 16: the word copy into and out of video memory (`0x8C652480`); each page it touches is marked once, and
   a copy to main RAM stops before a watched code line.
-- `rt_misses`, bit 32: the record scan (`0x8C664A3C`). The passes without a hit follow from the addresses.
+- `rt_misses`, bit 32: the scan of the video memory allocator's records (`0x8C664A3C`; `fb_block_drop` in the rebuilt
+  code). The passes without a hit follow from the addresses.
 - `rt_prs`, bit 64: unpacking a file (`0x8C04C5E0`, `gn_prs`; 6 MB in a level load). Token after token on host pointers;
   registers, counts and the idle detector are written once, when it stops. Every limit (the slice, the end of RAM, the
   next watched code line) is one number, the instructions that may still be charged. The game's code takes over at the
@@ -236,6 +251,39 @@ matrix stack are left as the game's calls leave them, since the game reads words
 
 Proofs: `tests/run.sh pieces`, and its form with `-DPIECES_REAL` against the interpreter on the game's own code; on a run
 `SA_ROUTINES_CHECK=1`.
+
+### A light that stands there many times
+
+Config `routines`, bit 32768; `lights.h`, `gn_lights_...`. The library that draws the game's general models (E-101 mkII,
+Chaos 4 and the Chao, among others) keeps a table of up to 32 lights. The game enters its main light there again after
+every death and at every arrival in a place, a stage's next act and a field's next part among them, and never takes the
+old entry out, so after some thirty of them the table is full of it. Two fields are the exception: the game's change of
+part leaves the light alone in the Mystic Ruins and in the Past, so going between their parts adds no entry, while
+coming there does. Every object drawn in this way then had the light's work done once for each entry: in E-101 mkII's
+fight 25,000 of the game's instructions a picture with two entries, 191,000 with thirty.
+
+Six routines are answered whole, once for each different record in the table:
+
+- `0x8C63CD18`: which lights are on, and which routine each one's kind has. `0x8C63ABC0`: the material set back.
+- `0x8C63AC54`: the light's matrix times the view's, its place and direction through it (the product at `0x8C6398BC`, the
+  two transforms at `0x8C638E0C` and `0x8C638E68` and the copy at `0x8C604420` are called from here, once an entry).
+- `0x8C63C8AC`: the lights with a place against a model's centre. `0x8C63CAC6`: the light's colours times the material's.
+- `0x8C63C04E`: the sums of a corner. These are not the same for a light that stands there once and thirty times: the game
+  adds it thirty times and so makes the corner brighter, up to a limit, and the picture stays so. The dot product, the power
+  and the products are worked out once; the additions are made as often as the game makes them, one after another and in its
+  order, because each one is rounded.
+
+The first five only write words of the light's own record that they work out of other words, so doing it twice leaves what
+once leaves. Records are told apart by their addresses. The call is left to the game's code, with nothing written, when
+there are more than eight different records, when two of them overlap each other or the library's words, when a pointer is
+none, when watched code lies under a word written, and, for the queue alone, when a light has another kind than the four
+answered here (of 26; 297 kept pictures held three of the four and no other). A corner is done here for lights of the main
+light's kind (a direction with ambient and shine); at the first light of another kind the game's own loop goes on.
+
+Proofs: `tests/run.sh lights` (forged tables, queues and corners against a model that goes through every entry; planted
+faults), and its form with `-DLIGHTS_REAL` against the interpreter on the game's own code; `tests/run.sh native_lookup`; on
+a run `SA_ROUTINES_CHECK=1`. The table is short in a new session, so a measurement on a console has to visit some thirty
+places first (parts of the Mystic Ruins and of the Past do not count); the yardstick's route hardly shows this switch.
 
 ### The sphere query's far triangles
 
@@ -333,7 +381,9 @@ proven from the code, only seen, at all 32,020 returns from such a wait in the s
 number of one object in that scene would differ.
 
 `tools/recomp/hiddentab.py` makes the table from the disc: `source/recomp/hidden_table.inc`, a generated file like the
-translated code, never committed. A build without it leaves nothing out, and says so. The tool follows the code from
+translated code, never committed. A build without it leaves nothing out, and says so. The table carries the number of its
+form, and a build refuses one whose number is not that of `hidden_table.h`: whoever changes what a table means raises
+`HID_TABLE_ABI` there and `TABLE_ABI` in the tool. The tool follows the code from
 each call of the push to its pop, on every way through, and keeps for every word where it comes from: a register at the
 push, a constant, a word of memory that the piece does not write, or a sum or a flag made of these. If it cannot say so
 for a single word, or the piece stores to an object or sends something to the graphics chip, the place gets no row and
@@ -423,7 +473,8 @@ checks that family alone); `SA_GAME_NATIVE2_MASK` keeps only some families.
 
 ### One pass
 
-Config `onepass` (a bit a routine, default 31; host `SA_ONEPASS`), `onepass.h`, `onepass_draw.h`, `onepass_arc.h`: a whole
+Config `onepass` (a bit a routine, default 63; host `SA_ONEPASS`), `onepass.h`, `onepass_draw.h`, `smallmodel.h`,
+`onepass_arc.h`: a whole
 routine answered without walking it instruction by instruction. Memory, stack leftovers, registers, instruction and store
 counts end up the same.
 
@@ -453,6 +504,15 @@ answered at once. `md_run` puts the centre through `XMTRX` and makes the cull's 
 registers each of its ends leaves; `md_draw` saves the registers, calls the stages (transform, lights, Kamui's context, sets)
 and restores. When a stage leaves elsewhere, so does the model, and `g2_model_steps` goes on from its next entry.
 
+Small models, bit 32 (`smallmodel.h`, asked by `md_run`, so only with bit 8 and the draw glue): a model of 3 to 8 points and
+one see-through mesh set, such as a shard of glass. Its draw through the stages costs about the same for 4 points as for 20:
+five stages are entered and left, each with its own checks and its own words in memory. `sm_run` first looks at everything
+that could make a stage leave (addresses, watched lines, the slice, pending interrupts, the set's kind, every index of its
+strips), then goes over the points once and over the corners once, and writes the list in main RAM, where the game keeps
+see-through sets until they are sent. It leaves what the stages leave: the vertices, colours and context in memory, the stack
+words, the store queues, registers, counts. A model with a point at the near plane, a light that is no number, a set bound
+for the graphics chip or any other shape goes the way through the stages.
+
 `g2_asin`, `g2_atan2`, `g2_atan2w`, bit 16: the maths library's `asinf` (`0x8C10E4EC`) and `atan2` without and with its errno
 wrapper (`0x8C10E5E0`, `0x8C10D038`). The float operations are the game's, in its order; what the library does to exponents
 (a division by 1/8, `scalbn`) is an addition here, and its splitting of a number into whole part and rest a conversion. The
@@ -464,8 +524,9 @@ To measure on one build what a bit gains: with an `onepass` bit off its routine 
 8, 16 and 32 of `walkcf`. Bits 1, 2 and 4 of `walkcf` replaced earlier closed forms that are no longer there: off, those three
 searches go pass by pass, slower than in any release. So a run with `walkcf=0` shows too large a gain.
 
-Proofs: `tests/run.sh onepass onepass_draw onepass_arc` (forged calls: against models of the game's code, and the draw's and
-the arcs' forms against the ones before them; planted faults); `onepass_check.c` built with `-DONEPASS_REAL` and
+Proofs: `tests/run.sh onepass onepass_draw smallmodel onepass_arc` (forged calls: against models of the game's code, and the
+draw's, the small models' and the arcs' forms against the ones before them; planted faults); the PC runner with
+`SA_SMALL_CHECK=N`, which draws every small model of a recording both ways and compares (`platform/host/smallcheck.h`); `onepass_check.c` built with `-DONEPASS_REAL` and
 `tools/research/libm_check.c` against the interpreter on the game's own code (their headers have the commands; they need
 your RAM image); on a recording the self-test, with `SA_G2_ONLY=g2_normals SA_G2_EVERY=1` for every normals call and
 `SA_G2_LIGHT=1` for every run of `g2_kctx`, `g2_mesh`, `g2_model` and the arcs (its builds have no draw glue: each stage call

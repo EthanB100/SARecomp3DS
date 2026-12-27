@@ -39,6 +39,7 @@ assets/
 # written by build.sh
 source/platform/3ds/build_id.h
 *.cia
+*.cia.part
 *.bnr
 # programs (makerom.exe may sit in the repository folder for tools/setup.sh)
 *.exe
@@ -82,6 +83,7 @@ vmu_*.bin
 !cia/icon.png
 !cia/icon-hwtest.png
 !docs/install-qr.png
+!docs/install-newest-qr.png
 # run logs, replay logs and local session folders outside build/ (a log is a recording of someone's play)
 *.log
 log.txt

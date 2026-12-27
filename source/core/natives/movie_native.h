@@ -36,8 +36,13 @@ void movie_native_report(void);
 u32 movie_native_pictures(void);  /* pictures the game has asked for so far, by this decoder or the game's own */
 
 /* ahead: the platform's worker thread runs mn_worker_run() whenever kick() wakes it; wait() is how a
- * fence waits (sleep or yield briefly). Without them, ahead decodes inline. */
+ * fence waits (sleep or yield briefly, 0.2 ms on the 3DS). Without them, ahead decodes inline.
+ * The emulation does not depend on the worker for a picture it has not begun: after 100 waits the fence decodes it itself
+ * and calls kick() again if more are queued (movie_native.c mn_wait_done). One that the worker has begun is waited for. */
 void movie_native_set_worker(void (*kick)(void), void (*wait)(void));
+/* For a hang report: pictures queued, finished and begun since the start, and those that the emulation thread decoded
+ * because the worker had not begun them in time. begun ahead of done: one is being decoded. Any thread may ask. */
+void movie_native_queue(u32 *queued, u32 *done, u32 *begun, u32 *helped);
 /* ahead: the platform's hint that the worker is wanted (the 3DS raises the app's core-1 CPU-time limit only while a
  * movie plays). busy(1, field) runs on the SH-4 thread just before the first picture job of a movie is queued;
  * busy(0, field) at a field end once no job has been queued for MN_IDLE_FIELDS fields (the worker's queue is empty
@@ -51,8 +56,9 @@ void movie_native_fence_range(u32 a, u32 n);
 void movie_native_fence_all(void);
 void movie_native_field_end(void);
 /* The scene skip's stop fence (core/game/sceneskip.h): on = 1 just before a movie stop is written (live or replayed):
- * every queued picture lands, and ahead or deferred mode decodes inline (sync) until on = 0, which the skip module
- * gives once the movie has gone. The guest sees the same state in every mode (nothing of it is hashed). */
+ * every queued picture lands, and in ahead or deferred mode each later one is waited for in its call until on = 0,
+ * which the skip module gives once the movie has gone. The guest sees the same state in every mode (nothing of it is
+ * hashed). */
 void movie_native_stop_fence(int on);
 typedef struct { u64 pictures, drops, fallbacks, failures, fence_waits, fence_us, worker_us; } MnRunStats;
 

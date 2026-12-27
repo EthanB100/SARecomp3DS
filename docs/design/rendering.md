@@ -26,9 +26,67 @@ cost about 0.55 ms a picture (1.3%) on the main processor and 4 ms (a third more
 acts. The render build runs on core 2 ([fast-apps.md](fast-apps.md), "Render job").
 
 Table fog is computed per vertex from a per-frame table (`fog_vis`), because the PICA's fog unit is indexed by a depth
-linear in 1/w and put all far scenery in one entry. The offset colour goes in as a brightness.
+linear in 1/w and put all far scenery in one entry.
 
-Missing: modifier volumes (shadows), vertex fog, user tile clips, render-to-texture, bump maps, mip levels below 8x8.
+Missing: user tile clips, bump maps, mip levels below 8x8. Not built, because the game never uses them: modifier volumes
+(its shadows are ordinary polygons, and they are drawn), vertex fog, render to texture.
+
+## The offset colour
+
+Config `colofs`, default 1. A Dreamcast polygon with a texture can carry a second colour a corner, the offset colour,
+which its chip adds after the shading. The game uses it for gloss and for coloured light: blue moonlight in Big's
+opening scene, the snow's sheen in Ice Cap, the green light inside the Egg Carrier. The PICA carries one colour a corner
+and has no second one to add, so the vertex program sends the offset colour as texture coordinates, and a small texture,
+a ramp, turns them back into a colour, dot by dot. Up to 0.5.0 there was one coordinate, the mean of red, green and blue:
+every such light was grey.
+
+With `colofs=1` each part has a coordinate of its own. The picture's two vertex programs are `pvr_gpu_rgb.v.pica` and,
+for a pair of eyes, `pvr_gpu3d_rgb.v.pica`: today's two with a few lines changed, one instruction less, and one output
+register that carries two pairs of coordinates (blue and the fog for unit 1, red and green for unit 2). Unit 1's ramp
+holds blue along one side and the fog's visibility along the other, unit 2's red along one side and green along the
+other. Both are 64 x 64, five steps of a part a texel; the chip's smooth filter makes the steps between. With a texel a
+step (256 wide) the colours were the same, but the ramps pushed the surfaces' own textures out of the chip's texture
+cache. Counted on the PC for Sky Deck 3 with a cache of 2 to 8 KB, the chip then reads memory 1,500 to 14,400 times more
+a picture than with no ramp at all; with the grey ramp it is 340 to 1,130, with the small ones 360 to 1,340. Four of the
+combiner's six stages are used:
+
+| Stage | `colofs=1` | `colofs=0` |
+|---|---|---|
+| 0 | the shading | the same |
+| 1 | + blue (unit 1) | + the brightness (unit 1) |
+| 2 | + red and green (unit 2) | the fog |
+| 3 | the fog | not used |
+
+The vertex data, their layout, the batches and their order do not change. A batch that has an offset colour where the
+last one had none, or the other way round, takes 8 more command words, and unit 2 is on for the batches with one only.
+A grey offset colour comes out as before, to one step of 255. citro3d does not know of unit 2 and stage 3, so every loop
+that writes batches sets both up at its start and leaves them off at its end (`cmd_ofs_open`, `cmd_ofs_close`).
+
+`colofs=0` takes the programs, the ramp and the command words of before. The game falls back to that by itself when
+there is no memory for the two ramps (32 KB); the log's line `c3d: colofs` says which it is. The early depth probe
+always draws that way. The HUD's own passes on the bottom screen do too. `colofs_ab=N` (hardware test) draws N
+pictures one way, then N the other, over and over, and the log's line of each second has the chip's time for both.
+`tests/ofs_rgb_check.py` holds the programs beside today's and runs the renderer's loops against a model of the chip.
+
+Its price on the main core, timed in the emulator over 21,400 pictures: 210 to 325 command words and 27 to 38
+microseconds more in the middle picture, up to 650 words and 72 to 96 microseconds in the dearest tenth. 174 of the words
+are the vertex program itself: the top screen's picture and what is drawn after it now have two different ones, so
+citro3d sends the code again for each picture. The chip's price on a New 3DS XL (`colofs_ab`, 800 pixels across,
+2026-12-26) is about 0.1 ms a picture: 0.06 in Sky Deck 3 and 0.09 in Final Egg 2, both hardly more than the noise.
+
+## Backdrop
+
+Config `backdrop`, default 1. Where nothing is drawn the Dreamcast's chip shows a plane of its own. The game gives it as
+three corners with a colour each, and the chip carries the colours on evenly in x and y. In most of the game the three
+are one colour. They differ in Ice Cap 2, whose sky is this plane (dark blue above, violet and pink below), and in Speed
+Highway 3, where it shows through gaps between the houses; also in places whose own sky covers it.
+
+`pvr_backdrop_corners` (`core/video/pvr_backdrop.h`) works out the plane at the four corners of the picture, wherever the
+game's three lie, and the renderer draws its two triangles with these colours: no batch and no dot more than with one
+colour. The three corners are the picture's own, so the fourth is second + third - first. The chip cuts a colour that
+leaves 0..255 off at each dot; here it is cut off at the corner. `backdrop=0` paints the whole picture in the first
+corner's colour, as before the rule. In 3D the plane is drawn alike for both eyes. `tests/backdrop_check.c` holds the rule
+against the chip's.
 
 ## The top screen's pictures
 
@@ -166,6 +224,41 @@ short of time and the pictures built with less. In the hardware test `texsharp_d
 What the rule cannot see: a picture that is done a little later can still miss a refresh of the screen and appear 17 ms
 later.
 
+## Made levels
+
+Config `mipmake`, default 1. Some textures have no levels of their own: most of the game's water, some floors and walls. From
+the full picture alone (`mipmake=0`, and up to 0.5.0) the chip reads it for every pixel, however far away the surface is, and
+texels that lie far apart cost it dearly. By a model of its texture reads, fitted to console runs, that is 9 to 12 ms of a
+picture in Chaos 4 at 800 dots and 4 to 5 in Final Egg 2. A New 3DS XL (`mipmake_ab`, the same width, 2026-12-26) says 4.0 ms in
+Final Egg 2 and nothing in Sky Deck 3; Chaos 4 has been played with the made levels, but not measured with and without.
+
+So the renderer makes the levels (`tex_make`; the arithmetic is in `core/video/pvr_mipmake.h`, its check is
+`tests/mipmake_check.c`; `tests/mipmake_run_check.c` runs the renderer's own code around it against a model of the memory
+and the chip):
+
+- Which textures: any without a chain, in one of the three 16-bit colour formats, unless it is stored in scan order (text,
+  films). Which polygons: all but flat ones (`poly_made`: one depth on every vertex, as in "Flat pictures"), so the HUD,
+  text and sprites that face the screen are drawn from the full picture as before, also when a 3D surface shares the
+  texture. The same goes for a texture with alpha on a polygon whose colour counts whatever that alpha says, such as light
+  added ONE / ONE (rings on the water, foam): the levels weigh the colour with the alpha and would be brighter than the
+  picture (`pvr_made_fits`). In a picture drawn by index (`stripidx`) the corners of opaque polygons are looked at in the
+  strips' arena (`ta_idx_flat`), so the same polygons ask for levels either way. A translucent polygon is asked once a
+  picture (`made_again`): the sorted order comes back to one many times, on the title page 2,900 times to 17 polygons.
+- When: at the first render that finds the texture drawn on such a polygon and unchanged. One the game rewrites waits
+  longer after each time, up to 32 renders, so an animated texture stays as it is. A render that has done 64K
+  texels starts no further texture; the one that crosses that line is still finished (98,304 texels seen).
+- How: each level is the average of four texels of the one above, worked out in the chip's own layout. Holes and
+  see-through texels count by their alpha, so no edge takes on the black behind them, and the solid part of a cut-out
+  neither grows nor shrinks.
+- Which level: a LOD bias (`made_lod`) gives the Dreamcast's choice at 640x480 for a texture that has levels, so what is
+  drawn at more than about 0.7 of its size stays the full picture. `mipmake=2` takes half of that bias.
+- Memory: a third more for each such texture, taken when its levels are made, and only if 2 MB of linear memory stay
+  free after that; else the texture waits another 32 renders. What the game loads later may take those 2 MB as well, and
+  the levels' memory is given back only with their texture.
+
+`mipmake_ab=N` measures it in the hardware test: the levels are left out and drawn with in turn, N pictures each, and the
+log has the chip's time for both.
+
 ## Flat pictures
 
 Config `mipflat`, default 1. A picture the game draws in 2D, such as the one that slides in when an item box breaks, is
@@ -217,3 +310,27 @@ On a New 3DS XL the arrows no longer flicker. The price: where a see-through sur
 moves by a hair. That is 10 dots in a picture of 800x240, against 1 or 2 before.
 
 It covers the translucent list. An opaque picture on an opaque surface has the same weakness; none is known.
+
+## Layers of a page
+
+Config `layers`, default 1. The game's menu pages are flat pieces, each at one depth, about 55,000 units away. Some of
+them have an opaque bar whose soft black shadow, a translucent piece, lies .3 units behind it. The Dreamcast compares
+32-bit floats: the bar hides the shadow but for its rim. On the 3DS the two depths fall together (the vertex program's
+17 bits), and all the more with `tnear`, or when something near is in the same picture, such as "NOW SAVING": then the
+whole page is one step of the depth buffer. What is drawn last is seen, so the shadow covered the bar: black bars in
+Options, in the song lists of Sound Test, on Emblem Results, on Trial Action Stage and on Select a file. In Options
+the bar under the cursor kept its colour, as the game sends that one as translucent; once chosen it is opaque, and it
+was black too.
+
+Between flat pieces the order alone decides, so no depth is needed. `pvr_layers_order` (`core/video/pvr_layers.h`), in the
+render job after the draw order, looks for flat opaque pieces with a translucent one behind them that the depth buffer may
+not tell from them, and moves them into the translucent part of the order: after everything farther away under them, before
+everything nearer. They are drawn there as translucent polygons with the blending ONE, ZERO they have anyway. An opaque
+piece close in front of a moved one goes with it. Where no place is right for all of a picture's pieces nothing is moved.
+
+The candidates are polygons with a texture and without offset colour and fog; a model's end at their first triangle.
+By a model of the chip (`tests/layers_check.c` has it too) 25 of 14,470 captured pictures from all parts of the game
+had the fault, all in Options, Sound Test and Select a file, on 6 to 14% of the picture (Trial and Emblem Results are
+not in those recordings; they were checked by walks of their own). With the rule none has it, and no other picture's
+order changes. It costs one batch more or none on such a page and none elsewhere, where only the polygons' words are
+read. In a frame drawn by index (`stripidx`) the rule does not act; the menus are not drawn so.

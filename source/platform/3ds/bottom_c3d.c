@@ -393,6 +393,8 @@ static int bg_init(void) {
 static void bg_exit(void) {
     if (g_bg_thread) {
         g_bg_quit = 1;
+        __sync_synchronize(); /* before the signal: with an older one still waiting LightEvent_Signal returns at once, without
+                               * a barrier, and the loader could take that one, not see g_bg_quit yet and sleep for good */
         LightEvent_Signal(&g_bg_ev);
         threadJoin(g_bg_thread, U64_MAX);
         threadFree(g_bg_thread);
@@ -943,6 +945,8 @@ void bottom_c3d_frame(void) {
         }
     }
 }
+
+int bottom_c3d_progress_on(void) { return g_bar_on; }
 
 #if SETTINGS_ON
 /* The Menu's Settings rows (warpmenu.c). Main thread, the game paused between fields: everything below is read

@@ -19,12 +19,14 @@ int game_native2_lookup(u32 pc, RecompFront *fe);
  * per routine: ONEPASS_NORMALS the vertex normals of a morphed mesh, 0x8C0563AC (g2_normals); ONEPASS_CONTEXT Kamui's
  * context copied before and after a model draw, 0x8C605CEC and 0x8C605D4A (g2_kctx; 0 = one instruction after the
  * other, as before); ONEPASS_ARCS the maths library's asin 0x8C10E4EC and atan2 0x8C10E5E0 and 0x8C10D038 (g2_asin, g2_atan2,
- * g2_atan2w). ONEPASS_BUILT: the routines that are built; a bit outside it does nothing. Starts at ONEPASS_BUILT;
+ * g2_atan2w); ONEPASS_SMALL a small see-through model drawn in one piece (smallmodel.h; only with ONEPASS_MODEL and the draw
+ * glue). ONEPASS_BUILT: the routines that are built; a bit outside it does nothing. Starts at ONEPASS_BUILT;
  * 0 = none in one go. 3DS config onepass, host SA_ONEPASS=mask. Read at every run of the natives. */
 #define ONEPASS_NORMALS 1
 #define ONEPASS_CONTEXT 2
 #define ONEPASS_SETS 4
 #define ONEPASS_MODEL 8
 #define ONEPASS_ARCS 16
-#define ONEPASS_BUILT (ONEPASS_NORMALS | ONEPASS_CONTEXT | ONEPASS_SETS | ONEPASS_MODEL | ONEPASS_ARCS)
+#define ONEPASS_SMALL 32
+#define ONEPASS_BUILT (ONEPASS_NORMALS | ONEPASS_CONTEXT | ONEPASS_SETS | ONEPASS_MODEL | ONEPASS_ARCS | ONEPASS_SMALL)
 extern int g_onepass;

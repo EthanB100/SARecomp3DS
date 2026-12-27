@@ -21,6 +21,7 @@ static const char *const w_hud[] = {"bottom", "top", "off"};
 static const char *const w_gauge[] = {"corner", "center"};
 static const char *const w_clock[] = {"emulated", "real"};
 static const char *const w_video[] = {"60", "50"}; /* the game's 60 Hz and 50 Hz modes (hw.h video) */
+static const char *const w_sound[] = {"stereo", "mono"};
 
 /* words NULL: a number min..max. The words are ones config.txt's value parser takes (hwsys.c cfg_key), value = min +
  * the word's index. */
@@ -54,8 +55,11 @@ static const SKey k_keys[SK_COUNT] = {
     [SK_BOTTOM_FPS] = {"bottom_fps", 0, 1, 1, w_bool, A_LIVE},
     [SK_KEEP_SPEED] = {"keep_speed", 0, 1, 1, w_bool, A_LIVE},
     [SK_TAILS_FOLLOWS] = {"tails_follows", 0, 1, 1, w_bool, A_LIVE},
+    [SK_BOSS_RINGS] = {"boss_rings", 0, 1, 1, w_bool, A_LIVE},
     [SK_VIDEO] = {"video", 0, 1, 1, w_video, A_NEXT},
     [SK_UPDATE_CHECK] = {"update_check", 0, 1, 1, w_bool, A_NEXT},
+    [SK_SOUND_OUTPUT] = {"sound_output", 0, 1, 1, w_sound, A_LIVE},
+    [SK_STEREO_STRONG] = {"stereo_strong", 0, 1, 1, w_bool, A_LIVE},
 };
 
 static int ok_id(int id) { return id >= 0 && id < SK_COUNT; }
@@ -148,6 +152,7 @@ static int s_launch[SK_COUNT]; /* the wanted values this launch started with (se
 
 static const char k_head[] =
     "# Written by the menu's Settings (hold SELECT). These lines win over config.txt.\n"
+    "# sound_output is Sound Output in the game's own Options.\n"
     "# To go back: Reset in the menu's Settings, or delete this file.\n"
     "# Keep \"# end\" as the last line: without it the whole file is ignored.\n";
 
@@ -227,7 +232,13 @@ int settings_count_set(void) {
     for (int i = 0; i < SK_COUNT; i++) n += s_set[i];
     return n;
 }
-int settings_count_resettable(void) { return settings_count_set() - s_set[SK_LOG]; }
+/* what the Menu's Reset leaves: the log choice is the player's consent, Sound Output is the game's own page */
+static int reset_keeps(int id) { return id == SK_LOG || id == SK_SOUND_OUTPUT; }
+int settings_count_resettable(void) {
+    int n = 0;
+    for (int i = 0; i < SK_COUNT; i++) n += s_set[i] && !reset_keeps(i);
+    return n;
+}
 
 void settings_unset(int id) {
     if (!ok_id(id) || !s_set[id]) return;
@@ -279,7 +290,7 @@ int settings_model_log_off(void) {
 
 void settings_reset_all(void) {
     for (int i = 0; i < SK_COUNT; i++)
-        if (i != SK_LOG) settings_unset(i); /* the log choice is the player's consent: it stays */
+        if (!reset_keeps(i)) settings_unset(i);
 }
 
 /* ---- the 3DS half ---- */
@@ -309,8 +320,11 @@ int settings_cfg_get(const HwConfig *c, int id) {
     case SK_BOTTOM_FPS: return c->bottom_fps;
     case SK_KEEP_SPEED: return c->keep_speed;
     case SK_TAILS_FOLLOWS: return c->tails_follows;
+    case SK_BOSS_RINGS: return c->boss_rings;
     case SK_VIDEO: return c->video == 50;
     case SK_UPDATE_CHECK: return c->update_check;
+    case SK_SOUND_OUTPUT: return c->sound_output;
+    case SK_STEREO_STRONG: return c->stereo_strong;
     }
     return 0;
 }

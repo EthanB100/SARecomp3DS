@@ -1,6 +1,6 @@
 #!/bin/bash
 # Remake the hot block of source/platform/3ds/textorder.ld (the hand-written code placed first in .text, B02;
-# docs/design/hand-written-layout.md "Hand-written code: flags and layout") from a host profile of the fast engine.
+# docs/design/own-code-layout.md) from a host profile of the fast engine.
 #
 # usage: tools/layout/handorder_regen.sh [--work DIR] [--objs DIR]... [--profiles-only | --list-only] [--no-write]
 #   --work DIR   the instrumented runner, the exact reference runner, the runs and their coverage (default

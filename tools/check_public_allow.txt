@@ -3,6 +3,7 @@
 bin    cia/icon.png                 # drawn by tools/packaging/mkicon.py (the words SA 3DS on a gradient), no game art
 bin    cia/icon-hwtest.png          # drawn by tools/packaging/mkicon.py (the words SA TEST on a gradient), no game art
 bin    docs/install-qr.png          # a QR code of the release CIA's download address on GitHub, for FBI's "Scan QR Code"; any QR tool makes it, no game art
+bin    docs/install-newest-qr.png   # the same for GitHub's address of the newest release (releases/latest/download/), for the README
 hex    source/core/natives/pl_mpeg_sa.h     # pl_mpeg's MPEG-1 code tables (MIT), generated from third_party/pl_mpeg by tools/packaging/pl_mpeg_sa_gen.py
 numrun source/core/natives/pl_mpeg_sa.h     # the same tables
 hex    third_party/pl_mpeg/pl_mpeg.h  # pl_mpeg's MPEG-1 code tables (MIT, third party)

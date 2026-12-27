@@ -490,12 +490,13 @@ static inline u32 md_first(Sh4 *c, const u8 *mp, u8 *D, u32 ao, u32 m20) {
  * plane.) */
 static __attribute__((noinline)) void md_outside(const Sh4 *c, const u8 *v, u32 nv, u32 m) {
     const OffU32 *const p = (const OffU32 *)v;
+    const int wide = g_off_wide && !OP_PLANT(32);
     if (nv > 0x1000u || (!g_ta_640 && !OP_PLANT(31))) return;
     if (LIKELY(!c->r[13]) || OP_PLANT(30)) {
-        if (!(g_offscreen & NJO_CLEAR) || !off_clear(p, nv, m, &g_nj_out.zlo, &g_nj_out.zhi)) return;
+        if (!(g_offscreen & NJO_CLEAR) || !off_clear(p, nv, m, wide, &g_nj_out.zlo, &g_nj_out.zhi)) return;
         OP_SEEN("model: outside, clear of the near plane");
     } else {
-        if (!(g_offscreen & NJO_NEAR) || !off_near(p, nv, &g_nj_out.zlo, &g_nj_out.zhi)) return;
+        if (!(g_offscreen & NJO_NEAR) || !off_near(p, nv, wide, &g_nj_out.zlo, &g_nj_out.zhi)) return;
         OP_SEEN("model: outside, at the near plane");
     }
     g_nj_out.on = 1;
@@ -638,6 +639,16 @@ steps:
     goto left;
 }
 
+#include "core/natives/smallmodel.h"    /* sm_run: a small see-through model in one piece */
+#if DG_G2 && !defined(__3DS__)
+#include "platform/host/smallcheck.h"   /* SA_SMALL_CHECK: both ways, one beside the other */
+#define SM_RUN(c, e, n) (ONEPASS_ON(ONEPASS_SMALL) && (g_smc_on ? smc_run((c), (e), (n)) : sm_run((c), (e), (n))))
+#elif DG_G2
+#define SM_RUN(c, e, n) (ONEPASS_ON(ONEPASS_SMALL) && sm_run((c), (e), (n)))
+#else
+#define SM_RUN(c, e, n) 0
+#endif
+
 /* The draw's own words, its stages: all that md_draw needs before anything is written. */
 static inline int md_ready(const Sh4 *c, u32 need) {
 #if DG_G2
@@ -654,7 +665,7 @@ static __attribute__((noinline)) int md_run(Sh4 *c) {
     if (UNLIKELY(c->gbr != 0x8C000000u + DW_GBR || NOFIT(c->slice_left < MD_MOST))) return 0;
     unsigned e = pc == 0x8C037098u;
     if (pc != 0x8C03700Cu && !e) {
-        if (pc == 0x8C037108u) return LIKELY(md_ready(c, MD_NEED)) ? md_draw(c, 2, 0, 0) : 0;
+        if (pc == 0x8C037108u) return LIKELY(md_ready(c, MD_NEED)) ? SM_RUN(c, 2, 0) || md_draw(c, 2, 0, 0) : 0;
 #ifdef G2_SELFTEST
         /* where a stage returned: the self-test's builds leave at every stage (no draw glue there), so what follows them is
          * checked against the interpreter too; elsewhere the few models that come back this way go on with the steps */
@@ -761,7 +772,7 @@ side:
         r[7] = c->pr;
         SETT(0);
         c->mem_stores += 6;
-        return md_draw(c, e, 0, n);
+        return SM_RUN(c, e, n) || md_draw(c, e, 0, n);
     }
 culled:
     SETT(1);

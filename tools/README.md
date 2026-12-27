@@ -12,7 +12,7 @@
 | `localenv.sh`, `localenv.py`, `localenv.ps1`, `local.env.example` | your machine's settings (`tools/local.env`, never committed) |
 | `requirements.txt` | the Python packages a few tools need |
 | `recomp/` | the recompiler and its generators (SH-4 and ARM7), trace tools, static discovery, the warp-bot matrix, the function tier's profile |
-| `layout/` | code layout: the hot/cold split, the order of the code by counts from the game (with a simulator of the console's processor), the link order, the hand-written hot list |
+| `layout/` | code layout: the hot/cold split, the order of the code by counts from the game (with a simulator of the console's processor), the link order, the hot list of the project's own functions |
 | `disc/` | the disc image: file listing, PRS, the game identity table, the disc and snapshot check |
 | `test/` | a local server for tests of Update now; planted faults for the routines translated in one piece, and which of their branches a run took |
 | `packaging/` | CIAs, banner and icons, bottom-screen pictures, the movie decoder's generator |

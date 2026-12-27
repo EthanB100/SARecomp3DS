@@ -33,7 +33,7 @@ body:
     id: build_id
     attributes:
       label: Version
-      description: "The version you installed, as on its release page (for example 0.5.0). With the log on, better the whole `sys: build` line of `log.txt`."
+      description: "The version you installed, as on its release page (for example 0.5.1). With the log on, better the whole `sys: build` line of `log.txt`."
     validations:
       required: true
   - type: input

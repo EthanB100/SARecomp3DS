@@ -1,10 +1,11 @@
 /* The play app's settings file, sdmc:/3ds/sarecomp/settings.txt (settings.c): the keys the Menu's Settings pages
  * and the first-start question set, read at boot after config.txt (hwsys.c hw_config_load) so that they win over
- * it. Only the keys of the table below (21) are taken from the file; any other key is ignored and named in the log,
+ * it. Only the keys of the table below are taken from the file; any other key is ignored and named in the log,
  * and the next save drops it (so do the keys of earlier versions: hud_layout, skip_cutscenes, skip_movies, the
  * stereo, stereo_depth, stereo_pop and stereo_look of the separate 3D game of 0.2.0-3d and of test builds, and the
  * top800 of test builds: the 800-dot picture follows the 3D slider, it is no choice). The file
- * is written whole, from the main thread, inside the paused menu: settings.tmp, read back, settings.txt deleted, settings.tmp renamed. Its last
+ * is written whole, from the main thread, inside the paused menu, or between two fields when the player changes Sound
+ * Output in the game's own Options: settings.tmp, read back, settings.txt deleted, settings.tmp renamed. Its last
  * line is "# end"; a file without it is ignored (and kept as settings.old by the next save). config.txt is never
  * written.
  *
@@ -36,8 +37,12 @@ enum {
     SK_BOTTOM_FPS, /* the 17th (the file names keys, so the order is free) */
     SK_KEEP_SPEED, /* the 18th: "Keep game speed" (hw.h keep_speed) */
     SK_TAILS_FOLLOWS, /* the 19th: "Tails follows Sonic" (hw.h tails_follows) */
+    SK_BOSS_RINGS, /* the 24th: "Reset rings at bosses" (hw.h boss_rings) */
     SK_VIDEO, /* the 20th: "Video mode" (hw.h video: 0 = 60, 1 = 50 here; the file's words are 60 and 50) */
     SK_UPDATE_CHECK, /* the 21st: "Check for updates" (hw.h update_check; update.c) */
+    SK_SOUND_OUTPUT, /* the 22nd: Sound Output of the game's own Options (hw.h sound_output): no row in the Menu, whose
+                      * Reset leaves it alone */
+    SK_STEREO_STRONG, /* the 23rd: "Stronger 3D" (hw.h stereo_strong); its row only where this console can show 3D */
     SK_COUNT
 };
 
@@ -116,7 +121,7 @@ int settings_count_changed_now(void);             /* keys changed this launch (t
  * wanted value is Off or waits(id) is 0 (waits: On would wait for the next start; NULL: never waits). */
 void settings_marks_settle(int (*waits)(int id));
 int settings_count_set(void);                     /* keys set here, log included */
-int settings_count_resettable(void);              /* keys set here but log: Reset is disabled at 0 */
+int settings_count_resettable(void);              /* keys Reset removes: Reset is disabled at 0 */
 /* Sets a key (an invalid value is refused: -1, nothing changes; else 0). A value equal to config.txt's removes
  * the key, so that "set here" means "differs" and a later config.txt edit counts again; except log, which is
  * always kept (the player's answer), and record and audio_clock, which settings_set_recording handles. */
@@ -129,7 +134,7 @@ void settings_set_recording(int on);
 /* The Session log row: log=on, kept as the player's answer. Off also turns the recording off
  * (settings_set_recording(0)): it never waits, hidden, for the log to come back. Returns 1 if it did. */
 int settings_set_log(int on);
-void settings_reset_all(void);                    /* Reset to config.txt: every key but log removed */
+void settings_reset_all(void);                    /* Reset to config.txt: every key but log and sound_output removed */
 /* Boot, after the file is read: a file holding log=0 and record=1 loses its recording (settings_set_recording(0),
  * the Session log row's Off rule), so that a later Session log On never brings back a recording nobody chose in the
  * menu; the next save writes the file without it. Returns 1 if it did. */
@@ -158,7 +163,7 @@ int settings_question_due(void);
  * or too large; the next save keeps it as settings.old), SF_UNREAD it could not be read (saves are refused) */
 enum { SF_OK, SF_UNUSED, SF_UNREAD };
 int settings_file_state(void);
-/* Saves the file now (main thread, paused menu only): 0 ok, else SETTINGS_RC_* or the FS result code. The values
+/* Saves the file now (main thread, between two fields): 0 ok, else SETTINGS_RC_* or the FS result code. The values
  * stay for this session either way. After a failure: before the old settings.txt is deleted (or kept as
  * settings.old), it is as it was and the new settings.tmp is deleted; at the last step (the rename) settings.txt is
  * gone and the complete settings.tmp stays, which the next save or boot renames. Logs "ui: frame N settings

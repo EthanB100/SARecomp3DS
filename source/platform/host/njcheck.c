@@ -72,8 +72,10 @@ __attribute__((constructor)) static void njc_init(void) {
     if (cl && *cl) { g_nj_clip = (int)strtol(cl, NULL, 0) & NJC_BUILT; printf("njclip: mask %d (built %d)\n", g_nj_clip, NJC_BUILT); }
     const char *of = getenv("SA_OFFSCREEN"); /* what lies outside the picture (ninja_native.h); 0 unless named */
     if (of && *of) {
+        const char *wide = getenv("SA_OFFSCREEN_WIDE"); /* 1: its sides 50 dots out instead of 32 */
         g_offscreen = (int)strtol(of, NULL, 0) & NJO_BUILT;
-        printf("offscreen: mask %d (built %d)\n", g_offscreen, NJO_BUILT);
+        g_off_wide = wide && *wide == '1';
+        printf("offscreen: mask %d (built %d)%s\n", g_offscreen, NJO_BUILT, g_off_wide ? ", the wide sides" : "");
         atexit(off_report);
     }
     const char *k = getenv("SA_NJ_CHECK");

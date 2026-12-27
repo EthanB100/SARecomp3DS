@@ -42,7 +42,7 @@ Beyond running the Dreamcast game, the 3DS version has:
   first scene of a story: Sonic's and Tails' are confirmed on a real save; Knuckles', Amy's and Big's were checked only
   on a test save and may not skip on yours. A warp as Knuckles into a story not yet started ends his opening movie by
   itself (seen on the PC and in an emulator, not yet on a console).
-- **Game options:** Keep game speed, Tails follows Sonic, and the game's 50 Hz mode.
+- **Game options:** Keep game speed, Tails follows Sonic, Reset rings at bosses, and the game's 50 Hz mode.
 - **Saves on the SD card** (`sdmc:/3ds/sarecomp/vmu_a1.bin`), in the game's own memory-card format.
 - **Updates from the game itself.** At each start the game asks GitHub for one small file that says whether a newer
   version is out. If one is, a page says so once for each version, and the Menu keeps a reminder for up to 14 days.
@@ -66,18 +66,21 @@ Known issues:
 - A player of a published version reported that the last fight, Perfect Chaos, now and then stood still for a few
   seconds at a time. In the project's own fights it never did, and what made it stand still for that player is not
   found.
+- In one of the project's own tests the opening film stopped for good. Two ways in which a film can stop like that are
+  closed; whether it was one of them is not known. If a film stands still for you all the same, hold POWER until the
+  console is off and start the game again.
+- On the title screen in 3D the logo's shadow does not fit the logo: it looks flat, or much deeper than the logo.
 - As Tails in Casinopolis the sound breaks up.
 - Speed Highway's turning panels make a loud, harsh sound.
 - A few stray bright pixels show around leaves.
-- Not drawn yet: shadows (modifier volumes), vertex fog, render to texture.
 - Not emulated yet: the sound chip's DSP effects, LFO and filter.
 
 [docs/ROADMAP.md](docs/ROADMAP.md) has the rest of what is open.
 
 ## What you need
 
-- **A New 3DS with custom firmware** (Luma3DS) and the installer app FBI. A New 2DS XL may work too, but we haven't
-  tried one. The original 3DS and 2DS are not supported.
+- **A New 3DS with custom firmware** (Luma3DS) and an app to install the game with: Universal-Updater or FBI. A New
+  2DS XL may work too, but we haven't tried one. The original 3DS and 2DS are not supported.
 - **Your own copy of the European Sonic Adventure** (PAL, MK-5100050), as a `.gdi` file with its tracks. The 3DS can't
   read the disc itself, and neither can an ordinary PC drive. Other kinds of disc copies (`.cdi`, `.chd`, `.cue`) won't
   work. **The American (NTSC) and Japanese releases don't work either:** they are different programs, and this app is
@@ -121,10 +124,14 @@ your own console. Without it, the game is silent.
 
 Pick whichever is easier for you:
 
-- **With a QR code:** connect the 3DS to the internet and open FBI. Choose "Remote Install", then "Scan QR Code", and
-  scan this one:
+- **With Universal-Updater:** if you have [Universal-Updater](https://github.com/Universal-Team/Universal-Updater)
+  on your 3DS, this is the easiest way. Connect the 3DS to the internet, open it, search for "Sonic Adventure 3DS" and
+  install `sarecomp3ds.cia`. A brand-new version can take an hour or two to show up there.
 
-  ![QR code that installs sarecomp3ds.cia](docs/install-qr.png)
+- **With a QR code:** connect the 3DS to the internet and open FBI. Choose "Remote Install", then "Scan QR Code", and
+  scan this one. It always installs the newest version:
+
+  ![QR code that installs the newest sarecomp3ds.cia](docs/install-newest-qr.png)
 
 - **By hand:** download `sarecomp3ds.cia` from the [Releases page](https://github.com/EthanB100/sarecomp3ds/releases)
   and copy it anywhere on your SD card. Then find it in FBI and choose "Install CIA".
@@ -150,39 +157,43 @@ Want to build the app yourself, or change it? [docs/BUILDING.md](docs/BUILDING.m
 
 ## Updating
 
-When a new version is out and your 3DS is online, the game tells you at the start. Open the Menu (hold SELECT) and
-choose "Update now": it downloads the new version, checks it and installs it. You can also install a new
-`sarecomp3ds.cia` over the game with FBI, as in [step 3](#3-install-the-app). Either way your save, your settings and
-your game files stay as they are.
+When a new version is out and your 3DS is online, the game tells you at the start. Choose "Update now" on that page, or
+later "Update to ..." in the Menu (hold SELECT): the game downloads the new version, checks it and installs it. You can
+also install a new `sarecomp3ds.cia` over the game in any of the ways in [step 3](#3-install-the-app). Either way your
+save, your settings and your game files stay as they are.
 
-The two oldest versions can't update themselves, so they need FBI once:
+The two oldest versions can't update themselves, so they need Universal-Updater or FBI once:
 
 - **0.2.0:** install the new `sarecomp3ds.cia` over it. That's it.
 - **"Sonic Adventure 3D" (0.2.0-3d):** 3D is part of the one game now. Install Sonic Adventure, start it once, then
   delete Sonic Adventure 3D in System Settings (Data Management > Nintendo 3DS > Software). Both use the save and
   settings in `sdmc:/3ds/sarecomp/`, so your progress stays. The old rows 3D, Depth, Pop-out and Screen are gone, and
   what you chose there is not used any more, "3D: Off" included: the slider decides. At its top the depth is a quarter
-  stronger than the old strongest step.
+  stronger than the old strongest step (without Stronger 3D).
 
 ## 3D
 
-The 3D slider does it all; there is no setting. All the way down the picture is flat, and the top screen shows it at
+The 3D slider turns 3D on and sets its depth. All the way down the picture is flat, and the top screen shows it at
 its full 800 pixels across instead of 400, for sharper edges and small text. Above that the picture is in 3D: gentle
 just above the bottom, strongest at the top. Lower the slider if the depth is too strong. The game changes between the
 two by itself, also while you play. The screen's depth is chosen for each kind of scene, and nothing comes out of the
 screen.
 
+- **Stronger 3D** (Menu > Settings > Picture, Off by default) makes the depth 1.4 times as strong wherever the slider
+  stands. It can strain your eyes more.
+- **The game's menus** have depth too, from the title screen to the character select. The pause box, the results and
+  GAME OVER are flat.
 - With **Supersampling** on (Off by default), the pictures drawn while the slider is up are drawn without it.
 - In **Sky Chase** the picture is flat whatever the slider says: in 3D the aiming markers stood in front of their
   targets.
 - A New 2DS XL has no 3D and should show 800 pixels; the project has not tried one.
 - `stereo=0` in `config.txt` keeps 3D off whatever the slider says.
 
-In five heavy stages on a New 3DS XL, without Supersampling, the game ran on average about 5% slower with the slider at
-the top than with it all the way down (about 9% in Final Egg 2), and the 800 pixels cost on average about 1% against
-400. The game itself has become faster since that was measured, so the share of 3D is probably a little larger now. The
-most seen so far is in the fight with Chaos 4: about 19 fps in 3D and 25 without, in one
-fight. [docs/design/stereo-3d.md](docs/design/stereo-3d.md) says how it works.
+In five heavy stages on a New 3DS XL, without Supersampling and Stronger 3D, the game ran on average about 5% slower
+with the slider at the top than with it all the way down (about 9% in Final Egg 2), and the 800 pixels cost on average
+about 1% against 400. The game itself has become faster since that was measured, so the share of 3D is probably a little
+larger now. The fight with Chaos 4, one of the slow places, averaged 28 to 30 fps as Sonic and 24 to 25 as Tails; in 3D
+it was the lower figure each time. [docs/design/stereo-3d.md](docs/design/stereo-3d.md) says how it works.
 
 ## Troubleshooting
 
@@ -190,8 +201,9 @@ fight. [docs/design/stereo-3d.md](docs/design/stereo-3d.md) says how it works.
 |---|---|
 | `No .gdi found in sdmc:/3ds/sarecomp` | Copy your `.gdi` and its tracks into that folder. The game reads no other form of a disc copy (`.cdi`, `.chd`, `.cue`). |
 | `N .gdi files in ...` | Name yours `sa.gdi`, or add `gdi=<file name>` to `sdmc:/3ds/sarecomp/config.txt`. |
-| `The game could not be prepared from this disc` | The disc is not the European release, or not whole: copy the `.gdi` and every track file again. A modified disc cannot be prepared ([docs/MODS.md](docs/MODS.md)). |
-| `The game could not be prepared on this console` | The disc's boot files passed their checks, but the image made is not the expected one: another file of your copy is damaged, or the console computed something differently. Copy the tracks again and retry; if it stays, open an issue with `log.txt` ([docs/LOGS.md](docs/LOGS.md)): its `prepare:` lines say where. Meanwhile an image made on a PC (`tools/setup.sh`) copied to `sdmc:/3ds/sarecomp/` works. |
+| `The copy of your disc on the SD card is not complete` or `The copy of your disc on the SD card seems to be damaged or not complete` | Copying the disc to the card broke off, or a track file is damaged. Copy the `.gdi` and all of its tracks to the SD card again, and take the card out only when the copy is done. If the message stays, look at the files you copy from: they may be cut off or damaged too. Your save is not touched. A modified disc cannot take the first start ([docs/MODS.md](docs/MODS.md)). |
+| `The game could not be prepared from this disc` | The disc is not the European release, or a track file is missing: copy the `.gdi` and every track file again. |
+| `The game could not be prepared on this console` | The disc's boot files passed their checks, but the image made is not the expected one: another file of your copy is modified or damaged, or the console computed something differently. If your disc is modified, start once with the unmodified disc ([docs/MODS.md](docs/MODS.md)); otherwise copy the tracks again and retry. If it stays, open an issue with `log.txt` ([docs/LOGS.md](docs/LOGS.md)): its `prepare:` lines say where. Meanwhile an image made on a PC (`tools/setup.sh`) copied to `sdmc:/3ds/sarecomp/` works. |
 | `Ready. It could not be saved on the SD card` | Usually the card is full or locked. Free some space (16 MB), or every start prepares the game again. |
 | `Not enough memory to prepare the game` | Start the app again; if it repeats, report it with the log ([docs/LOGS.md](docs/LOGS.md)). |
 | `Boot failed` and `postpal-main-ram.bin is cut short`, `... is not the European release's snapshot` or `this app runs only the European Sonic Adventure` | `postpal-main-ram.bin` is damaged or of another release, or the disc is of another release. Only the European release runs (`disc_check=0` is for a modified European disc, not for another release). Delete `postpal-main-ram.bin`: the next start makes it again from your disc. |
@@ -243,10 +255,10 @@ start says so and stays gold until then.
 
 | Group | What you can set |
 |---|---|
-| Picture | The picture's shape, supersampling (sharper, slower; Off by default), smooth text, and how sharp distant textures are |
+| Picture | The picture's shape, supersampling (sharper, slower; Off by default), Stronger 3D (a deeper 3D effect; Off by default, and only on a console that can show 3D), smooth text, and how sharp distant textures are |
 | HUD and bottom screen | Where the HUD is drawn, the boss gauge, the bottom screen's pictures and their brightness, the progress bar, place names, the ring counter, the fps counter |
 | Sound and buttons | A volume boost; the face buttons' layout |
-| Game | Keep game speed, Tails follows Sonic, Video mode (60 or 50 Hz), Check for updates and, at the bottom of the page, Check now (their help says how the last check went) |
+| Game | Keep game speed, Tails follows Sonic, Reset rings at bosses, Video mode (60 or 50 Hz), Check for updates and, at the bottom of the page, Check now (their help says how the last check went) |
 | Log | The session log, and a recording for bug reports |
 
 The 3D slider chooses between 800 pixels and 3D, so there is no row for either ([3D](#3d)).
@@ -266,7 +278,9 @@ now) to learn whether a newer version is out and, only when you choose Update no
 - **When:** at each start, if the console is online, and each time you choose Check now, it asks GitHub for one small
   file of this project, from raw.githubusercontent.com, or from github.com if raw.githubusercontent.com answers with an
   error (such as "not found"). It asks while the game loads and never waits for the answer. If the console is not online
-  within 10 seconds, it does not ask.
+  within 10 seconds, it does not ask. If the network breaks off before GitHub has answered (the address is not found, no
+  connection comes about, the answer stops half way), it asks once more two seconds later, unless the check has already
+  taken more than 23 seconds. Both attempts together end after 30 seconds; only a search for the address can take longer.
 - **What is sent:** an ordinary web request for that file, with nothing about you, your console, your save or your
   settings. GitHub sees your internet address, and anyone on your network can see that the console connected to
   GitHub.
@@ -279,9 +293,9 @@ now) to learn whether a newer version is out and, only when you choose Update no
   points to the Menu instead, and the page follows at the next start. If that start gets no answer before the title
   screen, the page has neither the points nor Update now; the Menu has Update now as soon as the answer is there. If the
   check could not run or finish (no wireless connection, no answer, GitHub busy, an answer that could not be read), a
-  short note on the bottom screen says why, once; nothing has to be closed and the start is not delayed. A reminder from
-  an earlier start then stays. When you are up to date nothing is shown. The help of Settings > Game > Check for updates
-  and of Check now says how the last check went.
+  short note on the bottom screen says why, once, and only after that second attempt where there is one; nothing has to be
+  closed and the start is not delayed. A reminder from an earlier start then stays. When you are up to date nothing is
+  shown. The help of Settings > Game > Check for updates and of Check now says how the last check went.
 - **Update now** (the release CIA, installed as a title): only when you choose it on that page or in the Menu, the
   game downloads the new version's release file from GitHub (github.com, which sends the download on to GitHub's file
   servers, `*.githubusercontent.com`), with the same kind of request and nothing else sent. It keeps the download in
@@ -338,9 +352,11 @@ everything else is in [docs/](docs/).
 - For the update check: [curl](https://curl.se), [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) and
   [zlib](https://zlib.net), built for the 3DS by devkitPro, and [Monocypher](https://monocypher.org) by Loup Vaillant
   (its Ed25519 check). Their licences are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- [Sonic Adventure Recompiled](https://github.com/sonicfreak1337/SARecomp) by SoNiCFReaK: the CPU state after the
-  PAL screen, first taken from the RAM snapshot its installer writes, and that snapshot, against which the app's own
-  preparation from the disc was checked. No code was copied from it.
+- Sonic Adventure Recompiled by [SoNiCFReaK](https://github.com/sonicfreak1337), a PC project whose own page no longer
+  opens: the CPU state after the PAL screen, first taken from the RAM snapshot its installer writes, and that snapshot,
+  against which the app's own preparation from the disc was checked. No code was copied from it.
+- [sonic-adventure](https://github.com/reshaped/sonic-adventure) by reshaped, the game's code rebuilt as source: some
+  names of the game's functions in our documents. No code was copied from it.
 - Flycast, MAME, Highly Theoretical and KallistiOS, whose sources document the Dreamcast's hardware.
 - [Azahar](https://github.com/azahar-emu/azahar), the 3DS emulator the test scripts drive.
 

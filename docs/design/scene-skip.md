@@ -15,7 +15,8 @@ per scene. Elsewhere nothing is taken, logged or written. Code: `source/core/gam
 Boundary writes through `sa_write`, each a `poke:` line; no guest code is called from C.
 
 - A movie: the player's state `0x8CECF044` from 1 to 4, the player's own stop, after `movie_native_stop_fence` has let
-  every queued picture land.
+  every queued picture land. Until the movie has gone, each later picture is waited for; the worker stays the only
+  decoder.
 - A cutscene: what the game's unused skip routine (`0x8C049A12`) writes, a restart frame below the scene thread's stack
   and its saved stack pointer, so the thread next runs the scene's end function. Some scenes need one story flag more;
   their repair row is used only when the scene's code hashes as listed.
@@ -41,9 +42,10 @@ An opening scene starts with its level. While the level is in its start (level s
 and title card, about 95 fields), an exit the story asks for is taken only at the start's end, by another path: the
 player gets control, then a fade of about 120 fields. Watching never shows this, since the scene outlasts the level's
 start; a cut taken in it gave the player control for about 200 fields before the stage's own exit (and in EV0031 one
-more save). Every scene also starts through the game's start routine `0x8C0499C0`, which sets the event flag
-`0x8C1BDF1C` and makes a start task (main routine `0x8C0494CA`) that holds the flag for 16 game frames, then writes 0
-and deletes itself; a cut before that leaves the task and its late write behind.
+more save). Every scene also starts through the game's start routine `0x8C0499C0`, which sets the switch
+`0x8C1BDF1C` (the rebuilt code calls it `draw_off`: nothing is drawn while the scene loads) and makes a start task (main
+routine `0x8C0494CA`) that holds it for 16 game frames, then writes 0 and deletes itself; a cut before that leaves the
+task and its late write behind.
 
 A cut can also leave the level's camera without a place. When a scene ends the game gives the picture to the mode of
 the level's first camera region, without that region's parameters (`0x8C01951E`). Most modes begin where the camera

@@ -1,4 +1,4 @@
-# source/core/natives: hand-written exact replacements of hot game code
+# source/core/natives: exact, faster replacements of hot game code
 
 A native block runs in place of a hot routine of the game and leaves the guest exactly as the routine would; the gates
 `native-exits` and `native-selftest` (`tools/gates.sh`) check them against the interpreter. `trifar`, `longline`

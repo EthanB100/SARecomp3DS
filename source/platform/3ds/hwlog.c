@@ -155,6 +155,10 @@ static volatile u32 g_wr_quit, g_wr_stuck;
  * before the request is in its batch) and done (that batch is on the card). */
 static volatile u32 g_req_seq, g_take_seq, g_done_seq;
 #define WR_WAIT_TICKS ((u64)SYSCLOCK_ARM11 * 2) /* the longest wait for the writer; then it counts as stuck until it finishes */
+/* The card takes nothing (full): set by a write of log.txt that brought no byte onto it, cleared by one that did. While it
+ * is set the card is asked once a second, and a session that is no recording never waits for the writer. */
+static volatile u32 g_refused;
+static u64 g_refused_t; /* when it said so last (whoever writes) */
 /* The flush: lines' figures. Batches written (either way), the last one's bytes, its parts (ticks: aica_sync, resume
  * check, log.txt write, frames.csv write) and its whole time; the main thread's waits for the writer (a nearly full
  * half, flush_all) and for the session files' lock (put_file, the aux file, while the writer writes). */
@@ -174,6 +178,7 @@ u64 g_write_lost;                  /* bytes that did not reach the card (dropped
 static u32 g_write_fail_logged, g_csv_drops;
 static volatile int g_csv_stopped; /* frames.csv given up (a failed write) */
 volatile u32 g_hw_beat;
+volatile u32 g_core1_beat[C1_N];
 u32 g_aux_drops, g_aux_writes;
 u64 g_aux_bytes, g_aux_ticks;
 volatile u32 g_hw_phase, g_hw_frame, g_hw_paused, g_hw_menu;
@@ -740,6 +745,18 @@ static void status_lines(void) {
     }
 }
 
+/* A write of log.txt, and whether the card took any of it (g_refused) */
+static u32 log_write(const char *p, u32 n) {
+    const u32 w = hw_write(&g_flog, p, n, 1);
+    if (n && g_flog.h) {
+        g_refused_t = svcGetSystemTick();
+        __atomic_store_n(&g_refused, w == 0, __ATOMIC_RELEASE);
+    }
+    return w;
+}
+/* 1 for a second after the card took nothing: the next try would come too early */
+static int refused_now(void) { return g_refused && svcGetSystemTick() - g_refused_t < SYSCLOCK_ARM11; }
+
 static int g_status_due; /* flush_sync: the flush before it wrote, its flush: line is due */
 
 /* Without the writer thread: the main thread writes the buffers itself, as before the thread. */
@@ -755,7 +772,7 @@ static void flush_sync(void) {
     u64 t2 = svcGetSystemTick();
     LightLock_Lock(&g_lock);
     u32 nl = g_loglen, nc = g_csvlen;
-    u32 wl = hw_write(&g_flog, g_logbuf, nl, 1);
+    u32 wl = log_write(g_logbuf, nl);
     /* What did not reach the card stays in the buffer for the next flush, whole lines in order:
      * a hole in log.txt would drop an input: or poke: line from the replay. */
     if (wl < nl) memmove(g_logbuf, g_logbuf + wl, nl - wl);
@@ -786,10 +803,12 @@ static void flush_sync(void) {
  * else, for a request not taken yet, the producers' half: the halves swap under g_lock, and the batch is written,
  * log.txt then frames.csv (once: a short frames.csv write stops frames.csv, as without the thread). Then the
  * batch's flush: line goes into the producers' half (it reaches the card with the next batch). Returns 1 when
- * it did something, 0 when there was nothing to do or the card took nothing. */
+ * it did something, 0 when there was nothing to do or the card took nothing (less than a second ago: it isn't asked,
+ * but for the last time at the quit). */
 static int writer_step(void) {
     int left = g_b.ldone < g_b.nl;
     if (!left && __atomic_load_n(&g_req_seq, __ATOMIC_ACQUIRE) == g_take_seq) return 0;
+    if (refused_now() && !g_wr_quit) return 0;
     io_lock();
     u64 t0 = svcGetSystemTick();
     /* a save state loaded since the last write: the session goes on in a child folder first (its record is
@@ -818,7 +837,7 @@ static int writer_step(void) {
     int progress = took;
     if (g_b.ldone < g_b.nl) {
         if (g_log_live > 0 && g_flog.h) {
-            u32 w = hw_write(&g_flog, lb + g_b.ldone, g_b.nl - g_b.ldone, 1);
+            u32 w = log_write(lb + g_b.ldone, g_b.nl - g_b.ldone);
             g_b.ldone += w;
             if (w) progress = 1;
         } else { /* logging stopped (no child folder could be made): nothing more goes to the card */
@@ -919,6 +938,7 @@ static void writer_fn(void *arg) {
     while (t->go == 0) svcSleepThread(1000000);
     if (t->go < 0) return;
     while (!g_wr_quit) {
+        g_core1_beat[C1_LOG]++;
         if (!writer_step()) LightEvent_WaitTimeout(&g_wr_ev, 1000000000LL); /* a lost signal costs a second at most */
     }
     while (writer_step()) {} /* what was requested before the quit */
@@ -1020,12 +1040,14 @@ static void async_stop(void) {
 
 /* Waits until *seq has reached s (the writer took / finished that request); 1 if it had to wait. Gives up after
  * max_ticks, or at once while the writer counts as stuck (a wait for it ran out before and it has not finished a
- * batch since): the half then fills up and drops lines (counted), as with a card that refuses writes. */
+ * batch since), or while the card takes nothing and the session is no recording (nobody replays its lines: the game goes
+ * on): the half then fills up and drops lines (counted). */
 static int wait_seq(volatile u32 *seq, u32 s, u64 max_ticks) {
     if ((s32)(__atomic_load_n(seq, __ATOMIC_ACQUIRE) - s) >= 0) return 0;
     u64 w0 = svcGetSystemTick();
     while ((s32)(__atomic_load_n(seq, __ATOMIC_ACQUIRE) - s) < 0) {
-        if (g_wr_stuck || svcGetSystemTick() - w0 > max_ticks) {
+        const int refused = !g_cfg.record && __atomic_load_n(&g_refused, __ATOMIC_ACQUIRE);
+        if (g_wr_stuck || refused || svcGetSystemTick() - w0 > max_ticks) {
             g_wr_stuck = 1;
             break;
         }
@@ -1061,6 +1083,7 @@ static void flush_impl(int mode) {
     static int busy;
     if (busy || !on_main_thread()) return;
     if (g_async ? g_log_live <= 0 : !g_flog.h) return;
+    if (!g_async && mode != FL_ALL && refused_now()) return; /* the writer keeps to it itself */
     busy = 1;
     u32 ph = g_hw_phase, wh0 = HW_WH_GET(); /* wh0: the where marker (core where.h), put back below */
     g_hw_phase = PH_FLUSH;
@@ -1487,7 +1510,7 @@ static void hang_gpu_regs(void) {
 
 static void hang_report(u32 secs, int nth, int menu) {
     static char b[3072];
-    u32 pcs[8], qw0 = 0, qr0 = 0, pk = 0, qw1 = 0, qr1 = 0;
+    u32 pcs[8], qw0 = 0, qr0 = 0, pk = 0, qw1 = 0, qr1 = 0, beat0[C1_N], beat1[C1_N];
     u32 where0 = g_emu_where, wakes0 = g_emu_wakes;
     /* stuck in the GPU wait: the GX queue's entries into the log tail below, the command list to the card
      * (done already if the wait itself got to its 1 s mark) */
@@ -1495,7 +1518,9 @@ static void hang_report(u32 secs, int nth, int menu) {
     GdWorkerDiag gd0;
     gd_async_diag(&gd0);
     aica_debug_queue(&qw0, &qr0, &pk);
+    for (int i = 0; i < C1_N; i++) beat0[i] = g_core1_beat[i];
     for (int i = 0; i < 8; i++) { pcs[i] = g_cpu.pc; svcSleepThread(100000000LL); }
+    for (int i = 0; i < C1_N; i++) beat1[i] = g_core1_beat[i];
     aica_debug_queue(&qw1, &qr1, &pk);
     u32 where1 = g_emu_where, wakes1 = g_emu_wakes;
     AicaWorkerDiag aw;
@@ -1617,6 +1642,37 @@ static void hang_report(u32 secs, int nth, int menu) {
     o_dec(&o, gd.waiting);
     o_str(&o, " parked ");
     o_dec(&o, gd.parked);
+    /* the movie worker: asleep though its event is signalled: its wake-up was lost; decoding: it stands in that picture */
+    {
+        MovieWorkerDiag mw;
+        hw_movie_diag(&mw);
+        if (mw.on) {
+            o_str(&o, "\nhang: film worker queued ");
+            o_dec(&o, mw.queued);
+            o_str(&o, " done ");
+            o_dec(&o, mw.done);
+            o_str(&o, " begun ");
+            o_dec(&o, mw.begun);
+            o_str(&o, mw.signalled ? " event signalled state " : " event clear state ");
+            o_str(&o, !mw.awake ? "asleep" : mw.begun != mw.done ? "decoding" : "looking");
+            o_str(&o, " since_ms ");
+            o_dec(&o, mw.since_ms);
+            o_str(&o, " helped ");
+            o_dec(&o, mw.helped);
+        }
+    }
+    /* the loops of the threads on core 1, 0.8 s apart: if the sampler's and the disc reader's stand still, core 1 gives the
+     * app no time (the log writer looks once a second only: standing still says nothing) */
+    {
+        static const char *const n[C1_N] = {"sampler ", ", disc reader ", ", log writer "};
+        o_str(&o, "\nhang: core 1 alive: ");
+        for (int i = 0; i < C1_N; i++) {
+            o_str(&o, n[i]);
+            o_dec(&o, beat0[i]);
+            o_str(&o, " -> ");
+            o_dec(&o, beat1[i]);
+        }
+    }
     if (g_crash_warp_set) {
         o_str(&o, "\nhang: warp req ");
         o_dec(&o, g_crash_warp[0]);

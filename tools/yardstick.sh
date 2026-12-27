@@ -46,7 +46,8 @@
 # output: one line "yardstick: OK|FAIL ..." with the checkpoint counts, the card hash and the arrival field of every
 #         target; details and the per-run out.txt are in DIR. Exit 0 on OK, 1 on FAIL, 2 on a usage error.
 # Pass criteria (as gate_fast_replay in tools/gates.sh): "replay: OK, N of N checkpoints match" with N the recording's
-# hash count, 0 bad pokes and arrivals, "replay: a fast build's recording", no "fast: watchdog", equal "vmu: end" hashes.
+# hash count, 0 bad pokes and arrivals, "replay: a fast build's recording", no "fast: watchdog", equal "vmu: end" hashes; the
+# recording's bot ran every target; and in no run a line that says the 3DS would have ended the game there (GONE_LINES).
 case "${1:-}" in
     -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d'; exit 0 ;;
     '') sed -n '2,/^set -u/p' "$0" | sed '$d'; exit 2 ;;
@@ -87,6 +88,9 @@ GDI=${GDI:-${SA_GDI:-}}
 CONTENT_W=$(cygpath -m "$CONTENT")
 GDI_W=$(cygpath -m "$GDI")
 
+# the runner's lines for a game that went where the 3DS would end it (as run1 in tools/gates.sh, which says more): lost in
+# empty memory, or a store past the end of RAM. The run goes on after them, with exit code 0
+GONE_LINES='^cpu: frame [0-9]*: lost: \|^cpu: lost fields [1-9]\|^cpu: lost fields 0, .* RAM [1-9]\|^mem: frame [0-9]*: a guest store reached the pad'
 # run DIR ENV... : the runner in DIR (it writes there), SA_* of the caller removed, out.txt and rc
 run() {
     local d=$1 v clean=()
@@ -98,6 +102,11 @@ run() {
     (cd "$d" && env "${clean[@]}" "$@" "$EXE" "$CONTENT_W" "$GDI_W" "$FRAMES" > out.txt 2>&1)
     echo "$?" > "$d/rc"
     echo "  ${d#$OUT/}: exit $(cat "$d/rc"), $((SECONDS - t0)) s" >&2
+    local gone
+    gone=$(grep -am1 "$GONE_LINES" "$d/out.txt" | tr -d '\r' | sed 's/;* the 3DS would.*//' | cut -c1-120)
+    [ -n "$gone" ] || ! grep -aq '^run: .* recomp blocks ' "$d/out.txt" || grep -aq '^cpu: lost fields 0, ' "$d/out.txt" ||
+        gone="no line 'cpu: lost fields' at its end"
+    [ -z "$gone" ] || why="$why; ${d#$OUT/}: the 3DS would have ended the game ($gone)"
 }
 fail() { echo "yardstick: FAIL: ${1#;}"; exit 1; }
 
@@ -123,7 +132,9 @@ nf=$(grep -c '^poke: .* follower:story_flag_48$' "$REC/log.txt")
 if [ $FOLLOWER = 1 ]; then
     [ "$nf" -ge 1 ] || why="$why; SA_WARP_FOLLOWER=1 but the recording has no follower poke"
 elif [ "$nf" -ne 0 ] && [ $SKIP = 0 ]; then why="$why; a follower poke without SA_WARP_FOLLOWER=1"; fi
-grep -q '^warpbot: summary: .* 0 failed' "$REC/out.txt" 2>/dev/null || [ $SKIP = 1 ] || why="$why; a bot target failed"
+# every target run and nothing behind it ("0 of 6 targets run, 0 failed (the run ended first)" is not that)
+tr -d '\r' 2>/dev/null < "$REC/out.txt" | grep -q '^warpbot: summary: \([1-9][0-9]*\) of \1 targets run, 0 failed$' ||
+    [ $SKIP = 1 ] || why="$why; not every bot target ran: $(grep -m1 '^warpbot: summary' "$REC/out.txt" || echo no summary)"
 nh=$(grep -c '^hash: ' "$REC/log.txt")
 np=$(grep -c '^poke: ' "$REC/log.txt")
 na=$(grep -c '^warp: .* arrived ' "$REC/log.txt")

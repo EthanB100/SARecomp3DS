@@ -138,7 +138,8 @@ else, turn the log on and look at [LOGS.md](LOGS.md).
 2. `tests/run.sh`: the checks that need no game data (10 to 20 minutes, two at a time, longer on a busy PC; `-j N` for more). Setup skips them.
 3. `tools/make_set.sh [--quick]`: the generated set (below).
 4. `./build.sh -j2`, then `tools/packaging/build_cia.sh`, which ends with `ciacheck: OK: the CIA's code is the ELF`.
-   A line `CIA CHECK FAILED` means the CIA must not go to a console. Without your own pictures in `assets/` ("CIAs"
+   A line `CIA CHECK FAILED` means the CIA must not go to a console: it keeps the name `sarecomp3ds.cia.part`, so nothing
+   takes it for a finished one. Without your own pictures in `assets/` ("CIAs"
    below) the HOME Menu banner shows the title as plain text.
 5. The SD card:
 
@@ -184,10 +185,15 @@ The warp step ends with a line like `warp: 20 runs, 252 targets: 231 ok, 15 part
 few targets the bot doesn't reach or leaves early are normal; `build/make_set/targets.csv` lists them.
 
 A rerun goes on where the last one stopped: a chain that was cut off runs again from its start, and a step whose
-output is there and whose inputs have not changed is skipped. `--force` redoes everything, `--redo STEP` one step and
+output is there and whose inputs have not changed is skipped. The recompiler and the other tools that write the set count
+as inputs too, by what is in them, since a set made by an older one can keep a fault that is cured. So after an update of
+the source that changes one of them, `tools/make_set.sh` (or `tools/setup.sh`) makes those steps again: 20 to 30 minutes,
+without playing the chains again, and the next `./build.sh` compiles the set again, up to all of it when the kept objects
+(part 2, "Kept objects") have none of it. **The version that brought this rule in does so once for everybody who builds**, because no set
+says yet which tools made it. `--force` redoes everything, `--redo STEP` one step and
 those after it, `--help` lists the options. If a step fails, the script stops with the step's name and its log in
-`build/make_set/`. A warp-bot chain that fails is only a warning: the set is made without it, and
-`build/cov/<chain>_trace/err.txt` says why.
+`build/make_set/`. A warp-bot chain that fails is only a warning: the set is made without it, and `done.txt` or `err.txt`
+in `build/cov/<chain>_trace/` says why.
 
 ## The hardware test
 
@@ -248,8 +254,13 @@ A session the app recorded (the Menu's Settings, Log, Bug-report recording) repl
   simulator and moves the code that never runs out of the way ([design/code-order.md](design/code-order.md)). It needs
   the disc, the snapshot and about an hour, no recording. Without it the app works, a little slower. Make it again for
   every release: a function that changed since the counts is only left as the compiler wrote it.
-- **Tier rules** (`--tier-rules FILE`, the fast set only) are described in
-  [design/threaded-tier.md](design/threaded-tier.md).
+- **Tier rules** (`--tier-rules FILE`, the fast set only) name blocks that get the ordinary form of the code although no
+  trace says that they are hot ([design/threaded-tier.md](design/threaded-tier.md)). A place that no trace reached, such as
+  the end of a stage the bot never sees, runs in the slow form. `tools/recomp/pins_from_trace.py` writes the rules for it from
+  the trace of a recording that goes there ("Recordings of your own play" above); its head has the command. Keep the rules
+  file beside your traces (`build/trace/`) and name it at every generation: the set does not remember it, and a set made
+  without it is slow there again. A pin that names no block does nothing; the generator then ends with a `WARNING` and
+  says when the block is there at another address (the main program lies at `8C......`, the stages mostly at `0C......`).
 
 ## Checking a set
 
@@ -296,8 +307,12 @@ enforce this; a console does.
 
 ## CIAs
 
-`build_cia.sh` packages the app and `--hwtest` the hardware test. It runs `vramcheck.py` on the program ([TESTING.md](TESTING.md), "Other checks") and `ciainfo.py` and `ciacheck.py` on every CIA, and keeps the ELF as `build/elf/<build id>.elf` for
-crash reports. It refuses a build with test switches unless you pass `--test-build`. **CIAs are never compressed**
+`build_cia.sh` packages the app and `--hwtest` the hardware test. It runs `vramcheck.py` on the program ([TESTING.md](TESTING.md), "Other checks") and `ciainfo.py` and `ciacheck.py` on every CIA, and keeps the ELF as `build/elf/<build id>-<play or hwtest>-<hash>.elf` for
+crash reports (the hash is the ELF's own: the game and the hardware test of one release have the same build id).
+`tools/reports/hwlog.py` picks the ELF that says the log's build id and flags, and says so when only another one is there. It
+refuses a build with test switches unless you pass `--test-build`, a program that is not the one the last `./build.sh` was
+to make (a build that stopped, or that still waits or works, leaves the one of before), and with `--release` a program
+that is not exactly the commit that is checked out. **CIAs are never compressed**
 (`EnableCompress: false` in `cia/sarecomp3ds.rsf`): compressed code past 16 MiB overflows the format's length field
 and the console runs garbage. Azahar runs only the `.3dsx`, so a CIA that works there proves nothing about the CIA.
 

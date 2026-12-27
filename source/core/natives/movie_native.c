@@ -423,6 +423,8 @@ typedef struct {
 } MnJob;
 static MnJob g_jobs[MN_SLOTS];
 static volatile u32 g_q_head, g_q_done;   /* queued / finished jobs (ids); head written by the emulation thread */
+static volatile u32 g_q_next;             /* the next job nobody has begun: who moves it from d to d + 1 decodes job d */
+static u32 g_q_helped;                    /* jobs that the emulation thread decoded because the worker had not begun them */
 static MnDec *g_jdec;                      /* the jobs' decoder (only the thread running jobs touches it) */
 static void (*g_wk_kick)(void), (*g_wk_wait)(void);
 static int g_have_ref, g_seq_known;                     /* the jobs' decoder has its references (an I picture since a reset) */
@@ -456,27 +458,50 @@ static void mn_run_job(MnJob *j) {
     if (!j->ok) g_rs.failures++;
 }
 
-/* Every queued job, in order. The worker thread's body (ahead); inline in sync and deferred modes. */
-void mn_worker_run(void) {
-    while (g_q_done != g_q_head) {
-        mn_barrier();
-        mn_run_job(&g_jobs[g_q_done % MN_SLOTS]);
-        mn_barrier();
-        g_q_done = g_q_done + 1;
-    }
+/* The next queued job, if nobody has it: decodes it and gives its number + 1, else 0. One owner for each: while a job is
+ * being decoded g_q_next is one ahead of g_q_done and nobody else can move it, so no picture is decoded twice and the count
+ * never passes the queue's end (<= 0, not ==: without a barrier a core may see the count newer than the head). */
+static u32 mn_take(void) {
+    const u32 d = g_q_done;
+    if ((s32)(g_q_head - d) <= 0 || !__sync_bool_compare_and_swap(&g_q_next, d, d + 1u)) return 0;
+    mn_barrier();
+    mn_run_job(&g_jobs[d % MN_SLOTS]);
+    mn_barrier();
+    g_q_done = d + 1u;
+    return d + 1u;
 }
 
+/* Every queued job, in order. The worker thread's body (ahead); inline in sync and deferred modes. */
+void mn_worker_run(void) { while (mn_take()) {} }
+
+void movie_native_queue(u32 *queued, u32 *done, u32 *begun, u32 *helped) {
+    *queued = g_q_head;
+    *done = g_q_done;
+    *begun = g_q_next;
+    *helped = g_q_helped;
+}
+
+#define MN_PATIENCE 100u /* looks of 0.2 ms */
 static void mn_wait_done(u32 id) {  /* until job id has finished (ids below g_q_head) */
     if ((s32)(g_q_done - id) > 0) return;
     u64 t0 = mn_now();
     g_rs.fence_waits++;
     if (g_movie_native == MN_AHEAD && g_wk_wait) {
-        while ((s32)(g_q_done - id) <= 0) g_wk_wait();
+        for (u32 looks = 1; (s32)(g_q_done - id) <= 0; looks++) {
+            g_wk_wait();
+            if (looks % MN_PATIENCE) continue;
+            /* 20 ms without it: a job nobody has begun is decoded here, whatever holds the worker up (a wake-up lost in the
+             * system would), and the worker is called again for what is left. One it has begun stays its own. */
+            const u32 n = mn_take();
+            if (!n) continue;
+            g_q_helped++;
+            dc_log("movie: picture %lu was not begun, decoded on the main thread\n", (unsigned long)(n - 1u));
+            mn_barrier(); /* the count is seen before the kick: the worker may have looked while this one was taken */
+            if (g_q_done != g_q_head && g_wk_kick) g_wk_kick();
+        }
     } else {
         while ((s32)(g_q_done - id) <= 0) {  /* deferred / no worker: run them here */
-            mn_barrier();
-            mn_run_job(&g_jobs[g_q_done % MN_SLOTS]);
-            g_q_done = g_q_done + 1;
+            mn_take();
         }
     }
     mn_barrier();
@@ -499,7 +524,10 @@ void movie_native_fence_range(u32 a, u32 n) {
  * its buffer (SFD frees them only when a movie stops, much later). */
 void movie_native_field_end(void) {
     g_field++;
-    while (g_q_done != g_q_head && g_field - g_jobs[g_q_done % MN_SLOTS].field > 3) mn_wait_done(g_q_done);
+    /* One look at the count for the whole decision. Looked at again for the slot or for the wait, it may have reached the
+     * queue's end (the worker finishes the last picture in between): the slot there is an old one, and the wait for a
+     * picture that nobody has asked for would never end. */
+    for (u32 d; (d = g_q_done) != g_q_head && g_field - g_jobs[d % MN_SLOTS].field > 3;) mn_wait_done(d);
     /* one log line per movie: 120 fields after its last call */
     static MnRunStats last;
     static u32 last_pic_field, last_count;
@@ -523,20 +551,14 @@ void movie_native_field_end(void) {
 
 static int mn_mode(void) { return g_movie_native >= 0 ? g_movie_native : (g_fast ? MN_SYNC : MN_OFF); }
 
-/* The scene skip's stop fence (movie_native.h) */
-static int g_stop_saved = -9;
+/* The scene skip's stop fence (movie_native.h). While it is on every picture is waited for in the call, so none can land
+ * late. The worker goes on decoding: "every job is done" does not mean that it sleeps, it may still have a look at the queue
+ * before it. That is why a picture belongs to the one who takes it (mn_take): before, a second thread at the queue could
+ * decode a picture that the worker was decoding (the count passed the queue's end, and both went on for ever). */
+static int g_stop_fenced;
 void movie_native_stop_fence(int on) {
-    if (on) {
-        movie_native_fence_all(); /* every queued picture lands before the stop */
-        int m = mn_mode();
-        if (g_stop_saved == -9 && (m == MN_AHEAD || m == MN_DEFERRED)) {
-            g_stop_saved = g_movie_native;
-            g_movie_native = MN_SYNC; /* inline until the movie has gone: no picture can land late */
-        }
-    } else if (g_stop_saved != -9) {
-        g_movie_native = g_stop_saved;
-        g_stop_saved = -9;
-    }
+    if (on) movie_native_fence_all(); /* every queued picture lands before the stop */
+    g_stop_fenced = on != 0;
 }
 
 /* The call, natively (sync, ahead, deferred). Returns 0 when the game's code must run it instead. */
@@ -601,10 +623,12 @@ static int mn_call_job(Sh4 *c, int mode) {
     if (mode == MN_DEFERRED) memset(MEM_RAM_PTR(od[8]), 0xA5, bytes);  /* poison: an early read would show */
     mn_barrier();
     g_q_head = g_q_head + 1;
+    mn_barrier(); /* the head is seen before the kick: a worker that is on its way to sleep finds this job, or is woken for it */
     if (mode == MN_SYNC) mn_worker_run();
     else if (mode == MN_AHEAD) { if (g_wk_kick) g_wk_kick(); else mn_worker_run(); }
-    /* a buffer over watched code: the picture lands now (the code watch below must come after its bytes) */
-    if (watched && mode != MN_SYNC) mn_wait_done(g_q_head - 1);
+    /* a buffer over watched code: the picture lands now (the code watch below must come after its bytes); so does every
+     * picture after the stop fence */
+    if ((watched || g_stop_fenced) && mode != MN_SYNC) mn_wait_done(g_q_head - 1);
     /* what the call leaves besides the picture */
     memcpy(MEM_RAM_PTR(ctx + 0x1E8u), od, 48);
     const u32 end = od[8] + bytes;

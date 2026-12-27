@@ -297,7 +297,7 @@ estimate() {
   elif [ "$left" -gt 0 ]; then
     echo "about $((left * 7 / 2 + 25)) minutes ($left of $n warp-bot chains left to play)"
   elif [ ! -f source/recomp_fast/recomp_table.c ] || [ ! -f build/make_set/links.sig ] || [ ! -f source/recomp/hidden_table.inc ] ||
-       [ ! -f source/recomp_fast/recomp_whole.c ]; then
+       [ ! -f source/recomp_fast/recomp_whole.c ] || [ -n "$(find tools/recomp -name 'sh4*.py' -newer build/make_set/generate.sig 2>/dev/null)" ]; then
     echo "about 20 to 30 minutes"
   elif app_fresh; then
     echo "a minute"

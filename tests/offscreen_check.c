@@ -2,7 +2,9 @@
  *
  * 1. The question alone (source/core/natives/offscreen.h): off_code on every edge's floats and their neighbours, on zeros,
  *    denormals, infinities and NaNs and on random bits, against the same said in doubles; off_clear and off_near on
- *    models of points with all, all but one or none beyond an edge, the odd one first, last or anywhere.
+ *    models of points with all, all but one or none beyond an edge, the odd one first, last or anywhere. All of it with
+ *    the sides 32 dots out and with the wide ones, 50 (g_off_wide: Stronger 3D). And 3D: what an eye can see past the
+ *    sides at the strongest setting lies beyond none of them, and with Stronger 3D beyond none of the wide ones.
  * 2. The strips of a model that lies outside (ninja_native.c tx_out, included here with the fused draw's build): the
  *    strip submit nj_tex_strips on forged states, plain and environment-mapped, twice from the same start: once as it is
  *    (the fused strips, or in a third of the cases the segments, a vertex at a time), once with g_nj_out.on. Compared at
@@ -11,18 +13,21 @@
  *    model that keeps the vertices: what the second run sent is what the first one sent but for whole strips, whose
  *    triangles g_nj_out.tris counts, and the range of depths is the same.
  *    The states: counts in the list (2 to 25, 0, 1, bit 15, long strips) or fixed (also odd ones); the lists over the
- *    counter's word (gbr in the arena); the FIFO's end; slices around the first strip's cost and random ones; watched
- *    lines at the counter; interrupts; QACR and TA states that decline the fused form; entries at the strip head.
+ *    counter's word (gbr in the arena), a later strip's count or the last points' colour just on it among them; every
+ *    register random that the strips do not read; the FIFO's end; slices around the first strip's cost and random ones;
+ *    watched lines at the counter; interrupts; QACR and TA states that decline the fused form; entries at the strip head.
  *
  *   clang -O2 -std=gnu11 -w -ffp-contract=off -Isource -DSA_FAST_UNTIMED -DSA_FAST_SLICES -DSA_FAST_LINKS
  *         -DSA_FAST_CLINKS tests/offscreen_check.c -o build/tests/offscreen.exe
  *   build/tests/offscreen.exe CASES [SEED] [PLANT]
- * PLANT k builds in a fault: 50 to 53 of tx_out (ninja_native.c), 61 to 64 of offscreen.h; it must be found. Last line:
- * "offscreen: OK ..." (exit 0) or "offscreen: FAIL ..." (exit 1). */
+ * PLANT k builds in a fault: 50 to 53 and 57 to 59 of tx_out (ninja_native.c), 61 to 66 of offscreen.h, 67 and 68 a 3D and
+ * a Stronger 3D one pixel an eye stronger; it must be found.
+ * Last line: "offscreen: OK ..." (exit 0) or "offscreen: FAIL ..." (exit 1). */
 static int g_plant;
 #define NJ_PLANT(k) (g_plant == (k))
 #define OFF_PLANT(k) (g_plant == (k))
 #include "core/natives/ninja_native.c"
+#include "core/video/pvr_s3d.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +39,7 @@ u32 g_p4[256][64];
 Sh4 g_cpu;
 OpFn g_ops[65536];
 int g_ta_direct = 1;
-int g_nj_draw, g_nj_clip, g_nj_lt_ok, g_offscreen, g_ta_640 = 1;
+int g_nj_draw, g_nj_clip, g_nj_lt_ok, g_offscreen, g_off_wide, g_ta_640 = 1;
 NjOut g_nj_out;
 u64 g_rl_hits[3];
 int (*g_rl_hook)(Sh4 *c, const struct Sh4RetLink *e);
@@ -70,16 +75,18 @@ static u32 rn(u32 n) { return rnd() % n; }
 static u32 f2b(f32 f) { u32 v; memcpy(&v, &f, 4); return v; }
 
 /* ---- 1. the question ---- */
+static int g_side = 32; /* how far out the two sides lie: 32 or 50 dots */
 static u32 ref_code(const u32 *p) {
     const double x = u2f(p[0]), y = u2f(p[1]), w = u2f(p[2]);
     const int fx = isfinite(x), fy = isfinite(y);
     if (!isfinite(w) || w == 0) return 0;
-    if (w > 0) return (u32)(fx && x < -32) | (u32)(fx && x > 672) << 1 | (u32)(fy && y < -32) << 2 | (u32)(fy && y > 512) << 3;
-    return (u32)(fx && x > -32) | (u32)(fx && x < 672) << 1 | (u32)(fy && y > -32) << 2 | (u32)(fy && y < 512) << 3;
+    if (w > 0) return (u32)(fx && x < -g_side) | (u32)(fx && x > 640 + g_side) << 1 | (u32)(fy && y < -32) << 2 | (u32)(fy && y > 512) << 3;
+    return (u32)(fx && x > -g_side) | (u32)(fx && x < 640 + g_side) << 1 | (u32)(fy && y > -32) << 2 | (u32)(fy && y < 512) << 3;
 }
+static u32 code_of(const u32 *p) { return g_side == 32 ? off_code((const OffU32 *)p) : off_code_wide((const OffU32 *)p); }
 static u32 odd_float(void) {
     static const u32 k[] = {0, 1, 0x007FFFFFu, 0x00800000u, 0x7F7FFFFFu, 0x7F800000u, 0x7F800001u, 0x7FFFFFFFu, 0x3F800000u,
-                            0x42000000u, 0x44280000u, 0x44000000u}; /* the edges of the float's kinds, and the picture's */
+                            0x42000000u, 0x44280000u, 0x44000000u, 0x42480000u, 0x442C8000u}; /* the edges of the float's kinds, and the picture's */
     const u32 v = k[rn(sizeof k / sizeof k[0])] ^ rn(2) << 31;
     return rn(3) == 0 ? rnd() : rn(2) ? v : v + rn(5) - 2;
 }
@@ -90,30 +97,31 @@ static void point(u32 *p, u32 e, int near) {
     const f32 far = (f32)rn(300000) / 100.0f + 0.01f, in = (f32)rn(47900) / 100.0f;
     f32 v[2] = {in, in};
     if (e < 4) {
-        const f32 at = (f32[]){-32, 672, -32, 512}[e];
+        const f32 at = (f32[]){(f32)-g_side, 640.0f + (f32)g_side, -32, 512}[e];
         v[e >> 1] = (e & 1) == (w > 0) ? at + far : at - far;
         v[!(e >> 1)] = (f32)rn(400000) / 100.0f - 2000.0f;
     }
     p[0] = f2b(v[0]); p[1] = f2b(v[1]); p[2] = f2b(w); p[3] = rnd();
 }
 static u64 g_outs, g_ins;
-static u64 questions(int n) {
+static u64 questions(int n, int wide) {
     u64 bad = 0;
-    static const u32 at[] = {0xC2000000u, 0x44280000u, 0x44000000u, 0, 0x80000000u, 0x7F800000u, 0xFF800000u};
+    static const u32 at[] = {0xC2000000u, 0x44280000u, 0x44000000u, 0, 0x80000000u, 0x7F800000u, 0xFF800000u, 0xC2480000u, 0x442C8000u};
     u32 p[4] = {0};
-    for (u32 j = 0; j < 7; j++)
+    g_side = wide ? 50 : 32;
+    for (u32 j = 0; j < 9; j++)
         for (int d = -2000; d <= 2000; d++)
             for (u32 k = 0; k < 6; k++) {
                 p[0] = k & 1 ? at[j] + (u32)d : 0x43000000u;
                 p[1] = k & 1 ? 0x43000000u : at[j] + (u32)d;
                 p[2] = (u32[]){0x3F000000u, 0xBF000000u, 0x7F800000u}[k >> 1];
-                bad += off_code(p) != ref_code(p);
+                bad += code_of(p) != ref_code(p);
                 p[0] = p[1] = 0x45000000u; p[2] = at[j] + (u32)d;
-                bad += off_code(p) != ref_code(p);
+                bad += code_of(p) != ref_code(p);
             }
     for (int i = 0; i < 40 * n; i++) {
         p[0] = odd_float(); p[1] = odd_float(); p[2] = odd_float();
-        bad += off_code(p) != ref_code(p);
+        bad += code_of(p) != ref_code(p);
     }
     for (int i = 0; i < n; i++) {
         static u32 m[300][4];
@@ -131,16 +139,31 @@ static u64 questions(int n) {
             if (u2f(w) >= 1.17549435e-38f && w < 0x3F7FFFFFu) { if (w < rlo) rlo = w; if (w > rhi) rhi = w; }
         }
         if (near || kind == 1) {
-            const int o = off_near((const OffU32 *)m, np, &llo, &lhi);
+            const int o = off_near((const OffU32 *)m, np, wide, &llo, &lhi);
             if (o != (all != 0) || (o && (llo != rlo || lhi != rhi))) bad++;
             if (o) g_outs++; else g_ins++;
         }
         if (!near) {    /* (its points are in front of the near plane, but for an odd one) */
             const u32 c0 = off_code((const OffU32 *)m);
-            const int o = c0 && off_clear((const OffU32 *)m, np, c0, &llo, &lhi), want = all && lo >= 0x00800000u && hi <= 0x7149F2CAu;
+            const int o = c0 && off_clear((const OffU32 *)m, np, c0, wide, &llo, &lhi), want = all && lo >= 0x00800000u && hi <= 0x7149F2CAu;
             if (o != want || (o && (llo != lo || lhi != hi))) bad++;
             if (o) g_outs++; else g_ins++;
         }
+    }
+    return bad;
+}
+
+/* the farthest that an eye sees past the sides: the strongest 3D in the narrowest picture (4:3, 320 dots of the screen's 400), and
+ * the most that Stronger 3D can be, against the wide sides */
+static u64 reach_3d(void) {
+    u64 bad = 0;
+    for (int wide = 0; wide < 2; wide++) {
+        const f32 pad = pvr_s3d_cull_pad((wide ? PVR_S3D_STRONG_MAX : PVR_S3D_S_MAX) + (g_plant == 67 + wide), 640.0f, 320.0f);
+        const u32 p[2][4] = {{f2b(-pad), f2b(240.0f), f2b(0.5f), 0}, {f2b(640.0f + pad), f2b(240.0f), f2b(0.5f), 0}};
+        g_side = wide ? 50 : 32;
+        const u64 b = (code_of(p[0]) != 0) + (code_of(p[1]) != 0);
+        if (b) printf("  %s shows %g dots past the sides of a 4:3 picture: more than the edges leave\n", wide ? "Stronger 3D" : "3D", pad);
+        bad += b;
     }
     return bad;
 }
@@ -279,7 +302,12 @@ int main(int argc, char **argv) {
     const u32 seed = argc > 2 ? (u32)strtoul(argv[2], 0, 0) : 20261224u;
     g_plant = argc > 3 ? atoi(argv[3]) : 0;
     g_seed = seed;
-    const u64 qbad = questions(ncase * 10);
+    u64 qbad = questions(ncase * 10, 0);
+    const u64 outs = g_outs, ins_n = g_ins;
+    const u32 seed1 = g_seed;
+    qbad += questions(ncase * 10, 1);
+    g_seed = seed1;
+    qbad += reach_3d();
     g_t = malloc(RAM_SIZE); g_r = malloc(RAM_SIZE);
     if (!g_t || !g_r) { printf("offscreen: FAIL out of memory\n"); return 1; }
     for (u32 i = 0; i < 65536; i++) g_ops[i] = op_stub;
@@ -314,7 +342,7 @@ int main(int argc, char **argv) {
         w16(ms + 2, (u16)nb); w32(ms + 4, M0 | il); w32(ms + 20, M0 | ul);
         w32(gbr + 56, M0 | ct); w32(gbr + 60, M0 | vb); w32(gbr + 84, fixed);
         w32(0x038F10u, 0x3B808083u); w32(0x038F14u, 0x3F000000u);
-        u32 n_first = 0, p = il;
+        u32 n_first = 0, p = il, cw[12] = {0};     /* cw: where in the list each strip's count is */
         const int lng = rn(12) == 0;
         for (u32 s = 0; s < nb; s++) {
             u32 n = 2 + rn(24);
@@ -324,16 +352,22 @@ int main(int argc, char **argv) {
             if ((n & 0x7FFFu) > 257) kinds[K_LONG] = 1;
             if (n & 0x8000u && !fixed) kinds[K_BIT15] = 1;
             if (n == 2 && !fixed) kinds[K_TWO] = 1;
+            cw[s] = p - il;
             if (!fixed) { w16(p, (u16)n); p += 2; }
             const u32 cnt = fixed ? (fixed < 400 ? fixed : 8) : n & 0x7FFFu;
             if (!s) n_first = cnt;
             for (u32 i = 0; i < cnt && p < A + 0x2F00u; i++, p += 2) w16(p, (u16)(s16)((s32)rn(V + 8) - 4));
         }
         if (arena && rn(2)) {      /* a list over the counter's word */
-            const u32 g = gbr + 68u;
-            if (rn(2)) { const u32 to = (g - 2 * rn(p - il)) & (RAM_SIZE - 2); memmove(g_ram_arr + to, g_ram_arr + il, p - il); w32(ms + 4, M0 | to); }
-            else w32(ms + 20, M0 | (g - 4 * rn(p - il)));
-            w32(gbr + 56, M0 | ct); w32(gbr + 60, M0 | vb); w32(gbr + 84, fixed);
+            const u32 g = gbr + 68u, what = rn(4);
+            u32 col = ct;
+            if (what < 2) {        /* the index list, anywhere or with a later strip's count just on it */
+                const u32 to = (what || fixed || nb == 1 ? g - 2 * rn(p - il) : g - cw[1 + rn(nb - 1)]) & (RAM_SIZE - 2);
+                memmove(g_ram_arr + to, g_ram_arr + il, p - il);
+                w32(ms + 4, M0 | to);
+            } else if (what == 2) w32(ms + 20, M0 | (g - 4 * rn(p - il)));
+            else col = g - 4 * (u32)ram_rds(g_ram_arr + p - 2 - 2 * rn(2));    /* the colour of one of the last two points */
+            w32(gbr + 56, M0 | col); w32(gbr + 60, M0 | vb); w32(gbr + 84, fixed);
             kinds[K_OVER] = 1;
         }
         u32 r14 = 0xE0000000u | rn(2) << 25 | 32 * rn(0x30000), qa = 0x10, qb = 0x10;
@@ -345,7 +379,8 @@ int main(int argc, char **argv) {
         if (kinds[K_NOTFAST]) r14 = 0xE0000000u | (A + 0x18000u + 32 * rn(0x100));
         memset(g_cl0, 0, sizeof g_cl0);
         if (rn(30) == 0) { g_cl0[(gbr + 68u & (RAM_SIZE - 1)) >> 5] = (u8)(1u << rn(8)); kinds[K_WATCH] = 1; }
-        c0.r[2] = M0 | ms; c0.r[3] = rnd(); c0.r[4] = M0 | (A + 0x200u); w32(A + 0x204u, M0 | nm);
+        for (int i = 0; i < 14; i++) c0.r[i] = rnd();   /* so that a register wrongly kept shows */
+        c0.r[2] = M0 | ms; c0.r[4] = M0 | (A + 0x200u); w32(A + 0x204u, M0 | nm);
         c0.r[6] = env ? 0x00400000u : rnd() & ~0x00400000u;
         kinds[K_ENV] = env;
         c0.r[14] = r14; c0.r[15] = M0 | (stk + 0x40u);
@@ -430,7 +465,7 @@ int main(int argc, char **argv) {
         if (a.end_pc == PR_TARGET) ended++;
         for (int i = 0; i < K_N; i++) if (kinds[i]) { kind_n[i]++; if (g_nj_out.tris) kind_out[i]++; }
     }
-    int cells = g_outs > 100 && g_ins > 100;
+    int cells = outs > 100 && ins_n > 100 && g_outs - outs > 100 && g_ins - ins_n > 100;
     printf("  the question: %llu models outside, %llu not, wrong %llu; cells (cases / with strips left out):", (unsigned long long)g_outs,
            (unsigned long long)g_ins, (unsigned long long)qbad);
     for (int i = 0; i < K_N; i++) {

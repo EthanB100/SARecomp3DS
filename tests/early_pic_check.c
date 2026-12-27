@@ -399,7 +399,8 @@ static void draw_on(C3D_RenderTarget *t, int eye) {
     const int v = (int)((const int *)g_frame_verts - g_verts_id);
     c3_draw(t, (Img){.id = g_cur.id, .eye = eye, .wide = t == &t_flat && g_top800}, g_build, v, -1);
 }
-static void draw_frame_gpu(void) { draw_on(c3_on, 0); }
+static int g_ofs_rgb, g_rgb_ok = 1; /* config colofs: not this check's */
+static void draw_frame_flat(void) { draw_on(c3_on, 0); }
 static void draw_framebuffer(void) { c3_draw(c3_on, (Img){.id = FBVIEW, .wide = c3_on == &t_flat && g_top800}, 0, 0, -1); }
 static void s3d_draw_pair(float px, u32 share) {
     (void)px, (void)share;

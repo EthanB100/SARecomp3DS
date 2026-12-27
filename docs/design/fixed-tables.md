@@ -38,7 +38,7 @@ folded into every use and grows the code. The asm is not `volatile`, so GCC stil
 
 `-DSA_NO_FIXED_TABLES` makes the tables ordinary arrays as on the host, in case a kernel refuses the mappings. Their three address
 names do not exist then, so code that needs one as a number asks `SA_FIXED_TABLES` first. `tests/run.sh arm_builds`
-compiles every hand-written file that way.
+compiles every file that is not generated that way.
 
 ## The hot fields of `Sh4`
 

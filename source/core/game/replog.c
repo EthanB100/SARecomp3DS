@@ -110,6 +110,15 @@ static int poke_valid(u32 addr, int size) {
            addr < 0xE0000000u;
 }
 
+int replog_sound_output(const char *line) {
+    static const char *const k[2] = {"sound: output stereo", "sound: output mono"};
+    for (int i = 0; i < 2; i++) {
+        const size_t n = strlen(k[i]);
+        if (!strncmp(line, k[i], n) && (line[n] == '\n' || line[n] == '\r')) return i;
+    }
+    return -1;
+}
+
 int replog_line(RepLog *r, const char *line) {
     unsigned fr, a, b, c, req, bits, lv, act, ch, mode, after;
     char kind[16], why[48];
@@ -189,6 +198,15 @@ int replog_line(RepLog *r, const char *line) {
     }
     if (!strncmp(line, "fast: hidden o", 14)) { /* the work of the step that is not drawn (core/natives/hidden.h) */
         if (!r->have_hidden) { r->have_hidden = 1; r->hidden = line[14] == 'n'; }
+        return REPLOG_NONE;
+    }
+    if (!strncmp(line, "sound: ", 7)) { /* the game's Sound Output at the start (core/hw/dc_hw.h) */
+        const int s = replog_sound_output(line);
+        if (s >= 0 && !r->have_sound) { r->have_sound = 1; r->sound = s; }
+        return REPLOG_NONE;
+    }
+    if (!strncmp(line, "maple: busword o", 16)) { /* the controller bus's list (core/hw/dc_hw.h g_busword) */
+        if (!r->have_busword) { r->have_busword = 1; r->busword = line[16] == 'n'; }
         return REPLOG_NONE;
     }
     if (!strncmp(line, "lag: ", 5)) { /* the lag step (core/fast/lagstep.h) */

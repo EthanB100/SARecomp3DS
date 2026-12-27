@@ -3,13 +3,15 @@
 # OK or FAIL line. They need no disc, no RAM snapshot and no generated code, so a fresh clone can run them.
 # usage: tests/run.sh [-j N] [CHECK...]    CHECK: audio_limit ftrc ta_strips ta_stripjob ta_stripidx texpg tex16 yuv_tex warp
 #                                   mpeg_avg mpeg_idct settings padlatch lagpolicy sections njdraw texstrips njcw nearclip offscreen njlt ltclamp
-#                                   onepass onepass_draw onepass_arc routines native_lookup pieces longline sceneskip aica_quiet
-#                                   hudfit hudtop hud_once picflat froggy arm7_decode vmu_close vmu_copy vmu_open proven_wait state_hash
-#                                   place_names s3d s3d_cut s3d_look s3d_gpu ta_cull s3d_cutloop s3d_src s3d_plan topcmd
-#                                   badge_fit trifar matrix_leaf arm_builds update_verify update_check update_keys
-#                                   update_install update_download update_state bottom_bg bottom_dark boot_refusal
+#                                   onepass onepass_draw smallmodel onepass_arc routines native_lookup pieces lights longline sceneskip aica_quiet stream_mute
+#                                   hudfit hudtop hud_once bar_icon picflat mipmake mipmake_run froggy arm7_decode vmu_close vmu_copy vmu_open vmu_sd gates_crash proven_wait state_hash
+#                                   place_names s3d s3d_menu s3d_cut s3d_look s3d_gpu ta_cull s3d_cutloop s3d_src s3d_plan topcmd
+#                                   badge_fit trifar matrix_leaf arm_builds order_tools update_verify update_check update_keys
+#                                   update_install update_download update_state update_page bottom_bg bottom_dark boot_refusal
 #                                   disc_wording check_public_key hwlog keymix keymix_tool keymix_price keymix_log gd snapcopy
-#                                   fbvram hidden_table vsh_corner tnear early_pic objbuild code_order audio_dsp audio_quiet update_late
+#                                   fbvram hidden_table vsh_corner tnear layers backdrop ofs_rgb early_pic objbuild code_order audio_dsp audio_quiet gpu_wait update_late flash mono
+#                                   mono_wired maple update_again earlydepth pins_from_trace build_scripts covrun whole_plants
+#                                   movie_worker first_start log_full disc_whole
 #                                   (default: all)
 #        -j N   N processes at once (default 2): first the checks that split their own work, one after another, then
 #               the others side by side. The lines come in the list's order whatever ends first
@@ -22,12 +24,13 @@
 # not build fails). Each check's own header says what it covers.
 case "${1:-}" in -h|--help) sed -n '2,/^cd /p' "$0" | sed '$d'; exit 0 ;; esac
 cd "$(dirname "$0")/.." || exit 1
-JOBS=2 ONE=
+JOBS=2 ONE= L=
 while :; do
     case "${1:-}" in
     -j) JOBS=$2; shift 2 ;;
     -j*) JOBS=${1#-j}; shift ;;
-    --one) ONE=$2; shift 2 ;;     # (this script's own: one check, its lines and the count of its failures into files)
+    --one) ONE=$2; shift 2 ;;     # (this script's own: one check, its lines and the count of its failures into files
+    --lanes) L=$2; shift 2 ;;     # of this folder)
     *) break ;;
     esac
 done
@@ -46,11 +49,12 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) LM= LT= ;; *) LM=-lm LT=-pthread ;; 
 B=build/tests
 mkdir -p "$B" || exit 1
 ALL="audio_limit ftrc ta_strips ta_stripjob ta_stripidx texpg tex16 yuv_tex warp mpeg_avg mpeg_idct settings padlatch lagpolicy sections njdraw texstrips njcw"
-ALL="$ALL nearclip offscreen njlt ltclamp onepass onepass_draw onepass_arc routines native_lookup pieces longline sceneskip aica_quiet hudfit hudtop hud_once picflat froggy"
-ALL="$ALL arm7_decode vmu_close vmu_copy vmu_open proven_wait state_hash place_names s3d s3d_cut s3d_look s3d_gpu ta_cull s3d_cutloop s3d_src"
-ALL="$ALL s3d_plan topcmd badge_fit trifar matrix_leaf arm_builds update_verify update_check update_keys update_install update_download update_state"
+ALL="$ALL nearclip offscreen njlt ltclamp onepass onepass_draw smallmodel onepass_arc routines native_lookup pieces lights longline sceneskip aica_quiet stream_mute hudfit hudtop hud_once bar_icon picflat mipmake mipmake_run froggy"
+ALL="$ALL arm7_decode vmu_close vmu_copy vmu_open vmu_sd gates_crash proven_wait state_hash place_names s3d s3d_menu s3d_cut s3d_look s3d_gpu ta_cull s3d_cutloop s3d_src"
+ALL="$ALL s3d_plan topcmd badge_fit trifar matrix_leaf arm_builds order_tools update_verify update_check update_keys update_install update_download update_state update_page"
 ALL="$ALL bottom_bg bottom_dark boot_refusal disc_wording check_public_key hwlog keymix keymix_tool keymix_price keymix_log gd snapcopy fbvram"
-ALL="$ALL hidden_table vsh_corner tnear early_pic objbuild code_order audio_dsp audio_quiet update_late"
+ALL="$ALL hidden_table vsh_corner tnear layers backdrop ofs_rgb early_pic objbuild code_order audio_dsp audio_quiet gpu_wait update_late flash mono mono_wired maple update_again earlydepth pins_from_trace"
+ALL="$ALL build_scripts covrun whole_plants movie_worker first_start log_full disc_whole"
 FAILS=0
 
 cc() { # NAME FLAGS...: build tests/NAME_check.c (and the files after it) into $B/NAME.exe
@@ -129,10 +133,38 @@ check() {
             else bad=1; echo "  audio_dsp: the copy with the fault '$m' does not build"; fi
         done
         result $1 $bad "$detail; the two copies with a fault fail" ;;
+    gpu_wait)
+        # the wait for the graphics chip while Luma's menu stops the app: pvr_c3d.c's own code (tests/cut_functions.py)
+        # against a model of the chip, GSP and libctru's queue; then a copy that counts by the clock (as before 0.5.1), one
+        # that counts nothing and one that counts every wake as the whole step must fail
+        gw() { # SUFFIX [--replace OLD NEW]: cut the code, build $B/gpu_waitSUFFIX.exe
+            x=$1; shift
+            f=source/platform/3ds/pvr_c3d.c d=$B/gpu_wait_frag$x
+            mkdir -p "$d"
+            "${SA_PYTHON:-python}" -I tests/cut_functions.py $f "$d/gpu_wait_def.inc" --lines "#define GPU_WAIT_LOG_MS 1000u" \
+                "#define GPU_WAIT_STEP_MS 100u /* the most that one pause between two wakes counts (gpu_waited_ms) */" \
+                > "$B/gpu_wait$x.cut.txt" 2>&1 &&
+            "${SA_PYTHON:-python}" -I tests/cut_functions.py $f "$d/gpu_wait_fn.inc" "$@" "static void gpu_kick_queue(void) {" \
+                "static u32 gpu_waited_ms(u64 *last, u64 *sum) {" >> "$B/gpu_wait$x.cut.txt" 2>&1 &&
+            "${SA_PYTHON:-python}" -I tests/cut_functions.py $f "$d/gpu_wait_body.inc" --lines \
+                "    if (C3D_FrameBegin(C3D_FRAME_NONBLOCK)) return;" "    g_emu_where = where;" >> "$B/gpu_wait$x.cut.txt" 2>&1 &&
+            cc gpu_wait$x -std=gnu11 -Wall -I"$d" tests/gpu_wait_check.c
+        }
+        gw "" || { result $1 1 "does not build ($B/gpu_wait.cut.txt, $B/gpu_wait.build.txt)"; return; }
+        run gpu_wait
+        bad=$RC; detail=$(echo "$LAST" | sed 's/^gpu_wait: //')
+        for m in 'clock:*sum += d;' 'never:*sum += 0;' 'wakes:*sum += most;'; do
+            new=${m#*:}; m=${m%%:*}
+            if gw _$m --replace '*sum += d < most ? d : most;' "$new"; then
+                "$B/gpu_wait_$m.exe" > "$B/gpu_wait_$m.txt" 2>&1 && { bad=1; echo "  gpu_wait: the copy '$m' passed"; }
+            else bad=1; echo "  gpu_wait: the copy '$m' does not build"; fi
+        done
+        result $1 $bad "$detail; the three copies with a fault fail" ;;
     audio_quiet)
         # the sound's way out of the game and back into it (HOME, the lid, the Menu): audio.c's code of the real-time clock
         # and the sound worker's loop (tests/cut_functions.py) against models of the DSP, the console and the game: no crack,
-        # nothing old, no music lost; then seven copies with a part of it taken out must fail
+        # nothing old, no music lost; the clock keeps time while nothing is mixed; then eight copies with a part taken out
+        # must fail
         aq() { # SUFFIX [--replace OLD NEW]: cut the code, build $B/audio_quietSUFFIX.exe
             x=$1; shift
             mkdir -p "$B/audio_quiet_frag$x"
@@ -141,8 +173,8 @@ check() {
                 "static u32 rt_ticks(void) { return (u32)svcGetSystemTick(); } /* the pieces' clock (aica.h AicaRtOut ticks) */" \
                 "void audio_rt_run(u32 hold_ms) {" "void audio_quiet(u32 why, int on) {" "int audio_quiet_done(void) {" \
                 > "$B/audio_quiet$x.cut.txt" 2>&1 &&
-            "${SA_PYTHON:-python}" -I tests/cut_functions.py source/core/sound/aica.c \
-                "$B/audio_quiet_frag$x/aica_worker_frag.inc" \
+            "${SA_PYTHON:-python}" -I tests/cut_functions.py "${AQ_AICA:-source/core/sound/aica.c}" \
+                "$B/audio_quiet_frag$x/aica_worker_frag.inc" "static u32 rt_piece(s16 *buf, u32 want) {" \
                 "void aica_rt_worker(const AicaRtOut *o, u32 target, u32 chunk, u32 hold_us) {" >> "$B/audio_quiet$x.cut.txt" 2>&1 &&
             cc audio_quiet$x -std=gnu11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource -I"$B/audio_quiet_frag$x" tests/audio_quiet_check.c $LM
         }
@@ -167,7 +199,112 @@ check() {
         aqp no-topping-up "    while (g_rt_nq < AC_CHUNKS && rt_left()" "    while (0 && rt_left()"
         aqp fade-too-near "pos + QUIET_FROM; /*" "pos; /*"
         aqp no-sign-of-life "!(left && aica_rt_beat() == g_quiet_beat)" "1"
-        result $1 $bad "$detail; the seven copies fail" ;;
+        sed '/^static u32 rt_piece(/,/^}/s/return made;/return n;/' source/core/sound/aica.c > "$B/audio_quiet_aica.c"
+        cmp -s source/core/sound/aica.c "$B/audio_quiet_aica.c" && { bad=1; echo "  audio_quiet: no silence in the worker to take out"; }
+        AQ_AICA=$B/audio_quiet_aica.c
+        if aq _no-silence; then
+            "$B/audio_quiet_no-silence.exe" 1 > "$B/audio_quiet_no-silence.txt" 2>&1 && { bad=1; echo "  audio_quiet: the copy 'no-silence' passed"; }
+        else bad=1; echo "  audio_quiet: the copy 'no-silence' does not build"; fi
+        AQ_AICA=
+        result $1 $bad "$detail; the eight copies fail" ;;
+    movie_worker)
+        # the movie worker (source/core/natives/movie_native.c with its decoder, main.c's thread) on made-up movies, two
+        # threads: every picture there in time and decoded once, also after START and with core 1 taken away at the two bad
+        # moments; films in which the worker does not come (a lost wake-up, no time on core 1), or finishes just between two
+        # looks of the game's thread at the count, go on; the app closed in a movie; damaged pictures write nothing beside
+        # the frames. Then the copies with a fault, which must fail: a picture that two threads may take; the game's thread
+        # waits for ever for one that nobody has begun, as before the cure; it does not call the worker for the pictures
+        # behind it; the log does not say it; the end of a field looks at the count again for the picture to wait for (as in
+        # 0.5.0: it can wait for one that nobody has asked for); a count newer than the head taken for a picture; a picture
+        # that the worker has begun given up after a second; a kick that does nothing after a lost wake-up; a picture not
+        # waited for after START; no guard against a macroblock in front of the picture; no barrier before the last signal
+        mw() { # SUFFIX [--replace OLD NEW]: main.c's lines, $B/movie_workerSUFFIX.exe (with the copies in $B/movie_workerSUFFIX)
+            x=$1; shift
+            mkdir -p "$B/movie_worker$x/core/natives"
+            "${SA_PYTHON:-python}" -I tests/cut_functions.py source/platform/3ds/main.c "$B/movie_worker$x/movie_worker_frag.inc" "$@" \
+                --lines "static LightEvent g_mv_ev;" "static void mv_wait(void) { svcSleepThread(200000); } /* a fence: 0.2 ms steps while the worker finishes */" \
+                "static void mv_thread_fn(void *arg) {" "static void stop_movie_worker(Thread th) {" > "$B/movie_worker$x.cut.txt" 2>&1 &&
+            cc movie_worker$x -std=gnu11 -Wall -ffp-contract=off -DMOVIE_NATIVE -D_CRT_SECURE_NO_WARNINGS "-I$B/movie_worker$x" -Isource \
+                tests/movie_worker_check.c $LM $LT
+        }
+        rm -rf "$B/movie_worker"
+        mw "" || { result $1 1 "does not build ($B/$1.cut.txt, $B/$1.build.txt)"; return; }
+        run $1
+        bad=$RC; detail=$(echo "$LAST" | sed 's/^movie_worker: OK: //'); faults=0
+        for m in 'owner:40 0 1:movie_native.c:s/ || !__sync_bool_compare_and_swap(&g_q_next, d, d + 1u)//' \
+                 'for-ever:40 0 1:movie_native.c:s/if (looks % MN_PATIENCE) continue;/continue;/' \
+                 'no-call:40 0 1:movie_native.c:s/if (g_q_done != g_q_head \&\& g_wk_kick) g_wk_kick();//' \
+                 'silent:40 0 1:movie_native.c:s/dc_log("movie: picture %lu was not begun/(void)("%lu/' \
+                 'look-again:40 0 1:movie_native.c:s/mn_wait_done(d);/mn_wait_done(g_q_done);/' \
+                 'old-head:40 0 1:movie_native.c:s/(s32)(g_q_head - d) <= 0/d == g_q_head/' \
+                 'give-up:40 0 1:movie_native.c:s/if (!n) continue;/if (!n) { if (looks > 5000u) g_q_next = g_q_done = g_q_done + 1u; continue; }/' \
+                 'no-wait:40 0 1:movie_native.c:s/(watched || g_stop_fenced)/watched/' \
+                 'in-front:0 3000 0:pl_mpeg_sa.h:s/self->macroblock_address < 0 || //' 'kick:40 0 1:main.c:' 'closing:40 0 1:main.c:'; do
+            x=_${m%%:*}; m=${m#*:}; args=${m%%:*}; m=${m#*:}; f=${m%%:*}; faults=$((faults + 1))
+            d=$B/movie_worker$x/core/natives
+            mkdir -p "$d"
+            cp source/core/natives/mpeg_swar.h "$d/"
+            if [ $x = _kick ]; then # (cut_functions.py says so when the place is not there)
+                mw $x --replace "    LightEvent_Clear(&g_mv_ev); /* a signal is given" "    /* a signal is given"
+            elif [ $f = main.c ]; then
+                mw $x --replace "    __sync_synchronize(); /* before the signal:" "    /* before the signal:"
+            elif sed "${m#*:}" source/core/natives/$f > "$d/$f"; cmp -s source/core/natives/$f "$d/$f"; then
+                bad=1; echo "  movie_worker: the fault '${x#_}' is not in $f"; continue
+            else mw $x; fi || { bad=1; echo "  movie_worker: the copy with the fault '${x#_}' does not build"; continue; }
+            { "$B/movie_worker$x.exe" $args > "$B/movie_worker$x.txt" 2>&1; } 2> /dev/null && # (it may also crash: found)
+                { bad=1; echo "  movie_worker: the copy with the fault '${x#_}' passed"; }
+        done
+        result $1 $bad "$detail; the $faults copies with a fault fail" ;;
+    first_start)
+        # the settings at a start without any file (source/platform/3ds/hwsys.c, tests/cut_functions.py), as the game and as
+        # the hardware test: every switch is what its setting says; then the loader without the line that does it must fail
+        fs() { # SUFFIX FLAG [--replace OLD NEW]
+            x=$1; f=$2; shift 2
+            mkdir -p "$B/first_start_frag$x"
+            "${SA_PYTHON:-python}" -I tests/cut_functions.py source/platform/3ds/hwsys.c "$B/first_start_frag$x/first_start_frag.inc" "$@" \
+                "void hw_config_defaults(void) {" "static void cfg_finish(void) {" "static int cfg_read(const char *path) {" \
+                "static void cfg_log_rules(void) {" "void hw_config_load(void) {" > "$B/first_start$x.cut.txt" 2>&1 &&
+            cc first_start$x -std=gnu11 -Wall -Wno-void-pointer-to-int-cast -D_CRT_SECURE_NO_WARNINGS -DSA_FAST_BUILD $f \
+                "-I$B/first_start_frag$x" -Itests/fake3ds -Isource tests/first_start_check.c
+        }
+        bad=0
+        for a in "" -DAS_HWTEST; do
+            fs "" "$a" || { result $1 1 "does not build ($B/first_start.cut.txt, $B/first_start.build.txt)"; return; }
+            run first_start "$B/first_start_frag"
+            [ $RC = 0 ] || bad=1
+            [ "$a" ] || detail=$(echo "$LAST" | sed 's/^first_start: //')
+            fs _plant "$a" --replace "    cfg_finish(); /* the defaults in force too: with no file to read (the very first start) nothing below would do it */
+" "" || { bad=1; echo "  first_start: the copy without the line does not build"; continue; }
+            "$B/first_start_plant.exe" "$B/first_start_frag_plant" > "$B/first_start_plant.txt" 2>&1 &&
+                { bad=1; echo "  first_start: the copy without the line passed ($a)"; }
+        done
+        result $1 $bad "$detail; the hardware test too; the two copies without the line fail" ;;
+    log_full)
+        # the session log with a card that takes nothing (source/platform/3ds/hwlog.c down to its boot probe, main.c's
+        # log_takes) on a model of the console: the game never stands for it, the card is asked once a second, START goes on;
+        # then four copies without a part of it must fail. And main.c asks log_takes at its four places
+        lf() { # SUFFIX SED: the log writer and main.c's function with SED run over both
+            x=$1
+            mkdir -p "$B/log_full_frag$x"
+            sed '/^\/\* Boot probe: SD write/,$d' source/platform/3ds/hwlog.c | sed "$2" > "$B/log_full_frag$x/hwlog_frag.c" &&
+            sed "$2" source/platform/3ds/main.c > "$B/log_full_frag$x/main.c" &&
+            "${SA_PYTHON:-python}" -I tests/cut_functions.py "$B/log_full_frag$x/main.c" "$B/log_full_frag$x/log_takes_frag.inc" \
+                "static int log_takes(u32 n) {" > "$B/log_full$x.cut.txt" 2>&1 &&
+            rm "$B/log_full_frag$x/main.c" &&
+            cc log_full$x -std=gnu11 -Wall -Wno-void-pointer-to-int-cast -Wno-unused-function -D_CRT_SECURE_NO_WARNINGS -DSA_FAST_BUILD \
+                "-I$B/log_full_frag$x" -Itests/fake3ds -Isource -Isource/platform/3ds tests/log_full_check.c
+        }
+        lf "" "" || { result $1 1 "does not build ($B/log_full.cut.txt, $B/log_full.build.txt)"; return; }
+        run log_full
+        bad=$RC; detail=$(echo "$LAST" | sed 's/^log_full: //')
+        [ $(grep -c 'log_takes(' source/platform/3ds/main.c) = 5 ] || { bad=1; echo "  log_full: main.c does not ask log_takes at its four places"; }
+        for m in 'every-field:s/^    if (refused_now() \&\& !g_wr_quit) return 0;//' 'waits:s/g_wr_stuck || refused ||/g_wr_stuck ||/' \
+                 'every-line:s/^    if (!g_async \&\& mode != FL_ALL \&\& refused_now()) return;//' 'no-room:s/return !g_cfg.record || /return /'; do
+            if lf "_${m%%:*}" "${m#*:}"; then
+                "$B/log_full_${m%%:*}.exe" > "$B/log_full_${m%%:*}.txt" 2>&1 && { bad=1; echo "  log_full: the copy '${m%%:*}' passed"; }
+            else bad=1; echo "  log_full: the copy '${m%%:*}' does not build"; fi
+        done
+        result $1 $bad "$detail; the four copies without a part of it fail" ;;
     ftrc)
         cc ftrc -std=c11 -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/ftrc_check.c ||
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
@@ -360,9 +497,24 @@ check() {
         run mpeg_idct; result $1 $RC "$LAST" ;;
     settings)
         # the play app's settings file (source/platform/3ds/settings.c without its 3DS half)
-        cc settings -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/settings_check.c ||
-            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
-        run settings; result $1 $RC "$LAST" ;;
+        # and main.c's sound_output_keep (tests/cut_functions.py); two copies of that with a line taken out must fail
+        st() { # SUFFIX [--replace OLD NEW]
+            x=$1; shift
+            mkdir -p "$B/settings_frag$x"
+            "${SA_PYTHON:-python}" -I tests/cut_functions.py source/platform/3ds/main.c \
+                "$B/settings_frag$x/sound_keep_frag.inc" "$@" "static void sound_output_keep(u32 fr) {" \
+                > "$B/settings$x.cut.txt" 2>&1 &&
+            cc settings$x -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource -I"$B/settings_frag$x" tests/settings_check.c
+        }
+        st "" || { result $1 1 "does not build ($B/settings.cut.txt, $B/settings.build.txt)"; return; }
+        run settings
+        bad=$RC; detail=$LAST
+        for l in "    settings_set(SK_SOUND_OUTPUT, now);" "    g_cfg.sound_output = now;"; do
+            if st _plant --replace "$l" ""; then
+                "$B/settings_plant.exe" > "$B/settings_plant.txt" 2>&1 && { bad=1; echo "  settings: the copy without '$l' passed"; }
+            else bad=1; echo "  settings: the copy without '$l' does not build"; fi
+        done
+        result settings $bad "$detail; the two copies with a fault fail" ;;
     padlatch)
         # the 3DS pad latch, the pad ring's samples and the holds' time (source/platform/3ds/padlatch.h)
         cc padlatch -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/padlatch_check.c ||
@@ -372,6 +524,68 @@ check() {
         # 3D's flat-layer rule and shifts (source/core/video/pvr_s3d.h), as the 3DS and the host use them
         cc s3d -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/s3d_check.c $LM || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run s3d; result $1 $RC "$LAST" ;;
+    s3d_menu)
+        # the depth layers of the game's menus (source/core/video/pvr_s3d_menu.h, pvr_s3d.h) on made up pages, then the
+        # renderer's own loop for an eye (pvr_c3d.c, cut out) read back by a model of the chip; then copies with one
+        # fault each, which must fail: the rule's, the places', the loop's
+        set -- $1 -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS
+        cc "$@" -Isource tests/s3d_menu_check.c $LM || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run s3d_menu; bad=$RC; detail=$LAST; faults=0; shift
+        for m in 'gap:s/pvr_s3d_menu_apart(p, j - i + 1)/1/' 'whole:s/ && x1 >= m->w && y1 >= m->h//' \
+                 'box:s/ || !pvr_s3d_menu_box(p)//' 'crossed:s/pvr_s3d_menu_eq(q\[6\]\.x0, q\[1\]\.x0)/0/' \
+                 'flat-box:s/a >= 0\.999f \* b/a > 0.999f * b/' 'inside:s/if (in) continue;/;/' \
+                 'side:s/if (b->x0 > 0\.0f \&\& b->x1 < w)/if (1)/' 'two-pages:s/if (m->nback > 1) zpanel = 0\.0f;/;/' \
+                 'behind:s/if (zpanel > 0\.0f) zfar = zpanel;/if (zpanel > 0.0f) ;/' 'far:s/\.z >= z1) zfar = z1;/.z >= z1) ;/' \
+                 'window:s/cls\[m->run\[k\]\.poly\] = PVR_S3D_M_WIN;/;/' 'large:s/2 \* m->mnear <= m->mpts/0/' \
+                 'small:s/2 \* m->mnear <= m->mpts/1/' 'nearest:s/2 \* m->mnear <= m->mpts/!m->mnear/' \
+                 'farthest:s/2 \* m->mnear <= m->mpts/m->mnear < m->mpts/' \
+                 'limit-large:s/ZMODEL 0\.036f/ZMODEL 0.029f/' 'limit-small:s/ZMODEL 0\.036f/ZMODEL 0.045f/' \
+                 'limit-page:s/ZWIN 0\.03f/ZWIN 0.009f/' 'limit-window:s/ZWIN 0\.03f/ZWIN 0.02f/' \
+                 'far-window:s/pvr_s3d_menu_on_win(m, &v\[t \* 3\], (e - t) \* 3)/0/' 'under-it:s/v\[0\]\.z > b->z && //' \
+                 'left-of-it:s/x >= b->x0 && //' 'right-of-it:s/x <= b->x1 && //' 'above-it:s/y >= b->y0 && //' 'below-it:s/ && y <= b->y1//' \
+                 'middle:s/x >= b->x0 && x <= b->x1/x0 >= b->x0 \&\& x1 <= b->x1/' 'with-a-small-one:s/ && !m->nwin) return;/) return;/' \
+                 'far-first:s/else if (m->nwin && pvr/else if (v[t * 3].z >= zfar \&\& m->nwin \&\& pvr/' \
+                 'water:s/mesh ? PVR_S3D_M_MESH ://' 'alone:s/ || (e - t == 1 \&\& z > PVR_S3D_M_ZPAGE)//' \
+                 'all-of-it:s/k < (e - t) \* 3 \&\& flat; k++/k < 3 \&\& flat; k++/' 'near:s/if (z >= PVR_S3D_Z_NEAR \&\&/if (z >= 1e9f \&\&/' \
+                 'widened:s/^\( *vec\[c\]\[3\] = \).*/\1 0.0f;/' 'dots:s/ \* 400\.0f \/ topw;/;/' \
+                 'order:s/MT_PAGE 0\.[0-9]*f/MT_PAGE 0.50f/' 'round:s/M_ZC 15\.0f/M_ZC 5.0f/' 'front:s/PVR_S3D_MT_WIN 0\./PVR_S3D_MT_WIN -0./' 'too-wide:s/\.wide \* t \* s/.wide * t * 1.2f * s/'; do
+            x=s3d_menu_no-${m%%:*}; faults=$((faults + 1))
+            mkdir -p "$B/$x/core/video"
+            for h in pvr_s3d.h pvr_s3d_menu.h; do sed "${m#*:}" source/core/video/$h > "$B/$x/core/video/$h"; done
+            if cmp -s source/core/video/pvr_s3d.h "$B/$x/core/video/pvr_s3d.h" && cmp -s source/core/video/pvr_s3d_menu.h "$B/$x/core/video/pvr_s3d_menu.h"; then
+                bad=1; echo "  s3d_menu: the fault ${m%%:*} is in neither header"; continue
+            fi
+            cc $x "$@" "-I$B/$x" -Isource tests/s3d_menu_check.c $LM || { bad=1; echo "  s3d_menu: the copy with the fault ${m%%:*} does not build ($B/$x.build.txt)"; continue; }
+            run $x; [ $RC = 1 ] || { bad=1; echo "  s3d_menu: the fault ${m%%:*} is not found"; }
+        done
+        loop() { # SUFFIX [--replace OLD NEW]: the loop cut out, $B/s3d_menu_drawSUFFIX.exe
+            x=$1; shift
+            mkdir -p "$B/s3d_menu_draw$x"
+            "${SA_PYTHON:-python}" -I tests/cut_functions.py source/platform/3ds/pvr_c3d.c "$B/s3d_menu_draw$x/s3d_menu_draw.inc" "$@" \
+                --lines 'static u32 *g_cmd, *g_cmd_end;' '/* TEXUNIT0 parameters as bind_tex() sets them */' \
+                'static inline void cmd_tex0(const Tex *t, u32 param, u32 lod) {' 'static inline void cmd_tnear(void) { /* 4 words */' \
+                'static inline void cmd_ofs_open(void) { /* 8 words */' 'static inline void cmd_ofs(const TexEnvSet *te, u32 ofs) { /* 6 words, 14 at 1 */' \
+                'static inline void cmd_fog(const TexEnvSet *te, u32 fog, u32 fogc) { /* 6 words */' 'static inline void cmd_ofs_close(void) { /* 8 words */' \
+                'static void cmd_place_wide(float wide) {' 'static void draw_batches_raw_s3d(u32 voff, u32 ioff, u32 svoff) {' \
+                > "$B/s3d_menu_draw$x.build.txt" 2>&1 &&
+                "$CL" -O2 -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource "-I$B/s3d_menu_draw$x" tests/s3d_menu_draw_check.c \
+                    -o "$B/s3d_menu_draw$x.exe" >> "$B/s3d_menu_draw$x.build.txt" 2>&1
+        }
+        loop "" || { result s3d_menu 1 "$detail; the loop does not build ($B/s3d_menu_draw.build.txt)"; return; }
+        run s3d_menu_draw; [ $RC = 0 ] || bad=1
+        detail="$detail; $LAST"
+        plant() { # NAME OLD NEW
+            faults=$((faults + 1))
+            loop "_$1" --replace "$2" "$3" || { bad=1; echo "  s3d_menu: the loop with the fault $1 does not build ($B/s3d_menu_draw_$1.build.txt)"; return; }
+            run "s3d_menu_draw_$1"; [ $RC = 1 ] || { bad=1; echo "  s3d_menu: the loop's fault $1 is not found"; }
+        }
+        plant back 'if (wide != 0.0f) cmd_place_wide(1.0f);' ';'
+        plant room '? 8 + 16 : 8)' '? 8 : 8)'
+        plant always '? 8 + 16 : 8)' '? 8 + 16 : 8 + 16)'
+        plant colours ' + (g_ofs_rgb ? 8 : 0);' ';'
+        plant once 'if (UNLIKELY(vec[3] != wide)) {' 'if (UNLIKELY(vec[3] > wide)) {'
+        plant middle '(1.0f - (float)g_top_x0 / 200.0f) * wide' '(1.0f - (float)g_top_x0 / 200.0f)'
+        result s3d_menu $bad "$detail; $faults copies with a fault fail" ;;
     s3d_cut)
         # the stereo 3D cut at the pop-out limit (source/core/video/pvr_s3d_cut.h) against a brute check written apart
         # from it (tests/s3d_brute.h): made and random triangles, shared edges, the flat picture, the budget
@@ -428,9 +642,18 @@ check() {
     ta_cull)
         # the draw order's off-screen cull with 3D's side margin (source/core/video/ta_cull.h): margin 0 is
         # the cull before the margin bit for bit, margins against a plain float reference
-        cc ta_cull -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/ta_cull_check.c ||
-            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
-        run ta_cull; result $1 $RC "$LAST" ;;
+        # Built so that an index outside one of the check's own tables stops it (it once wrote past its list of special
+        # values, and nothing said so); a copy with that list as short as it was must stop
+        tc="-std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -fsanitize=bounds -fsanitize-trap=bounds -Isource"
+        cc ta_cull $tc tests/ta_cull_check.c || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run ta_cull; bad=$RC; detail=$LAST
+        sed 's/u32 sp\[sizeof[^]]*\]/u32 sp[64]/' tests/ta_cull_check.c > "$B/ta_cull_short.c"
+        if cmp -s tests/ta_cull_check.c "$B/ta_cull_short.c" || ! cc ta_cull_short $tc "$B/ta_cull_short.c"; then
+            bad=1; echo "  ta_cull: the copy with the short list was not made"
+        elif { "$B/ta_cull_short.exe" > "$B/ta_cull_short.txt" 2>&1; } 2> /dev/null; then
+            bad=1; echo "  ta_cull: the copy with the short list was not stopped"
+        fi
+        result $1 $bad "$detail; a write past its own list stops it" ;;
     trifar)
         # the sphere query's far triangles (source/core/natives/trifar.h): forged triangles, spheres and lists against
         # a model of the game's test, inputs it must not decide, the words a query leaves; the planted faults found.
@@ -508,6 +731,12 @@ check() {
         RC=$?; LAST=$(tail -1 "$B/$1.txt" | tr -d '\r')
         [ $RC = 0 ] || grep FAIL "$B/$1.txt" | head -5 | cut -c1-300 | sed 's/^/  /'
         result $1 $RC "$LAST" ;;
+    order_tools)
+        # the scripts round that order, their parts cut out as they are and run on stand-ins (tests/order_tools_check.py)
+        "${SA_PYTHON:-python}" -I tests/order_tools_check.py . > "$B/$1.txt" 2>&1
+        RC=$?; LAST=$(tail -1 "$B/$1.txt" | tr -d '\r' | sed "s/^$1: //")
+        [ $RC = 0 ] || grep FAIL "$B/$1.txt" | head -5 | cut -c1-300 | sed 's/^/  /'
+        result $1 $RC "$LAST" ;;
     hudfit)
         # the HUD's move to the bottom screen: a display moves whole or stays whole (core pvr_hud.c), and nothing moved
         # leaves the 320x240 screen (core pvr_hud.h), and the gauge and its label are clear of the time; then six copies
@@ -561,18 +790,133 @@ check() {
             else bad=1; echo "  hud_once: the copy with the fault '${m%%:*}' does not build"; fi
         done
         result $1 $bad "$detail; the two copies with a fault fail" ;;
+    bar_icon)
+        # the progress bar's icon (Amy's and Gamma's life icon) stands there wherever the HUD is: pvr_c3d.c's own functions
+        # (tests/cut_functions.py) with the real classifier; the copies with a fault must fail
+        icon() { # SUFFIX [--replace OLD NEW]
+            x=$1; shift
+            mkdir -p "$B/bar_icon_frag$x"
+            "${SA_PYTHON:-python}" -I tests/cut_functions.py source/platform/3ds/pvr_c3d.c \
+                "$B/bar_icon_frag$x/bar_icon_frag.inc" "$@" \
+                "static void hud_extra(const RjJob *j, const RjResult *r, PvrVert *out, Batch *bs, u32 *nv, u32 *nb) {" \
+                "static void hud_black(const RjJob *j, const RjResult *r, u32 alpha, PvrVert *out, Batch *bs, u32 *nv, u32 *nb) {" \
+                "static u32 under_col(u32 c, int dim) {" \
+                "static void hud_synth(const RjJob *j, const RjResult *r, const PvrHudInfo *hi, PvrVert *out, Batch *bs, u32 *nv," \
+                "static void hud_collect(const RjJob *j, RjResult *r, const u8 *fl, const PvrHudInfo *hi, u32 count, u32 dark) {" \
+                "static int hud_wanted(const RjJob *j) {" \
+                "static const u8 *hud_classify(const RjJob *j, RjResult *r) {" > "$B/bar_icon$x.cut.txt" 2>&1 &&
+            cc bar_icon$x -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource -I"$B/bar_icon_frag$x" \
+                tests/bar_icon_check.c source/core/game/pvr_hud.c $LM
+        }
+        icon "" || { result $1 1 "does not build ($B/bar_icon.cut.txt, $B/bar_icon.build.txt)"; return; }
+        run bar_icon .
+        bad=$RC; detail=$LAST
+        fault() { # NAME OLD NEW
+            RC=0
+            icon _$1 --replace "$2" "$3" && run bar_icon_$1 .
+            [ $RC = 1 ] || { bad=1; echo "  bar_icon: the copy with the fault '$1' passed or did not build or run"; }
+        }
+        fault asked " || dark || j->snap.nextra)" " || dark)"
+        fault vars "if (nv && j->hud == 2) {" "if (nv) {"
+        result $1 $bad "$detail; the two copies with a fault fail" ;;
     tnear)
         # pictures on a surface (pvr_c3d.c cmd_tnear, which does not build on the PC: its source is read): every draw loop
         # writes the two numbers before its translucent batches, and a model of the chip loses no pixel with them
         cc tnear -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS tests/tnear_check.c $LM ||
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run tnear .; result $1 $RC "$LAST" ;;
+    layers)
+        # flat layers of a page closer together than the depth buffer can tell (core pvr_layers.h): random pages against
+        # the Dreamcast's rule and a model of the chip; then copies of the rule with a fault, which must fail
+        cc layers -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/layers_check.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run layers . 10000
+        bad=$RC; detail=$LAST; k=0
+        while IFS='~' read -r old new; do # the rule's words, and what a copy has instead of them
+            k=$((k + 1)); d="$B/layers_fault$k/core/video"; mkdir -p "$d"
+            if "${SA_PYTHON:-python}" -I -c 'import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+sys.exit(1) if s.count(sys.argv[3]) != 1 else open(sys.argv[2], "w", encoding="utf-8").write(s.replace(sys.argv[3], sys.argv[4]))' \
+                source/core/video/pvr_layers.h "$d/pvr_layers.h" "$old" "$new" &&
+                cc layers -std=c11 -w -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -I"$B/layers_fault$k" -Isource tests/layers_check.c $LM
+            then
+                run layers . 2000
+                [ $RC = 1 ] || { bad=1; echo "  layers: the copy with the fault '$new' instead of '$old' passed or did not run"; }
+            else bad=1; echo "  layers: the copy without '$old' does not build"; fi
+        done <<'EOF'
+(1.0f / 8192.0f)~1e-12f
+                l[i].move = 1;~;
+(l[j].move || l[j].tri > l[i].tri)~l[j].move
+l[i].before > k) l[i].before = k~0) l[i].before = k
+l[i].after = k + 1;~l[i].after = k;
+l[j].before > l[i].before && pvr~0 && pvr
+if (l[i].after > l[i].before) return 0;~;
+if (l[i].before > last) l[i].before = last;~;
+if (j == nl) return 0;~;
+cnt[0] -= nt;~;
+EOF
+        result $1 $bad "$detail; $k copies with a fault fail" ;;
+    backdrop)
+        # the backdrop's colours (core pvr_backdrop.h): random planes against the Dreamcast's chip, then copies of the rule
+        # with a fault, which must fail
+        cc backdrop -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/backdrop_check.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run backdrop . 20000
+        bad=$RC; detail=$LAST; k=0
+        while IFS='~' read -r old new; do
+            k=$((k + 1)); d="$B/backdrop_fault$k/core/video"; mkdir -p "$d"
+            if "${SA_PYTHON:-python}" -I -c 'import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+sys.exit(1) if s.count(sys.argv[3]) != 1 else open(sys.argv[2], "w", encoding="utf-8").write(s.replace(sys.argv[3], sys.argv[4]))' \
+                source/core/video/pvr_backdrop.h "$d/pvr_backdrop.h" "$old" "$new" &&
+                cc backdrop -std=c11 -w -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -I"$B/backdrop_fault$k" -Isource tests/backdrop_check.c $LM
+            then
+                run backdrop . 2000
+                [ $RC = 1 ] || { bad=1; echo "  backdrop: the copy with the fault '$new' instead of '$old' passed or did not run"; }
+            else bad=1; echo "  backdrop: the copy without '$old' does not build"; fi
+        done <<'EOF'
+k & 1 ? w : 0.0f~k & 2 ? w : 0.0f
+k & 2 ? h : 0.0f~0.0f
++ w2 * c2~+ w1 * c2
+c0 + w1 * c1~w1 * c1
+c > 0.0f ? (u32)c : 0~(u32)(int)c & 255
+c >= 255.0f ? 255 : c~c
+x, y, 16) << 16~x, y, 0) << 16
+0xFF000000u | pvr_backdrop_at~pvr_backdrop_at
+if (!even || !f->has_bg~if (!f->has_bg
+|| !f->has_bg ||~||
+|| area - area != 0.0f~
+!(area > 0.0f || area < 0.0f) ||~
+EOF
+        result $1 $bad "$detail; $k copies with a fault fail" ;;
+    ofs_rgb)
+        # the offset colour in its own red, green and blue (config colofs): its two vertex programs beside today's, and
+        # the ramps, the combiner and the draw loops cut out of pvr_c3d.c against a model of the chip; every planted
+        # fault must be found (tests/ofs_rgb_check.py, ofs_rgb_check.c)
+        "${SA_PYTHON:-python}" -I tests/ofs_rgb_check.py "$CL" "$B" > "$B/$1.txt" 2>&1
+        RC=$?; LAST=$(tail -1 "$B/$1.txt" | tr -d '\r' | sed "s/^$1: //")
+        [ $RC = 0 ] || head -12 "$B/$1.txt"
+        result $1 $RC "$LAST" ;;
     picflat)
         # the flat pictures' rule (core pvr_picflat.h): one depth, a level setting a model left over, and the level the
         # chip then takes an item box's picture from on every target
         cc picflat -std=c11 -Wall -ffp-contract=off -Isource tests/picflat_check.c $LM ||
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run picflat; result $1 $RC "$LAST" ;;
+    mipmake)
+        # the made levels (core pvr_mipmake.h): which textures get them, every level against a plain average of the picture
+        # above it, when they are made, and the word the chip gets
+        cc mipmake -std=c11 -Wall -ffp-contract=off -Isource tests/mipmake_check.c $LM ||
+            { result $1 1 "does not build ($B/mipmake.build.txt)"; return; }
+        run mipmake; result $1 $RC "$LAST" ;;
+    mipmake_run)
+        # the made levels in the renderer: its own functions, cut out of pvr_c3d.c, hwsys.c and rjcheck.c, against models of
+        # the linear memory, the processor's cache and a chip that reads late; every planted fault must be found
+        # (tests/mipmake_run_check.py, mipmake_run_check.c)
+        "${SA_PYTHON:-python}" -I tests/mipmake_run_check.py "$CL" "$B" > "$B/$1.txt" 2>&1
+        RC=$?; LAST=$(tail -1 "$B/$1.txt" | tr -d '\r' | sed "s/^$1: //")
+        [ $RC = 0 ] || head -12 "$B/$1.txt"
+        result $1 $RC "$LAST" ;;
     lagpolicy)
         # the lag step's policy, "Keep game speed" (source/core/fast/lagstep.c, the policy alone)
         cc lagpolicy -std=c11 -Wall -ffp-contract=off -DLAGSTEP_POLICY_ONLY -Isource tests/lagpolicy_check.c \
@@ -661,20 +1005,22 @@ check() {
             "$B/nearclip.exe" 300 7 $p 0 7 > "$B/nearclip_plant$p.txt" 2>&1 ||
                 { bad=1; echo "  nearclip: planted fault $p not found"; }
         done
-        # then the test's aimed cases (its header: MODE), and the planted faults that only these find
-        for m in "1 1" "2 1200" "3 4" "4 20" "5 60" "6 500" "7 500" "8 700" "9 700" "10 400" "11 500"; do
+        # then the test's aimed cases (its header: MODE; 12 is about what is left out, OUT 4 below), and the planted faults
+        # that only these find
+        for m in "1 1" "2 1200" "3 4" "4 20" "5 60" "6 500" "7 500" "8 700" "9 700" "10 400" "11 500" "12 500 4"; do
             set -- $m
-            "$B/nearclip.exe" $2 20261223 0 0 7 $1 > "$B/nearclip_mode$1.txt" 2>&1 ||
+            "$B/nearclip.exe" $2 20261223 0 0 7 $1 $3 > "$B/nearclip_mode$1.txt" 2>&1 ||
                 { bad=1; echo "  nearclip: aimed cases $1: $(tail -1 "$B/nearclip_mode$1.txt" | tr -d '\r')"; }
         done
-        for p in "35 9 200" "36 8 1500" "37 9 100" "38 10 100" "39 8 200" "40 8 200" "41 5 200" "42 4 12" "43 11 300"; do
+        for p in "35 9 200" "36 8 1500" "37 9 100" "38 10 100" "39 8 200" "40 8 200" "41 5 200" "42 4 12" "43 11 300" "60 12 100 4"; do
             set -- $p
-            "$B/nearclip.exe" $3 7 $1 0 7 $2 > "$B/nearclip_plant$1.txt" 2>&1 ||
+            "$B/nearclip.exe" $3 7 $1 0 7 $2 $4 > "$B/nearclip_plant$1.txt" 2>&1 ||
                 { bad=1; echo "  nearclip: planted fault $1 not found"; }
         done
         # and what lies outside the picture not sent (natives/offscreen.h; the test's OUT): 4 the triangles that the near
-        # plane cuts, 2 whole models, 6 both; the aimed cases with 4 and 2; the planted faults of those paths
-        for o in 4 2 6; do
+        # plane cuts, 2 whole models, 6 both, 8 more with the wide sides, 16 more in a picture of another size, where all is
+        # sent; the aimed cases with 4 and 2; the planted faults of those paths
+        for o in 4 2 6 12 10 14 20; do
             "$B/nearclip.exe" 1500 20261223 0 0 7 0 $o > "$B/nearclip_out$o.txt" 2>&1 ||
                 { bad=1; echo "  nearclip: outside the picture ($o): $(tail -1 "$B/nearclip_out$o.txt" | tr -d '\r')"; }
         done
@@ -685,12 +1031,12 @@ check() {
                     { bad=1; echo "  nearclip: outside the picture ($o), aimed cases $1: $(tail -1 "$B/nearclip_out$o.mode$1.txt" | tr -d '\r')"; }
             done
         done
-        for p in "44 4" "44 2" "45 4" "45 2" "46 4" "46 2" "47 4" "47 2" "48 2" "49 4" "54 2"; do
+        for p in "44 4" "44 2" "45 4" "45 2" "46 4" "46 2" "47 4" "47 2" "48 2" "49 4" "54 2" "55 12" "56 20"; do
             set -- $p
             "$B/nearclip.exe" 6000 7 $1 0 7 0 $2 > "$B/nearclip_plant$1.$2.txt" 2>&1 ||
                 { bad=1; echo "  nearclip: planted fault $1 (outside the picture, $2) not found"; }
         done
-        result nearclip $bad "$detail; each part alone and 11 kinds of aimed cases matched; the same with what lies outside the picture not sent; planted faults 21-30, 34-49 and 54 found" ;;
+        result nearclip $bad "$detail; each part alone and 12 kinds of aimed cases matched; the same with what lies outside the picture not sent; planted faults 21-30, 34-49, 54-56 and 60 found" ;;
     offscreen)
         # what lies outside the picture (core natives/offscreen.h): the question on every edge's floats and on models of
         # points, against doubles; the strips of a model outside, not sent, against the strips sent; then each planted fault
@@ -699,11 +1045,11 @@ check() {
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run offscreen 2000
         bad=$RC; detail=$LAST
-        for p in 50 51 52 53 61 62 63 64; do
+        for p in 50 51 52 53 57 58 59 61 62 63 64 65 66 67 68; do
             "$B/offscreen.exe" 1000 7 $p > "$B/offscreen_plant$p.txt" 2>&1 ||
                 { bad=1; echo "  offscreen: planted fault $p not found"; }
         done
-        result offscreen $bad "$detail; planted faults 50-53 and 61-64 found" ;;
+        result offscreen $bad "$detail; planted faults 50-53, 57-59 and 61-68 found" ;;
     njlt)
         # the draw natives' second pass, the lighting's clamp in integer (NJD_LTCLAMP): the lighting on forged states
         # with the bit off and on; then each planted fault
@@ -741,12 +1087,25 @@ check() {
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run onepass_draw 20000
         bad=$RC; detail=$LAST; p=1
-        while [ $p -le 31 ]; do     # (each run ends at the first case that finds it)
+        while [ $p -le 32 ]; do     # (each run ends at the first case that finds it)
             "$B/onepass_draw.exe" 20000 1 $p > "$B/onepass_draw_plant$p.txt" 2>&1 ||
                 { bad=1; echo "  onepass_draw: planted fault $p not found"; }
             p=$((p + 1))
         done
-        result onepass_draw $bad "$detail; 31 planted faults found" ;;
+        result onepass_draw $bad "$detail; 32 planted faults found" ;;
+    smallmodel)
+        # a small see-through model in one piece (source/core/natives/smallmodel.h) beside the real stages it stands for:
+        # forged models, every way through it taken; then each planted fault must be found
+        cc smallmodel -std=gnu11 -w -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/smallmodel_check.c \
+            source/core/natives/ninja_native.c $LM || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run smallmodel 200000
+        bad=$RC; detail=$LAST; p=1
+        while [ $p -le 21 ]; do     # (each run ends at the first case that finds it)
+            "$B/smallmodel.exe" 40000 1 $p > "$B/smallmodel_plant$p.txt" 2>&1 ||
+                { bad=1; echo "  smallmodel: planted fault $p not found"; }
+            p=$((p + 1))
+        done
+        result smallmodel $bad "$detail; 21 planted faults found" ;;
     onepass_arc)
         # the maths library's asin and atan2 in one go (source/core/natives/onepass_arc.h) beside the forms before them:
         # forged calls, every way through them taken; then each planted fault must be found
@@ -797,6 +1156,19 @@ check() {
                 { bad=1; echo "  pieces: planted fault $p not found"; }
         done
         result pieces $bad "$detail; 20 planted faults found" ;;
+    lights)
+        # the library's lights, one that stands in the table many times done once (source/core/natives/lights.h): forged tables,
+        # queues and corners against a model that goes through every entry, every cell met, then the planted faults (131 to 148)
+        cc lights -std=gnu11 -w -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/lights_check.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run lights 20000
+        bad=$RC; detail=$LAST
+        for p in 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145 146 147 148; do
+            case $p in 146|148) n=20000 ;; *) n=4000 ;; esac    # (rare: a spot light's edge; a power of -1)
+            "$B/lights.exe" $n 7 $p > "$B/lights_plant$p.txt" 2>&1 ||
+                { bad=1; echo "  lights: planted fault $p not found"; }
+        done
+        result lights $bad "$detail; 18 planted faults found" ;;
     longline)
         # the very long search along a line (source/core/natives/longline.c): forged lines against a model of the search's test,
         # every kind of case met; then each planted fault must be found
@@ -816,32 +1188,80 @@ check() {
             source/core/game/warp_upgrades.c || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run sceneskip; result $1 $RC "$LAST" ;;
     aica_quiet)
-        # the mixer's quiet step for channels nobody can hear (source/core/sound/aica.c aica_set_quiet): every mode
-        # against mode 0 on forged channels, outputs and state equal; then each planted fault must be found
+        # the mixer's quiet step for channels nobody can hear and its runs (source/core/sound/aica.c aica_set_quiet):
+        # every mode against mode 0 on forged channels, outputs and state equal; 50 channels at once in long stretches;
+        # then each planted fault must be found
         cc aica_quiet -std=gnu11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/aica_quiet_check.c \
             || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run aica_quiet 6000
         bad=$RC; detail=$LAST
-        planted="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15"
+        planted="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 20 21 22 23 24 25 26 27 31"
+        # their seed must pass without a fault first: a check that fails there by itself would find every one of them
+        "$B/aica_quiet.exe" 6000 8 0 > "$B/aica_quiet_plant0.txt" 2>&1 ||
+            { bad=1; echo "  aica_quiet: the planted faults' seed fails without a fault: $(grep -m1 '^case' "$B/aica_quiet_plant0.txt" | tr -d '\r')"; }
         for p in $planted; do
-            "$B/aica_quiet.exe" 6000 7 $p > "$B/aica_quiet_plant$p.txt" 2>&1 \
+            "$B/aica_quiet.exe" 6000 8 $p > "$B/aica_quiet_plant$p.txt" 2>&1 \
                 && { bad=1; echo "  aica_quiet: planted fault $p not found"; }
         done
         detail="$(grep -o '^modes [^;]*' "$B/aica_quiet.txt"); $detail"
         result aica_quiet $bad "$detail; planted faults $planted found" ;;
+    stream_mute)
+        # the real-time clock's stream mute (source/core/sound/aica.c rg_enter): made-up sessions against the mixer without it
+        # and a model of the wanted mute, with three seeds; then each planted fault must be found by the part made for it
+        cc stream_mute -std=gnu11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/stream_mute_check.c \
+            || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run stream_mute 0 0 2; bad=$RC
+        run stream_mute 0 0 1; [ $RC -eq 0 ] || bad=1
+        run stream_mute; [ $RC -eq 0 ] || bad=1
+        detail=$LAST; planted=""
+        for q in 40:1 41:6 42:3 43:1 44:3 45:8 46:3 47:3 48:5 49:2 50:9 51:10 52:9 53:12 54:12 55:12 56:11 57:8; do # fault:part
+            p=${q%:*}; planted="$planted $p"
+            "$B/stream_mute.exe" $p ${q#*:} > "$B/stream_mute_plant$p.txt" 2>&1 \
+                && { bad=1; echo "  stream_mute: planted fault $p not found in part ${q#*:}"; }
+        done
+        result stream_mute $bad "$detail; planted faults$planted found" ;;
     gd)
         # the disc layer's ways of serving a command (source/core/hw/hle.c) on a made-up disc: by parts, with long requests, from the
-        # kept files, with and without the read-ahead worker, whole tracks and cut ones; the planted faults found
+        # kept files, with and without the read-ahead worker, whole tracks and cut ones, a card that refuses a request now and then; the planted faults found
         cc gd -std=gnu11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/gd_check.c $LT ||
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         mkdir -p "$B/gd_disc"
         run gd "$B/gd_disc" 400
         bad=$RC; detail=$LAST
-        for p in 1 2 3 4 5 6; do
+        for p in 1 2 3 4 5 6 7; do
             "$B/gd.exe" "$B/gd_disc" 250 7 $p > "$B/gd_plant$p.txt" 2>&1 || { bad=1; echo "  gd: planted fault $p not found"; }
         done
         rm -rf "$B/gd_disc"
-        result gd $bad "$detail; 6 planted faults found" ;;
+        result gd $bad "$detail; 7 planted faults found" ;;
+    flash)
+        # the console's settings in the system flash (source/core/hw/flash_settings.h, hle.c's flash calls) as the program's
+        # library uses them: the sound answered at the first question, changes kept; the planted faults found
+        cc flash -std=gnu11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/flash_check.c $LT ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run flash
+        bad=$RC; detail=$LAST
+        for p in 1 2 3 4 5 6 7 8; do
+            "$B/flash.exe" $p > "$B/flash_plant$p.txt" 2>&1 && { bad=1; echo "  flash: planted fault $p not found"; }
+        done
+        result flash $bad "$detail; 8 planted faults found" ;;
+    mono)
+        # the sound chip's mono (source/core/sound/aica.c, 0x2800 bit 15) against sums of the check's own, in the mixer's
+        # three ways, switched at any sample; the loudness; a kept Mono at the driver's start; the planted faults found
+        cc mono -std=gnu11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/mono_check.c ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run mono
+        bad=$RC; detail=$LAST
+        for p in 28 29 30 31 32 33; do
+            "$B/mono.exe" 1000 8 $p > "$B/mono_plant$p.txt" 2>&1 && { bad=1; echo "  mono: planted fault $p not found"; }
+        done
+        result mono $bad "$detail; 6 planted faults found" ;;
+    mono_wired)
+        # the lines that carry the choice from the game's Options to settings.txt and back into the sound chip: all there,
+        # in the right function and order, and each one missed when it is taken out (tests/mono_wired_check.py)
+        "${SA_PYTHON:-python}" -I tests/mono_wired_check.py . > "$B/$1.txt" 2>&1
+        RC=$?; LAST=$(tail -1 "$B/$1.txt" | tr -d '\r')
+        [ $RC = 0 ] || head -6 "$B/$1.txt"
+        result $1 $RC "$LAST" ;;
     snapcopy)
         # the packed copy of the start-up image (source/core/hw/snapcopy.c): made, read, cut, changed, of another .bin, of an
         # unknown image, a card that fails; then each planted fault, which must be reported
@@ -860,12 +1280,36 @@ check() {
         cc boot_refusal -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/boot_refusal_check.c \
             source/core/hw/gameid.c || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run boot_refusal; result $1 $RC "$LAST" ;;
+    disc_whole)
+        # a copy of the disc that broke off is refused, a disc that works never is (source/core/hw/gameid.c and hle.c on
+        # made-up discs, cut, half written, rebuilt); then each planted fault, which must be reported
+        cc disc_whole -std=gnu11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/disc_whole_check.c ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        mkdir -p "$B/whole_disc"
+        run disc_whole "$B/whole_disc"
+        bad=$RC; detail=$LAST
+        for p in 1 2 3 4 5 6 7; do
+            "$B/disc_whole.exe" "$B/whole_disc" $p > "$B/disc_whole_$p.txt" 2>&1
+            [ $? = 1 ] || { bad=1; echo "  disc_whole: planted fault $p not found"; }
+        done
+        rm -rf "$B/whole_disc"
+        result disc_whole $bad "$detail; 7 planted faults found" ;;
     state_hash)
         # the hash of the state lines (source/core/hw/statehash.h) beside the checkpoints': one byte, word or bit, two
         # words swapped, the top bits of two to eight words (which the old one cannot see), on short states and on 16 MB
         cc state_hash -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/state_hash_check.c ||
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run state_hash; result $1 $RC "$LAST" ;;
+    maple)
+        # the controller bus's list (source/core/hw/maple.h) with the memory card's code: a question for the card, fillers,
+        # the controller's question: every one answered as in a list of its own; with the reading of until 0.5.0 the run
+        # must fail, as the controller is then not answered
+        cc maple -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/maple_check.c ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run maple; bad=$RC; detail=$LAST
+        if "$B/maple.exe" 300 2 old > "$B/maple_old.txt" 2>&1 || ! grep -q 'the controller was not answered' "$B/maple_old.txt"
+        then bad=1; echo "  maple: the old reading of the list passed"; fi
+        result maple $bad "$detail; the old reading found" ;;
     vmu_close)
         # closing the card file at the first warp (source/core/hw/vmu_store.c vmu_store_close_step) on a fake VMU
         # and files with write failures, in the 3DS order: the save under way or the one before, never a mixture or a
@@ -907,6 +1351,54 @@ s/if (!err) err = write_tmp(cur);/err = write_tmp(cur);/
 s/if (!s.io->write(VS_TMP, vmu_image()))/s.io->write(VS_BIN, vmu_image()); if (!s.io->write(VS_TMP, vmu_image()))/
 RULES
         result $1 $bad "$detail; $k copies without a rule fail" ;;
+    gates_crash)
+        # the scripts that judge the runner (tools/gates.sh, tools/yardstick.sh) on a made-up runner: a game lost in empty
+        # memory, a store past the end of RAM, a bot that ran no target, a replay without its warps are failures; copies
+        # without a part of that say OK to them; the runner still prints the lines that the scripts look for
+        command -v cygpath > /dev/null || { result $1 0 "SKIP (no cygpath: tools/gates.sh runs in Git Bash)"; return; }
+        bash tests/gates_check.sh "$B/gates_crash" > "$B/gates_crash.txt" 2>&1; RC=$?
+        grep '^  gates_crash' "$B/gates_crash.txt"
+        result $1 $RC "$(tail -1 "$B/gates_crash.txt")" ;;
+    vmu_sd)
+        # the 3DS file that writes the player's save (source/platform/3ds/vmu_sd.c), itself, on a made-up SD card: what it
+        # must never write, the files at the start, the close at the first warp, a power cut and failing calls at every
+        # step. Copies with a fault have to fail: the old file not deleted before the rename; the close does not wait for
+        # the save under way; saves go on after the close, and at the exit; a write that only says it is done; the
+        # result of the rename not looked at; a file that is listed but does not open taken for none; a file of another
+        # size taken; the player not told; a write that is not flushed; a flush from another thread; the screen silent
+        # about a failed save; the copy before a skip put over the old one; the card opened in a session without one; a folder
+        # that cannot be opened, and one that cannot be read, taken for one without the file; a skip let through without its copy
+        vs="-std=gnu11 -Wall -Wno-void-pointer-to-int-cast -D_CRT_SECURE_NO_WARNINGS -DSA_FAST_BUILD -DSA_FAST_UNTIMED"
+        vs="$vs -DSA_FAST_SLICES -DSA_FAST_LINKS -DSA_FAST_CLINKS -Itests/vmu_sd -Isource -Isource/platform/3ds"
+        vs="$vs tests/vmu_sd_check.c source/core/hw/vmu_store.c"; v=source/platform/3ds/vmu_sd.c
+        cc vmu_sd $vs || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run vmu_sd; bad=$RC; detail=$LAST; k=0
+        while IFS= read -r x; do
+            k=$((k + 1)); c=vmu_sd_$k
+            sed "$x" $v > "$B/$c.c"
+            if cmp -s "$B/$c.c" $v; then bad=1; echo "  vmu_sd: fault $k has no place in vmu_sd.c any more ($x)"
+            elif ! cc $c "-DVMU_SD_C=\"../$B/$c.c\"" $vs; then bad=1; echo "  vmu_sd: the copy with fault $k does not build"
+            elif run $c stop; [ $RC != 1 ]; then bad=1; echo "  vmu_sd: the copy with fault $k was not found: exit $RC ($x)"; fi
+        done <<'RULES'
+s/Result rd = FSUSER_DeleteFile(g_arch, sd_path(k_names\[VS_BIN\], pb, sizeof pb));/Result rd = 0;/
+s/if (close_step(frame) == VS_CLOSE_WAIT) {/close_step(frame); if (0) {/
+s/^    if (g_frozen) return;$//
+s/if (g_frozen || !vmu_store_rw()) return;/if (!vmu_store_rw()) return;/
+s/^static int sd_write_name(const char \*name, const u8 \*img) {$/& if (img) return 1;/
+s/if (R_FAILED(rr)) {/if (0) {/
+s/int listed = fs_notfound(rc) ? sd_listed(name) : 1;/int listed = fs_notfound(rc) ? 0 : 1;/
+s/else if (size != VMU_SIZE) r = VS_BADSIZE;//
+s/tell = !vmu_store_rw();/tell = 0;/
+s/VMU_SIZE, FS_WRITE_FLUSH);/VMU_SIZE, 0);/
+s/if (!on_main_thread()) {/if (0) {/
+s/st == VS_ST_RETRY ? "SAVE ERR" : ""/""/
+s/Result rd = FSUSER_DeleteFile(g_arch, sd_path(k_names\[to\], pt, sizeof pt));/Result rd = 0;/
+s/b->mode == VMU_SD_BENCH || b->mode == VMU_SD_NOCARD/b->mode == VMU_SD_BENCH/
+s/fsMakePath(PATH_ASCII, APP_DIR)))) return -1;/fsMakePath(PATH_ASCII, APP_DIR)))) return 0;/
+s/return found ? 1 : ok ? 0 : -1;/return found;/
+s/return r != VS_COPY_FAILED;/return 1;/
+RULES
+        result $1 $bad "$detail; $k copies with a fault found" ;;
     proven_wait)
         # the fast runtime's proof of a wait (source/core/idle_skip.c idle_probe_pass): small loops on the whole core
         # (no generated code: RECOMP_EMPTY), proven or refused by the certificate's reason, every probe rolled back
@@ -956,7 +1448,30 @@ RULES
     update_check)
         # the update check's core: the manifest's grammar and signature, versions, the decisions, update.txt, the
         # texts, junk (source/platform/3ds/update_core.c, update_sig.c)
-        upd_check update_check ;;
+        upd_check update_check
+        # copies of the core with one rule of the "note" lines changed (the longer list of what is new) must fail
+        up_src=$UPD_SRC copies=0 bad=0
+        ucp() { # NAME OLD NEW
+            copies=$((copies + 1)); d="$B/update_check_frag_$1"; mkdir -p "$d"
+            "${SA_PYTHON:-python}" -I -c 'import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+s.count(sys.argv[3]) == 1 or sys.exit("not one %r" % sys.argv[3])
+open(sys.argv[2], "w", encoding="utf-8", newline="\n").write(s.replace(sys.argv[3], sys.argv[4]))' \
+                source/platform/3ds/update_core.c "$d/update_core.c" "$2" "$3" &&
+            cc update_check_$1 -std=c11 -D_CRT_SECURE_NO_WARNINGS -DUPD_NO_3DS -Isource -Isource/platform/3ds \
+                tests/update_check.c "$d/update_core.c" ${up_src#* } ||
+                { bad=1; echo "  update_check: the copy '$1' does not build"; return; }
+            "$B/update_check_$1.exe" 100 > "$B/update_check_$1.txt" 2>&1 && { bad=1; echo "  update_check: the copy '$1' passed"; }
+        }
+        ucp a-longer-note 'out->note[0], UPD_NOTE_MAX, ' 'out->note[0], UPD_NOTE_MAX + 1, '
+        ucp a-shorter-note 'if (tl > longest || ' 'if (tl >= longest || '
+        ucp one-less 'UPD_NOTE_MAX, UPD_NOTES_MAX, &' 'UPD_NOTE_MAX, UPD_NOTES_MAX - 1, &'
+        ucp any-game "take_text(s + 5, n - 5, name, out->note[0]" "take_text(s + 5, n - 5, n > 18 && s[16] == '-' ? \"sarecomp3ds-3d\" : \"sarecomp3ds\", out->note[0]"
+        ucp counted-as-a-point 'UPD_NOTES_MAX, &out->nnotes' 'UPD_NOTES_MAX, &out->npoints'
+        ucp any-byte '|| (unsigned char)t[i] > 0x7E)' ')'
+        ucp a-space-at-the-end " || t[tl - 1] == ' '" ''
+        [ $copies = 7 ] || { bad=1; echo "  update_check: $copies copies, not 7"; }
+        [ $bad = 0 ] || result $1 1 "the copies with a changed rule (above)" ;;
     update_keys)
         # the release keys of source/platform/3ds/update_source.h pair with their private halves: the committed
         # tests/update/keycheck-k1.txt and keycheck-k2.txt verify with them, and a key with one bit changed refuses
@@ -1101,13 +1616,134 @@ RULES
     save_state();' '    int ret = answered(frame, &g_late_v, g_late_line[0] ? g_late_line : NULL);'
         ulp twice '    g_late = 0;
     UpdDecideIn in = decide_in(0, 0);' '    UpdDecideIn in = decide_in(0, 0);'
-        [ $copies = 11 ] || { bad=1; echo "  update_late: $copies copies, not 11"; }
-        result $1 $bad "$detail; the 11 copies without a rule fail" ;;
+        ulp another-answer-s-notes 'if (own && upd_text(UPD_T_NOTES_ROW' 'if (upd_text(UPD_T_NOTES_ROW'
+        [ $copies = 12 ] || { bad=1; echo "  update_late: $copies copies, not 12"; }
+        result $1 $bad "$detail; the 12 copies without a rule fail" ;;
+    update_page)
+        # the update page and the longer list behind its row "What's new": warpmenu.c's own page, loop and drawing
+        # (tests/cut_functions.py) against a model font and a player's keys; then copies with one rule taken out must fail
+        up() { # SUFFIX [--replace OLD NEW]: cut the page, build $B/update_pageSUFFIX.exe
+            x=$1; shift
+            d="$B/update_page_frag$x"; wm=source/platform/3ds/warpmenu.c
+            mkdir -p "$d"
+            cutwm() { o=$1; shift; "${SA_PYTHON:-python}" -I tests/cut_functions.py $wm "$d/$o" "$@"; }
+            { cutwm update_page_frag.inc "$@" \
+                --lines "#define SW 320.0f" "#define C_HINT 0xA4B0C9FFu" \
+                --lines "enum { P_MAIN, P_WARP, P_LEVELS, P_ACTS, P_CONFIRM, P_WARN, P_SETTINGS, P_SET_GROUP, P_SET_RESET, P_QUESTION," "};" \
+                --lines "#define Q_KEYS (KEY_A | KEY_UP | KEY_DOWN)" "static Page *page(void) { return &M.st[M.depth]; }" \
+                "static void push(int kind) {" "static Item *add(Item *it, int *n, int id, int arg, int enabled, const char *label) {" \
+                --lines "/* Vblanks after that of a key still held before the page gives up (10 s): a worn circle pad or a stuck button must" "#define Q_GIVE_UP 600" \
+                --lines "static const char *g_upd_txt[6]; /* [5]: a second row (Update now), or NULL */" \
+                "static const WarpMenuNotes *g_upd_notes; /* the longer list behind its last row (P_NOTES), or NULL: no such row */" \
+                "static int step_sel(const Item *it, int n, int sel, int dir) {" \
+                --lines "static float baseline_in(float y, float h, float scale) { return floorf(y + h * 0.5f + bottom_ui_cap_height(scale) * 0.5f + 0.5f); }" \
+                "static float line_pitch(float sc) { return floorf(bottom_ui_line_height(sc) * 0.92f + 0.5f); }" \
+                "static size_t wrap_line(const char *s, float maxw, float sc, char *line) {" \
+                "static float wrap_text(float x, float y, float maxw, const char *s, float sc, u32 col, int draw) {" \
+                "static float text_wrap(float x, float y, float maxw, const char *s, float sc, u32 col) {" \
+                "static void draw_chrome(const char *title, const char *right, u32 right_col) {" \
+                "static void draw_hints(const char *a_text, const char *b_text, const char *right) {" \
+                "static void draw_scroll(float y0, float h, float above, float shown, float all) {" \
+                "static void draw_rows(const Item *it, int n, float y0, float y1, float rh) {" \
+                "static int paras_size(const char *p1, const char *p2, const char *p3, int last_small, int nrows, float *sc, float *end) {" \
+                "static float draw_paras(const char *p1, const char *p2, const char *p3, int last_small, int nrows) {" \
+                "static int notes_lines(int top, int draw, float *above, float *all) {" "const char *warpmenu_bullet(void) {" &&
+              cutwm update_page_rows.inc "$@" --lines "    case P_UPDATE:" "    case P_NOTES: break; /* a page of text without rows */" &&
+              cutwm update_page_draw.inc "$@" --lines "    case P_UPDATE: {" "    case P_UPD_ASK:" &&
+              cutwm update_page_loop.inc "$@" --lines "typedef struct {" "} PageFit;" "static int page_fits(const char *p1, void *ctx) {" \
+                "int warpmenu_update_page(u32 frame, const char *title, const char *p1, const char *p2, const char *p3,"
+            } > "$B/update_page$x.cut.txt" 2>&1 &&
+            cc update_page$x -std=gnu11 -Wall -D_CRT_SECURE_NO_WARNINGS -DUPD_NO_3DS -Isource -I"$d" tests/update_page_check.c $UPD_SRC $LM
+        }
+        up "" || { result $1 1 "does not build ($B/update_page.cut.txt, $B/update_page.build.txt)"; return; }
+        run update_page
+        bad=$RC; detail=$(echo "$LAST" | sed 's/^update_page: //'); copies=0; rounds=200
+        upp() { # NAME OLD NEW: a copy with one rule taken out
+            copies=$((copies + 1))
+            if up "_$1" --replace "$2" "$3"; then
+                "$B/update_page_$1.exe" $rounds > "$B/update_page_$1.txt" 2>&1 && { bad=1; echo "  update_page: the copy '$1' passed"; }
+            else bad=1; echo "  update_page: the copy '$1' does not build"; fi
+        }
+        upp a-point-lost 'f->p3 : "", 1, 2, &sc, &end);' 'f->p3 : "", 1, 3, &sc, &end);'
+        upp the-gap-counted '(nrows > 2 && !p3[0] ? 0.0f : 4.0f)' '4.0f'
+        upp the-gap-never-counted '(nrows > 2 && !p3[0] ? 0.0f : 4.0f)' '(!p3[0] ? 0.0f : 4.0f)'
+        upp rows-over-the-text 'return rh < 12.0f ? 12.0f : rh;' 'return ROW_H;'
+        upp it-chooses 'if (it[p->sel].id != IT_NOTES) {' 'if (1) {'
+        upp past-the-end '(rep & KEY_DOWN) && notes_lines(p->top, 0, &above, &all)' 'rep & KEY_DOWN'
+        upp above-the-top '(rep & KEY_UP) && p->top) p->top--;' '(rep & KEY_UP) && p->top > 1) p->top--;'
+        upp under-the-foot 'if (yb + 3.0f > LIST_Y1) more = 1;' 'if (yb - 8.0f > LIST_Y1) more = 1;'
+        upp not-set-in 'bottom_ui_text(14.0f + in, yb, line' 'bottom_ui_text(first ? 14.0f + in : 14.0f, yb, line'
+        upp too-wide 'wrap_line(s, SW - 28.0f - in, SC_NOTE, line)' 'wrap_line(s, SW - 4.0f - in, SC_NOTE, line)'
+        upp a-row-without-a-list 'notes && notes->n > 0 ? notes : NULL' 'notes'
+        rounds=40 # the rest shows in the lists of every length, or at once
+        upp the-page-s-height 'h - 7.0f - bottom_ui_cap_height(SC_NOTE) + line_pitch(SC_NOTE), all);' 'h, all);'
+        upp no-bar 'if (longer) draw_scroll(' 'if (0) draw_scroll('
+        upp a-bar-always 'if (longer) draw_scroll(' 'draw_scroll('
+        upp a-bar-that-stands 'draw_scroll(LIST_Y0, h, above,' 'draw_scroll(LIST_Y0, h, 0.0f,'
+        upp the-page-s-title 'draw_chrome(g_upd_notes->title,' 'draw_chrome(g_upd_txt[0],'
+        upp no-way-back 'draw_hints(NULL, "Back", longer ?' 'draw_hints("Go on", NULL, longer ?'
+        upp no-arrow 'g_upd_notes->row))) x->adj = ADJ_OPEN;' 'g_upd_notes->row))) x->adj = 0;'
+        upp a-held-b 'if (hidKeysDown() & KEY_B) M.depth--;' 'if (hidKeysHeld() & KEY_B) M.depth--;'
+        upp no-repeat '(rep & KEY_DOWN) && notes_lines(' '(hidKeysDown() & KEY_DOWN) && notes_lines('
+        upp a-stuck-key-chooses 'if (waited >= Q_GIVE_UP) g_mask_stick = 0;' 'if (waited >= Q_GIVE_UP) *ok = 1, g_mask_stick = 0;'
+        upp no-wait-after-home 'if (!armed) M.st[0].sel = 0;' 'if (page()->kind == P_NOTES) armed = 1; if (!armed) M.st[0].sel = 0;'
+        [ $copies = 22 ] || { bad=1; echo "  update_page: $copies copies, not 22"; }
+        result $1 $bad "$detail; the 22 copies without a rule fail" ;;
+    update_again)
+        # the update check's second try and the wait for a connection: update.c's worker, whole (tests/cut_functions.py),
+        # against models of the network services, curl and a server, on a clock of its own; then copies with one rule
+        # taken out must fail
+        ua() { # SUFFIX [--replace OLD NEW]: cut the worker, build $B/update_againSUFFIX.exe
+            x=$1; shift
+            mkdir -p "$B/update_again_frag$x"
+            "${SA_PYTHON:-python}" -I tests/cut_functions.py source/platform/3ds/update.c \
+                "$B/update_again_frag$x/update_again_frag.inc" "$@" \
+                --lines "#define UPD_WIFI_MS 10000u        /* how long it waits for the console to be online */" \
+                "/* ---- the main thread ---- */" \
+                --lines "static UpdResult g_res;          /* this start's result once seen (UPD_R_NONE before) */" \
+                "static char g_note_text[UPD_TEXT_MAX];" "void update_start(void) {" \
+                "static const char *why_text(const UpdOut *o, char *buf, size_t n) {" "static void log_tries(const UpdOut *o) {" \
+                "static int announced_before(const UpdVersion *v) {" "static int take(char *line, size_t n) {" \
+                "static void text_args(UpdTextArgs *a, const UpdVersion *newer) {" "static void fail_note(void) {" \
+                "static void catch_up(int note) {" "void update_poll(u32 frame) {" "void update_pause(void) {" \
+                --lines "/* ---- Check now (Settings > Game) ---- */" \
+                "/* step 2's worker (below) uses the network too, and libctru's soc has one session: never both */" \
+                "int update_check_now_ready(void) {" "int update_check_now(void) {" > "$B/update_again$x.cut.txt" 2>&1 &&
+            cc update_again$x -std=gnu11 -Wall -Wno-constant-logical-operand -D_CRT_SECURE_NO_WARNINGS -DUPD_NO_3DS -Isource \
+                -Itests -I"$B/update_again_frag$x" tests/update_again_check.c $UPD_SRC
+        }
+        ua "" || { result $1 1 "does not build ($B/update_again.cut.txt, $B/update_again.build.txt)"; return; }
+        run update_again
+        bad=$RC; detail=$(echo "$LAST" | sed 's/^update_again: //'); copies=0
+        uap() { # NAME OLD NEW: a copy with one rule taken out
+            copies=$((copies + 1))
+            if ua "_$1" --replace "$2" "$3"; then
+                "$B/update_again_$1.exe" 1500 > "$B/update_again_$1.txt" 2>&1 && { bad=1; echo "  update_again: the copy '$1' passed"; }
+            else bad=1; echo "  update_again: the copy '$1' does not build"; fi
+        }
+        uap one-try 'if (!upd_check_again(o.tries, (UpdResult)o.res, t->answers, ms_since(g_t0))) break;' 'break;'
+        uap after-an-answer '(UpdResult)o.res, t->answers, ms_since' '(UpdResult)o.res, 0, ms_since'
+        uap no-pause '        svcSleepThread(UPD_AGAIN_MS * 1000000LL);' ''
+        uap told-at-the-first '        set_phase(UPH_PAUSE);' '        set_phase(UPH_PAUSE);
+        g_out = o;
+        __atomic_store_n(&g_done, 1, __ATOMIC_RELEASE);'
+        uap same-limits 'upd_check_limits(n, ' 'upd_check_limits(1, '
+        uap soc-stays-open '    if (soc) socExit();' '    if (soc && o->tries > 1) socExit();'
+        uap error-of-the-second 'if (o.tries > 1 && o.res == UPD_R_ERROR) {' 'if (0) {'
+        uap long-waits 'up ? 1000 : w->brief' '1000'
+        uap short-waits-for-ever 'up ? 1000 : w->brief' 'w->brief'
+        uap no-way-back 'if (!w->brief) return curl_easy_perform(c);' ''
+        uap short-waits-again 'n > 1 ? 0 : g_cfg.update_wait' 'g_cfg.update_wait'
+        uap download-not-told '    if (o.tries > 1 && o.res == UPD_R_CURRENT) g_net_own = 1;' ''
+        uap no-end-of-the-day 'UPD_DEADLINE_MS - used, &connect_ms' '60000u, &connect_ms'
+        [ $copies = 13 ] || { bad=1; echo "  update_again: $copies copies, not 13"; }
+        result $1 $bad "$detail; the 13 copies without a rule fail" ;;
     bottom_bg)
         # the player's own bottom pictures when no block of 256 KB is free in play: bottom_c3d.c's own functions
         # (tests/cut_functions.py) against a model of the memory and the loader; and the new place's picture comes on the
         # screen however soon its load ends, together with its name; then a copy that makes no texture at the start, one
-        # that compares only the slots' states from present to present, and one whose name does not wait must fail
+        # that compares only the slots' states from present to present, one whose name does not wait and one whose loader may
+        # sleep for good when the app closes must fail
         bg() { # SUFFIX [--replace OLD NEW]: cut the functions, build $B/bottom_bgSUFFIX.exe
             x=$1; shift
             mkdir -p "$B/bottom_bg_frag$x"
@@ -1136,7 +1772,11 @@ RULES
             "$B/bottom_bg_name.exe" > "$B/bottom_bg_name.txt" 2>&1 &&
                 { bad=1; echo "  bottom_bg: the copy whose name does not wait for the picture passed"; }
         else bad=1; echo "  bottom_bg: the copy whose name does not wait for the picture does not build"; fi
-        result $1 $bad "$detail; the copies without the start's textures, with the states alone and with a name that does not wait fail" ;;
+        if bg _closing --replace "        __sync_synchronize(); /* before the signal:" "        /* before the signal:"; then
+            "$B/bottom_bg_closing.exe" > "$B/bottom_bg_closing.txt" 2>&1 &&
+                { bad=1; echo "  bottom_bg: the copy without the barrier at the exit passed"; }
+        else bad=1; echo "  bottom_bg: the copy without the barrier at the exit does not build"; fi
+        result $1 $bad "$detail; the copies without the start's textures, with the states alone, with a name that does not wait and without the barrier at the exit fail" ;;
     bottom_dark)
         # the bottom screen goes dark with the top one: from the old place's fade-out to the new one's fade-in, also in
         # pictures without a HUD (core pvr_hud.c, pvr_hud_dark); then five copies must fail: one that is never dark
@@ -1163,7 +1803,7 @@ RULES
             else bad=1; echo "  bottom_dark: the copy without the rule ${m%%:*} does not build ($B/$n.build.txt)"; fi
         done
         result bottom_dark $bad "$detail; the five copies without a part of the rule fail" ;;
-    disc_wording|check_public_key|hwlog|hidden_table|vsh_corner|objbuild)
+    disc_wording|check_public_key|hwlog|hidden_table|vsh_corner|objbuild|build_scripts|covrun|whole_plants)
         # Python checks: no player-facing or public text names the disc's version number, and the app messages the
         # README and docs/MODS.md quote are the app's (tests/disc_wording_check.py); the guard's key rule refuses a
         # key in each of its dresses with LF and CR LF line ends, and git ignores and the guard refuses the start-up
@@ -1173,8 +1813,9 @@ RULES
         # else SKIP (counted as passed), and with the player's disc image and snapshot folder it is made again from the
         # game's code and must be the same, about a minute (tests/hidden_table_check.py); corners without a finite
         # place through the text of both vertex programs (tests/vsh_corner_check.py); the store of
-        # compiled objects: nothing built twice, nothing old used (tests/objbuild_check.py)
-        "${SA_PYTHON:-python}" -I tests/${1}_check.py . > "$B/$1.txt" 2>&1
+        # compiled objects: nothing built twice, nothing old used (tests/objbuild_check.py); the build and packaging scripts,
+        # the driver of the warp bot's chains and the planter of faults: each file's own header
+        SA_CC=$CL "${SA_PYTHON:-python}" -I tests/${1}_check.py . > "$B/$1.txt" 2>&1
         RC=$?; LAST=$(tail -1 "$B/$1.txt" | tr -d '\r')
         [ $RC = 0 ] || grep FAIL "$B/$1.txt" | head -5 | sed 's/^/  /'
         result $1 $RC "$LAST" ;;
@@ -1185,12 +1826,24 @@ RULES
         RC=$?; LAST=$(tail -1 "$B/$1.txt" | tr -d '\r')
         [ $RC = 0 ] || head -6 "$B/$1.txt"
         result $1 $RC "$LAST" ;;
+    earlydepth)
+        # which draws the early depth probe gives the chip's early test (source/platform/3ds/earlydepth_rule.h), against a
+        # model of the chip, and with each part of the rule left out
+        cc earlydepth -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/earlydepth_check.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run earlydepth; result $1 $RC "$LAST" ;;
     keymix)
         # the switch mixer (source/core/keymix.h, keymix.c) against stand-ins for the switches and the renderer, and the
         # extra work for the render job (extrawork.h, extrawork.c)
         cc keymix -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/keymix_check.c $LM ||
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run keymix; result $1 $RC "$LAST" ;;
+    pins_from_trace)
+        # the tool that writes pins for the tier rules from the block trace of a recording (docs/design/threaded-tier.md): a
+        # forged trace beside a forged table of a generated set, with a block that ran too seldom and one that is known
+        "${SA_PYTHON:-python}" -I tools/recomp/pins_from_trace.py --selftest > "$B/$1.txt" 2>&1
+        RC=$?
+        result $1 $RC "$(tail -1 "$B/$1.txt" | tr -d '\r')" ;;
     keymix_tool|keymix_price)
         # the tool that reads a mixed run (tools/reports/keymix.py) finds savings planted in an invented run, and the price
         # of work on another core (keymix_price); its patterns are the mixer's (the checks print the folds of the same words)
@@ -1273,13 +1926,14 @@ RULES
     esac
 }
 
-L=$B/lanes
 if [ -n "$ONE" ]; then
     check "$ONE" > "$L/$ONE.part" 2>&1
     echo "$FAILS" > "$L/$ONE.fails"
     mv "$L/$ONE.part" "$L/$ONE.txt"
     exit 0
 fi
+# a folder for each run: checks that outlive a run that was stopped end in their own folder, never in the next run's
+L=$B/lanes.$$
 rm -rf "$L"; mkdir -p "$L" || exit 1
 export CLANG="$CL"
 SPLIT= ; REST=
@@ -1289,7 +1943,7 @@ for c in ${*:-$ALL}; do
     *) REST="$REST $c" ;;
     esac
 done
-lane() { [ -z "$2" ] || printf '%s\n' $2 | xargs -P "$1" -n 1 sh "tests/${0##*/}" -j "$JOBS" --one; }
+lane() { [ -z "$2" ] || printf '%s\n' $2 | xargs -P "$1" -n 1 sh "tests/${0##*/}" -j "$JOBS" --lanes "$L" --one; }
 { lane 1 "$SPLIT"; lane "$JOBS" "$REST"; touch "$L/end"; } &
 for c in ${*:-$ALL}; do
     while [ ! -f "$L/$c.txt" ] && [ ! -f "$L/end" ]; do sleep 0.3; done
@@ -1297,4 +1951,5 @@ for c in ${*:-$ALL}; do
     else result "$c" 1 "ended without a result ($(tail -1 "$L/$c.part" 2>/dev/null))"; fi
 done
 wait
+rm -rf "$L"
 exit $FAILS

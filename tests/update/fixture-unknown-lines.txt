@@ -5,4 +5,4 @@ game sarecomp3ds-3d 0.3.2 37650000 de5bddfdea920de275c9b161acddf6433e05a79765d6b
 note a line of a kind this copy does not know
 channel x y z
 end
-sig k1 UguFvf6IjtrDFfa1aX28+oWBg+Fv7XpbuNtbEbKeUn8aqVIPp8L8DLAE/okBy2dTb+BNPpW+k+fvT8661cm7DQ==
+sig k1 ydq0UBdg6+3vaLUoLSAsSXlkhpM2RtG/K0XoEo1BUNM/sNNBi3Axe47bzHNmjYyxVRiU8U1u5Z9+siU6uJvxCw==

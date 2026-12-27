@@ -69,7 +69,14 @@ Written with request number 0: lives refill; upgrades (`warp_upgrades.c`) at a l
 (`WARP_UPG_ONCE`) or, in the app, from the first warp on once the save file is closed (`WARP_UPG_WARPED`,
 `warp_set_file_open`), without Big's lures. "Tails follows Sonic"
 (`warp_set_tails`, `tails_follows`, Off in the app): with it off the machine writes the game's "no follower" word
-(`SA_V_NO_FOLLOWER`) at every level start, a word the save never includes. Attract demos get no warps and no assists.
+(`SA_V_NO_FOLLOWER`) at every level start, a word the save never includes. "Reset rings at bosses"
+(`warp_set_boss_rings`, `boss_rings`, Off by default): the game's level load puts the ring count to 0 for the action
+stages, Twinkle Circuit and Sand Hill, and leaves it for the bosses (levels 15 to 25); with the setting on the machine
+writes 0 for a boss too, at the first boundary after that load (level state 4, no player yet). It writes once a level
+start and only over the count the player brought: rings a boss gives itself (Super Sonic's 50), rings of the fight and
+an act change inside a boss stay as they are, and after a death the game has written the 0 itself. The gate `boss-rings`
+shows that a boss entered with rings then runs, field for field, as the Dreamcast game entered with none. Attract demos
+get no warps and no assists.
 
 ## Doors
 

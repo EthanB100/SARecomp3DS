@@ -844,7 +844,7 @@ def candidate_files(listing):
     return out
 
 
-EXTRACT_INDEX = "extract_index.txt"  # work/files: name lba size sha1-of-the-raw-file per cached file
+EXTRACT_INDEX = "extract_index.txt"  # work/files: name lba size sha1-of-the-unpacker-and-the-raw-file per cached file
 # A disc file name that may become a file in work/files: ISO9660 d-characters, one dot, the code files' endings. A
 # name with a folder, a drive or ".." (a crafted image) never reaches the file system.
 DISC_NAME = re.compile(r"[A-Z0-9_]{1,31}\.(?:PRS|BIN)")
@@ -855,7 +855,8 @@ def extract(gdi, work):
     """The candidate code files, decompressed, in work/files (cached). A cached
     file is reused only if the disc still has it at the same LBA, with the same
     size and raw content (work/files/extract_index.txt): a --work folder made
-    from another disc (a mod) is re-extracted, never analysed stale."""
+    from another disc (a mod) is re-extracted, never analysed stale. So is one
+    that another prs.py unpacked."""
     fdir = os.path.join(work, "files")
     os.makedirs(fdir, exist_ok=True)
     try:
@@ -870,6 +871,8 @@ def extract(gdi, work):
             w = l.split()
             if len(w) == 4:
                 index[w[0]] = (int(w[1]), int(w[2]), w[3])
+    with open(prs.__file__, "rb") as f:
+        unpacker = hashlib.sha1(f.read())
     got, changed = [], []
     real_fdir = os.path.realpath(fdir)
     for lba, size, path in candidate_files(files):
@@ -879,7 +882,9 @@ def extract(gdi, work):
             print("skipped: %r is not a plain disc file name (A-Z, 0-9, _; .PRS or .BIN)" % path)
             continue
         raw = track.read(lba, size)
-        key = (lba, size, hashlib.sha1(raw).hexdigest())
+        h = unpacker.copy()
+        h.update(raw)
+        key = (lba, size, h.hexdigest())
         if not os.path.exists(dst) or index.get(b) != key:
             if os.path.exists(dst):
                 changed.append(b)
@@ -890,7 +895,7 @@ def extract(gdi, work):
             index[b] = key
         got.append(b)
     if changed:
-        print("disc changed: re-extracting %d cached files (%s%s)" % (len(changed), ", ".join(changed[:5]),
+        print("disc or unpacker changed: re-extracting %d cached files (%s%s)" % (len(changed), ", ".join(changed[:5]),
                                                                        ", ..." if len(changed) > 5 else ""))
     with open(ipath + ".tmp", "w") as f:
         for b in sorted(index):

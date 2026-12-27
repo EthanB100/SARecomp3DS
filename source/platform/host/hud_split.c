@@ -1244,13 +1244,12 @@ void hud_split_hook(const PvrFrame *f) {
         if ((!nh && !pic) || !g_bot_hud) /* as on the 3DS: fades are copied only over a HUD (or the menu picture); else `dark` */
             memset(g_fl, 0, np < g_fl_cap ? np : g_fl_cap);
         int nq = build_underlay(fr);
-        g_nxq = pvr_hud_field_rings(f->frame_id, g_xq); /* the extra sprites, as pvr_c3d.c's hud_extra */
+        g_nxq = g_bot_hud ? pvr_hud_field_rings(f->frame_id, g_xq) : 0; /* the extra sprites, as pvr_c3d.c's hud_extra */
         u32 texid;
         s32 mx, my;
         if (bottom_bar_marker(stage_progress(), &texid, &mx, &my) &&
             pvr_hud_sprite(texid, (f32)mx, (f32)my, 32.0f, 32.0f, &g_xq[g_nxq]))
             g_nxq++;
-        if (!g_bot_hud) g_nxq = 0;
         g_pvr_soft_underlay = g_under;
         render_part(f, 1);
         g_pvr_soft_underlay = NULL;

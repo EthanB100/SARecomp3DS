@@ -10,14 +10,19 @@ What is missing, what is open, and where help is welcome.
 - A player of a published version reported that the last fight, Perfect Chaos, now and then stood still for a few
   seconds at a time. In the project's own fights it never did, and what made it stand still for that player is not
   found.
+- The opening film stopped for good once, in the hardware test (New 3DS XL, 2026-12-26; one of more than 70 starts of
+  that film in the logs). Two ways in which a film can stop like that were found in the code and are closed; whether it
+  was one of them is not known.
+- On the title screen in 3D the logo's shadow does not fit the logo ([design/stereo-3d.md](design/stereo-3d.md), "The
+  menus").
 - As Tails in Casinopolis the sound breaks up.
 - Speed Highway's turning panels make a loud, harsh sound.
 - A few stray bright pixels show around leaves (the cut-out drawing, `tcut`).
 
 ## Missing or approximate
 
-- Rendering ([design/rendering.md](design/rendering.md)): modifier volumes (shadows), vertex fog, user tile clips,
-  render to texture, bump maps, per-vertex offset colour (drawn as brightness only), mip levels below 8x8.
+- Rendering ([design/rendering.md](design/rendering.md)): user tile clips, bump maps, mip levels below 8x8. Modifier
+  volumes, vertex fog and render to texture are not built, because the game never uses them.
 - Sound ([design/sound.md](design/sound.md)): the AICA's DSP effects, LFO and filter. Release tails are short.
   Sound-effect banks the game loaded before the RAM snapshot are missing until a stage loads its own.
 - Of the Last Story only Perfect Chaos can be reached by Warp (two cutscenes, 3 minutes 54 seconds at full speed, which

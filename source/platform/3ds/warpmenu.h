@@ -42,13 +42,20 @@ int warpmenu_question(u32 frame);
  * same key rules, one row (OK). -1: not shown; else WM_RESUME or WM_APT_EXIT. Nothing in the hardware test (its log
  * says it: "s3d: ... guard"). */
 int warpmenu_s3d_notice(u32 frame);
+/* The longer list of what is new, for the update page's row that opens it: the row's name, the list's title, its notes. */
+typedef struct WarpMenuNotes {
+    const char *row, *title;
+    const char *const *text;
+    int n;
+} WarpMenuNotes;
 /* The update check's page "A new version is out" (update.c update_slot): its texts given, one row (ok_text) or two
  * (ok_text preselected, then ok2_text: Not now and Update now, step 2), the question's key rules (shown Q_SHOWN_MIN
  * vblanks before A counts, keys seen released first, HOME and the lid serviced, the watchdog beaten, a key held 10 s
- * gives up). *ok: 0 none, 1 the first row, 2 the second. -1: not shown (no Menu drawing); else WM_RESUME or
+ * gives up). notes (or NULL): one more row at the end, which opens the longer list; B goes back from there with nothing
+ * chosen. *ok: 0 none, 1 the first row, 2 the second. -1: not shown (no Menu drawing); else WM_RESUME or
  * WM_APT_EXIT. Play apps only (SETTINGS_ON). */
 int warpmenu_update_page(u32 frame, const char *title, const char *p1, const char *p2, const char *p3,
-                         const char *ok_text, const char *ok2_text, int *ok);
+                         const char *ok_text, const char *ok2_text, const WarpMenuNotes *notes, int *ok);
 /* The bullet the update page's points start with: the system font's U+2022, or "-" without it. */
 const char *warpmenu_bullet(void);
 /* Update now's page (update.c step 2): starts it (update_install_begin) and shows it to its end. in_menu: called from

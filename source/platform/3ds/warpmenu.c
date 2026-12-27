@@ -191,11 +191,11 @@ static int count_targets(int ch, int cat) {
 /* ---- pages ---------------------------------------------------------------------------------- */
 
 enum { P_MAIN, P_WARP, P_LEVELS, P_ACTS, P_CONFIRM, P_WARN, P_SETTINGS, P_SET_GROUP, P_SET_RESET, P_QUESTION,
-       P_UPDATE, P_S3D_NOTICE, P_UPD_ASK };
+       P_UPDATE, P_S3D_NOTICE, P_UPD_ASK, P_NOTES };
 enum {
     IT_CANCEL, IT_CHAR, IT_CAT, IT_LIVES, IT_LEVEL, IT_ACT, IT_WARP, IT_WARP_YES, IT_BACK,
     IT_SETTINGS, IT_GROUP, IT_RESET, IT_SET, IT_INFO, IT_RESET_YES, IT_ANSWER, IT_WARPS, IT_UPD_ROW, IT_UPD_YES,
-    IT_CHECK_NOW
+    IT_CHECK_NOW, IT_NOTES
 };
 
 /* The page before the session's first warp (P_WARN, after "Warp now"): the save file is closed for the session at
@@ -503,10 +503,13 @@ static const SRow k_rows[] = {
      "Stretched fills the top screen; 4:3 keeps the Dreamcast's shape between black bars. Applies at the next start."},
     /* this row's help ends in a sentence of the 3D rule above (settings_help, s3d_help_ssaa) */
     {G_PICTURE, SK_SSAA, "Supersampling", OPT(o_off_on), "Smoother edges on the top screen; busy scenes run slower."},
+    /* only where this console can show the game in 3D (row_hidden): elsewhere the page has no such row */
+    {G_PICTURE, SK_STEREO_STRONG, "Stronger 3D", OPT(o_off_on),
+     "A deeper 3D effect while the 3D slider is up. It can strain your eyes more. Applies when you resume."},
     {G_PICTURE, SK_TEXT_FILTER, "Smooth text", OPT(o_on_off),
      "Subtitles and hint windows drawn smooth, or with sharp pixels. Shows when you resume."},
     {G_PICTURE, SK_MIPS, "Distant textures", OPT(o_mips),
-     "Smooth: far away, the game's own smaller textures. Sharp: always the full texture. Applies at the next start."},
+     "Smooth: far away, smaller copies of the textures. Sharp: always the full texture. Applies at the next start."},
     /* this page has 8 rows: under a help band of two lines they fit, under three the list scrolls (the band's
      * sizes below); the Pictures help is the longest, keep the others short */
     {G_HUD, SK_HUD, "HUD", OPT(o_hud), "Where the HUD is drawn. Shows when you resume."},
@@ -533,6 +536,12 @@ static const SRow k_rows[] = {
     {G_GAME, SK_TAILS_FOLLOWS, "Tails follows Sonic", OPT(o_off_on),
      "Off: Tails does not run behind Sonic in most stages, which makes busy stages faster. He stays in the story. On: "
      "as in the original game. Applies at the next stage start."},
+    /* the warp machine writes the ring count 0 at a boss's level start (playwarp.c data_cmd_boss_rings): live, it
+     * acts at the next one. Super Sonic's 50 are the boss program's own, given later (warp.c boss_rings_step); the
+     * fights between two characters (Sonic against Knuckles, ...) take place in the fields and are no boss levels */
+    {G_GAME, SK_BOSS_RINGS, "Reset rings at bosses", OPT(o_off_on),
+     "Off: you keep your rings when you go to a boss, as on the Dreamcast. On: a boss starts with 0 rings; Super Sonic "
+     "still gets his 50, and fights between two characters do not change. Applies at the next boss."},
     /* hwsys.c reads video= before the boot: the game picks its mode once, at its video init (main.c, "Video mode") */
     {G_GAME, SK_VIDEO, "Video mode", OPT(o_video),
      "60 Hz: up to 30 pictures a second in play. 50 Hz: the game's European mode, up to 25, motion less even; it "
@@ -550,6 +559,9 @@ static const SRow k_rows[] = {
     {G_LOG, KEY_INFO, "Log file", NULL, 0, NULL},
 };
 #define NROWS ((int)(sizeof k_rows / sizeof k_rows[0]))
+/* a row that this console has no use for is not in its page, nor in a "N changed" count: Stronger 3D where a start cannot
+ * show 3D (a 2DS, a model that could not be read, 3D stopped for good by the guard) */
+static int row_hidden(const SRow *r) { return r->key == SK_STEREO_STRONG && !pvr_c3d_console_3d(); }
 /* a row's apply kind: its key's (the Log file row, information only, has none: next start) */
 static int row_when(const SRow *r) { return r->key >= 0 ? settings_apply(r->key) : W_NEXT; }
 
@@ -680,10 +692,15 @@ static void live_apply(int key, int v) {
     case SK_BOTTOM_FPS: bottom_c3d_set_fps(v); break;     /* sets g_cfg.bottom_fps and redraws the bottom screen */
     case SK_AUDIO_GAIN_DB: audio_set_gain_db(v); break;   /* one atomic store of the limiter's gain */
     case SK_BUTTONS: g_cfg.buttons = v; break;            /* map_buttons reads it every field */
+    case SK_STEREO_STRONG: g_cfg.stereo_strong = v; break; /* the next STARTRENDER asks (pvr_c3d.c s3d_cull_xpad) */
     case SK_KEEP_SPEED: g_cfg.keep_speed = v; break;      /* main.c gives it to the lag step's policy every field */
     case SK_TAILS_FOLLOWS:                                /* the warp machine, from the next level start (logged) */
         g_cfg.tails_follows = v;
         data_cmd_tails(M.frame, v);
+        break;
+    case SK_BOSS_RINGS:                                   /* the same, from the next boss's level start (logged) */
+        g_cfg.boss_rings = v;
+        data_cmd_boss_rings(M.frame, v);
         break;
     default: break;                                       /* next start, or the gauge at the close */
     }
@@ -733,8 +750,9 @@ static const SRow *row_of_key(int key) {
     return NULL;
 }
 
-/* Reset to config.txt: every key but log leaves the file; the live rows get config.txt's values through their
- * setters (the HUD too, even if the touch cycled it), the gauge at the close, the rest at the next start. */
+/* Reset to config.txt: every key but log and sound_output (no row) leaves the file; the live rows get config.txt's
+ * values through their setters (the HUD too, even if the touch cycled it), the gauge at the close, the rest at the next
+ * start. */
 static void settings_reset(void) {
     int was[SK_COUNT], old[SK_COUNT];
     for (int k = 0; k < SK_COUNT; k++) {
@@ -797,7 +815,7 @@ static void settings_close(int ret) {
 static int group_changed(int g) {
     int changed = 0;
     for (int i = 0; i < NROWS; i++)
-        if (k_rows[i].grp == g && k_rows[i].key >= 0 && !(k_rows[i].key == SK_RECORD && !log_wanted()))
+        if (k_rows[i].grp == g && k_rows[i].key >= 0 && !(k_rows[i].key == SK_RECORD && !log_wanted()) && !row_hidden(&k_rows[i]))
             changed += row_changed(&k_rows[i]); /* a recording row that says "needs the log" shows no gold */
     return changed;
 }
@@ -827,7 +845,7 @@ static void build_group(Item *it, int *n, int g) {
     Item *x;
     for (int i = 0; i < NROWS; i++) {
         const SRow *r = &k_rows[i];
-        if (r->grp != g) continue;
+        if (r->grp != g || row_hidden(r)) continue;
         if (r->key == KEY_INFO) { /* the file the wanted log writes (from the next start, if that is when it changes) */
             if ((x = add(it, n, IT_INFO, i, 0, r->label)))
                 snprintf(x->value, sizeof x->value, "%s", log_wanted() ? "log.txt" : "none");
@@ -935,6 +953,7 @@ static const char k_q3[] = "Your choice takes effect the next time you start the
 static const char k_qfail[] = "Could not save the answer (SD card). You will be asked again.";
 /* The update check's page (warpmenu_update_page): title, three paragraphs and the row, update.c's texts */
 static const char *g_upd_txt[6]; /* [5]: a second row (Update now), or NULL */
+static const WarpMenuNotes *g_upd_notes; /* the longer list behind its last row (P_NOTES), or NULL: no such row */
 /* The Menu's page "Update to %v" (P_UPD_ASK, from the row of the same name): update.c's texts, made when it opens:
  * title, three paragraphs, Not now, Update now */
 static char g_ask[6][UPD_TEXT_MAX];
@@ -1060,7 +1079,9 @@ static int build_items(Item *it) {
     case P_UPDATE:
         add(it, &n, IT_ANSWER, 0, 1, g_upd_txt[4] ? g_upd_txt[4] : "OK");
         if (g_upd_txt[5]) add(it, &n, IT_ANSWER, 1, 1, g_upd_txt[5]);
+        if (g_upd_notes && (x = add(it, &n, IT_NOTES, 0, 1, g_upd_notes->row))) x->adj = ADJ_OPEN;
         break;
+    case P_NOTES: break; /* a page of text without rows */
     case P_UPD_ASK:
         add(it, &n, IT_BACK, 0, 1, g_ask[4]);
         add(it, &n, IT_UPD_YES, 0, 1, g_ask[5]);
@@ -1090,39 +1111,48 @@ static int step_sel(const Item *it, int n, int sel, int dir) {
 
 static float baseline_in(float y, float h, float scale) { return floorf(y + h * 0.5f + bottom_ui_cap_height(scale) * 0.5f + 0.5f); }
 
-/* Greedy word wrap from baseline y; returns the baseline below the last line. draw 0: measures only. A '\n' ends a
- * line where it stands (the update check's "Last check" line under its help). */
-static float wrap_text(float x, float y, float maxw, const char *s, float sc, u32 col, int draw) {
-    float lh = floorf(bottom_ui_line_height(sc) * 0.92f + 0.5f);
-    char line[160];
-    while (*s) {
-        size_t best = 0, i = 0;
-        while (1) {
-            while (s[i] && s[i] != ' ' && s[i] != '\n') i++;
-            if (i >= sizeof line) break;
-            memcpy(line, s, i);
-            line[i] = 0;
-            if (best && bottom_ui_measure(line, sc) > maxw) break;
-            best = i;
-            if (!s[i] || s[i] == '\n') break;
-            i++;
-        }
-        if (!best) {
-            size_t k = strcspn(s, "\n");
-            best = k < sizeof line - 1 ? k : sizeof line - 1;
-        }
-        if (best > 1 && strcspn(s, " \n") >= best) { /* one word wider than the line (a point from the notice may
-                                                        be one): cut it where it fits, at a whole UTF-8 sequence */
-            memcpy(line, s, best);
-            line[best] = 0;
-            while (best > 1 && bottom_ui_measure(line, sc) > maxw) {
-                do best--;
-                while (best > 1 && ((unsigned char)s[best] & 0xC0) == 0x80);
-                line[best] = 0;
-            }
-        }
+static float line_pitch(float sc) { return floorf(bottom_ui_line_height(sc) * 0.92f + 0.5f); }
+
+/* The greedy word wrap's next line of s, at most maxw wide, into line[160]; returns its bytes. A '\n' ends a line where
+ * it stands (the update check's "Last check" line under its help). */
+static size_t wrap_line(const char *s, float maxw, float sc, char *line) {
+    const size_t cap = 160;
+    size_t best = 0, i = 0;
+    while (1) {
+        while (s[i] && s[i] != ' ' && s[i] != '\n') i++;
+        if (i >= cap) break;
+        memcpy(line, s, i);
+        line[i] = 0;
+        if (best && bottom_ui_measure(line, sc) > maxw) break;
+        best = i;
+        if (!s[i] || s[i] == '\n') break;
+        i++;
+    }
+    if (!best) {
+        size_t k = strcspn(s, "\n");
+        best = k < cap - 1 ? k : cap - 1;
+    }
+    if (best > 1 && strcspn(s, " \n") >= best) { /* one word wider than the line (a point from the notice may be one):
+                                                    cut it where it fits, at a whole UTF-8 sequence */
         memcpy(line, s, best);
         line[best] = 0;
+        while (best > 1 && bottom_ui_measure(line, sc) > maxw) {
+            do best--;
+            while (best > 1 && ((unsigned char)s[best] & 0xC0) == 0x80);
+            line[best] = 0;
+        }
+    }
+    memcpy(line, s, best);
+    line[best] = 0;
+    return best;
+}
+
+/* The text wrapped from baseline y; returns the baseline below the last line. draw 0: measures only. */
+static float wrap_text(float x, float y, float maxw, const char *s, float sc, u32 col, int draw) {
+    const float lh = line_pitch(sc);
+    char line[160];
+    while (*s) {
+        size_t best = wrap_line(s, maxw, sc, line);
         if (draw && best) bottom_ui_text(x, y, line, sc, col, 0);
         y += lh;
         s += best;
@@ -1210,9 +1240,18 @@ static void where_text(char *s, size_t n) {
     snprintf(s, n, "Paused in %s%s", t, (mode == 4 || mode == 5) && sa_rd32(SA_V_DEMO) ? " (title demo)" : "");
 }
 
-static void draw_items(const Item *it, int n, float y0, float y1) {
+/* The scroll bar beside a list from y0 on, h high: `shown` of `all` in view, `above` of them out of view above. */
+static void draw_scroll(float y0, float h, float above, float shown, float all) {
+    float th = h * shown / all, ty = y0 + h * above / all;
+    if (ty > y0 + h - th) ty = y0 + h - th;
+    bottom_ui_rect(SW - 8.0f, y0 + 1.0f, SW - 6.0f, y0 + h - 1.0f, 0xFFFFFF26u, 0xFFFFFF26u);
+    bottom_ui_rect(SW - 9.0f, ty + 1.0f, SW - 5.0f, ty + th - 1.0f, 0xC8D6F0C0u, 0xC8D6F0C0u);
+}
+
+/* The rows of a page from y0 to y1, each rh high. */
+static void draw_rows(const Item *it, int n, float y0, float y1, float rh) {
     Page *p = page();
-    int vis = (int)((y1 - y0) / ROW_H);
+    int vis = (int)((y1 - y0) / rh);
     if (vis < 1) vis = 1;
     if (p->sel < p->top) p->top = p->sel;
     if (p->sel >= p->top + vis) p->top = p->sel - vis + 1;
@@ -1221,11 +1260,11 @@ static void draw_items(const Item *it, int n, float y0, float y1) {
     float right = scroll ? VALUE_X - 6.0f : VALUE_X, bar_x1 = scroll ? SW - 12.0f : SW - 6.0f;
     for (int i = p->top; i < n && i < p->top + vis; i++) {
         const Item *x = &it[i];
-        float y = y0 + (float)(i - p->top) * ROW_H, b = baseline_in(y, ROW_H, SC_ROW);
+        float y = y0 + (float)(i - p->top) * rh, b = baseline_in(y, rh, SC_ROW);
         int sel = i == p->sel && x->enabled;
         if (sel) {
-            bottom_ui_rect(6.0f, y + 1.0f, bar_x1, y + ROW_H - 1.0f, C_SEL_T, C_SEL_B);
-            bottom_ui_rect(6.0f, y + 1.0f, 9.0f, y + ROW_H - 1.0f, C_ACCENT, C_ACCENT);
+            bottom_ui_rect(6.0f, y + 1.0f, bar_x1, y + rh - 1.0f, C_SEL_T, C_SEL_B);
+            bottom_ui_rect(6.0f, y + 1.0f, 9.0f, y + rh - 1.0f, C_ACCENT, C_ACCENT);
         }
         u32 col = !x->enabled ? C_OFF : sel ? C_WHITE : C_TEXT;
         bottom_ui_text(ROW_X, b, x->label, SC_ROW, col, 0);
@@ -1243,12 +1282,9 @@ static void draw_items(const Item *it, int n, float y0, float y1) {
         if (x->value[0]) vx -= bottom_ui_text(vx, b, x->value, SC_NOTE, !x->enabled ? C_OFF : sel ? C_WHITE : x->vcol, 2);
         if (arrows && (x->adj & ADJ_L)) bottom_ui_text(vx - 3.0f, b, g_sym.lt, SC_SMALL, C_ACCENT, 2);
     }
-    if (scroll) { /* track and thumb */
-        float h = (float)vis * ROW_H, th = h * (float)vis / (float)n, ty = y0 + h * (float)p->top / (float)n;
-        bottom_ui_rect(SW - 8.0f, y0 + 1.0f, SW - 6.0f, y0 + h - 1.0f, 0xFFFFFF26u, 0xFFFFFF26u);
-        bottom_ui_rect(SW - 9.0f, ty + 1.0f, SW - 5.0f, ty + th - 1.0f, 0xC8D6F0C0u, 0xC8D6F0C0u);
-    }
+    if (scroll) draw_scroll(y0, (float)vis * rh, (float)p->top, (float)vis, (float)n);
 }
+static void draw_items(const Item *it, int n, float y0, float y1) { draw_rows(it, n, y0, y1, ROW_H); }
 
 /* A band of text under the title (state, notice or help); returns the y the list starts at. */
 static float top_band(const char *s1, u32 c1, const char *s2, u32 c2) {
@@ -1258,36 +1294,76 @@ static float top_band(const char *s1, u32 c1, const char *s2, u32 c2) {
     return yb - 6.0f;
 }
 
-/* Three paragraphs above two rows (the question, the warp page) in the largest of three sizes that leaves room for
- * the rows; last_small: the third paragraph at most SC_SMALL and dim (the question's), else as the others. */
-/* The size draw_paras uses (*sc), and 1 when the paragraphs fit above the rows at one of the three sizes; 0: not
- * even at the smallest, which is then drawn anyway (into the rows). */
-static int paras_size(const char *p1, const char *p2, const char *p3, int last_small, float *sc) {
-    float y0 = LIST_Y0 + 1.0f + bottom_ui_cap_height(SC_NOTE) + 3.0f, rows = LIST_Y1 - 2.0f * ROW_H;
+/* Three paragraphs above two rows (the question, the warp page) or three (the update page with "What's new") in the
+ * largest of three sizes that leaves room for the rows; last_small: the third paragraph at most SC_SMALL and dim (the
+ * question's), else as the others. */
+/* The size draw_paras uses (*sc), where the paragraphs end at it (*end), and 1 when they fit above the rows at one of
+ * the three sizes; 0: not even at the smallest, which is then drawn anyway (draw_paras says what gives way). Above three
+ * rows the gap before an empty third paragraph is not counted: on a console four points of one line need it. */
+static int paras_size(const char *p1, const char *p2, const char *p3, int last_small, int nrows, float *sc, float *end) {
+    float y0 = LIST_Y0 + 1.0f + bottom_ui_cap_height(SC_NOTE) + 3.0f, rows = LIST_Y1 - (float)nrows * ROW_H;
     static const float sizes[3] = {SC_NOTE, SC_SMALL, 0.42f};
-    *sc = sizes[2];
     for (int i = 0; i < 3; i++) {
         float s3 = last_small && sizes[i] > SC_SMALL ? SC_SMALL : sizes[i];
-        float lh3 = floorf(bottom_ui_line_height(s3) * 0.92f + 0.5f);
         float y = wrap_text(14.0f, y0, SW - 28.0f, p1, sizes[i], 0, 0) + 4.0f;
-        y = wrap_text(14.0f, y, SW - 28.0f, p2, sizes[i], 0, 0) + 4.0f;
+        y = wrap_text(14.0f, y, SW - 28.0f, p2, sizes[i], 0, 0) + (nrows > 2 && !p3[0] ? 0.0f : 4.0f);
         y = wrap_text(14.0f, y, SW - 28.0f, p3, s3, 0, 0);
-        if (y - lh3 + 3.0f <= rows) { /* the last baseline and its descenders above the rows */
-            *sc = sizes[i];
-            return 1;
-        }
+        *sc = sizes[i];
+        *end = y - line_pitch(s3) + 3.0f; /* the last baseline and its descenders */
+        if (*end <= rows) return 1;
     }
     return 0;
 }
 
-static void draw_paras(const char *p1, const char *p2, const char *p3, int last_small) {
-    float y0 = LIST_Y0 + 1.0f + bottom_ui_cap_height(SC_NOTE) + 3.0f, sc;
-    paras_size(p1, p2, p3, last_small, &sc);
+/* Returns the height the rows below may have: ROW_H; above three rows less, when the paragraphs that fitted above two
+ * need the room even in the smallest text (warpmenu_update_page trims the points for two rows). So the third row makes
+ * the text smaller, then the rows closer, and never costs a point. */
+static float draw_paras(const char *p1, const char *p2, const char *p3, int last_small, int nrows) {
+    float y0 = LIST_Y0 + 1.0f + bottom_ui_cap_height(SC_NOTE) + 3.0f, sc, end;
+    const int fit = paras_size(p1, p2, p3, last_small, nrows, &sc, &end);
     float s3 = last_small && sc > SC_SMALL ? SC_SMALL : sc;
     float y = text_wrap(14.0f, y0, SW - 28.0f, p1, sc, C_TEXT) + 4.0f;
     y = text_wrap(14.0f, y, SW - 28.0f, p2, sc, C_TEXT) + 4.0f;
     text_wrap(14.0f, y, SW - 28.0f, p3, s3, last_small ? C_DIM : C_TEXT);
+    if (fit || nrows < 3) return ROW_H;
+    const float rh = floorf((LIST_Y1 - end) / (float)nrows);
+    return rh < 12.0f ? 12.0f : rh; /* 12: what is left by paragraphs that just fit above two rows */
 }
+
+#if SETTINGS_ON
+/* The longer list (P_NOTES) from its line `top` on, as far as the page has room: each note after a bullet, its further
+ * lines set in under the first, a little air between two notes. *above: the height of the lines above `top`, *all: the
+ * whole list's (the scroll bar). Returns 1 while lines are left below the page. draw 0: measures only. */
+static int notes_lines(int top, int draw, float *above, float *all) {
+    const float lh = line_pitch(SC_NOTE), air = 4.0f, y0 = LIST_Y0 + 1.0f + bottom_ui_cap_height(SC_NOTE) + 3.0f;
+    const char *bullet = warpmenu_bullet();
+    const float in = bottom_ui_measure(bullet, SC_NOTE) + bottom_ui_measure(" ", SC_NOTE);
+    float y = 0.0f;
+    int k = 0, more = 0;
+    *above = 0.0f;
+    for (int i = 0; i < g_upd_notes->n; i++) {
+        const char *s = g_upd_notes->text[i];
+        if (i) y += air;
+        for (int first = 1; *s; first = 0, k++, y += lh) {
+            char line[160];
+            size_t b = wrap_line(s, SW - 28.0f - in, SC_NOTE, line);
+            if (k == top) *above = y;
+            if (k >= top) {
+                const float yb = y0 + y - *above;
+                if (yb + 3.0f > LIST_Y1) more = 1; /* the baseline and its descenders */
+                else if (draw) {
+                    if (first) bottom_ui_text(14.0f, yb, bullet, SC_NOTE, C_TEXT, 0);
+                    bottom_ui_text(14.0f + in, yb, line, SC_NOTE, C_TEXT, 0);
+                }
+            }
+            s += b;
+            while (*s == ' ') s++;
+        }
+    }
+    *all = y;
+    return more;
+}
+#endif
 
 static void draw_page(const Item *it, int n) {
     Page *p = page();
@@ -1374,7 +1450,7 @@ static void draw_page(const Item *it, int n) {
     }
     case P_WARN: /* no character name, as the Settings pages and the question */
         draw_chrome(k_warn_title, NULL, 0);
-        draw_paras(k_warn1, k_warn2, k_warn3, 0);
+        draw_paras(k_warn1, k_warn2, k_warn3, 0, 2);
         draw_items(it, n, LIST_Y1 - 2.0f * ROW_H, LIST_Y1);
         draw_hints("Choose", "Back", NULL);
         break;
@@ -1414,41 +1490,53 @@ static void draw_page(const Item *it, int n) {
                   have_cfg() ? "Every setting changed here, at this start or an earlier one, goes back to config.txt's "
                                "value. Your Session log choice "
                                "stays: it is your answer. Live settings change at once (Tails follows Sonic at the "
-                               "next stage start), the others at the next start."
+                               "next stage start, Reset rings at bosses at the next boss), the others at the next "
+                               "start."
                              : "Every setting changed here, at this start or an earlier one, goes back to its default. "
                                "Your Session log choice stays: it "
                                "is your answer. Live settings change at once (Tails follows Sonic at the next stage "
-                               "start), the others at the next start.",
+                               "start, Reset rings at bosses at the next boss), the others at the next start.",
                   SC_NOTE, C_TEXT);
         draw_items(it, n, 170.0f, LIST_Y1);
         draw_hints("Choose", "Back", NULL);
         break;
     case P_QUESTION:
         draw_chrome("Help improve the game?", NULL, 0);
-        draw_paras(k_q1, k_q2, k_q3, 1);
+        draw_paras(k_q1, k_q2, k_q3, 1, 2);
         if (M.qfail)
             text_wrap(14.0f, LIST_Y1 - 2.0f * ROW_H + bottom_ui_cap_height(SC_NOTE) + 3.0f, SW - 28.0f, k_qfail, SC_NOTE,
                       C_BAD);
         draw_items(it, n, LIST_Y1 - 2.0f * ROW_H, LIST_Y1);
         draw_hints(M.qfail ? "Go on" : "Choose", NULL, NULL);
         break;
-    case P_UPDATE:
+    case P_UPDATE: {
         draw_chrome(g_upd_txt[0] ? g_upd_txt[0] : "", NULL, 0);
-        draw_paras(g_upd_txt[1] ? g_upd_txt[1] : "", g_upd_txt[2] ? g_upd_txt[2] : "", g_upd_txt[3] ? g_upd_txt[3] : "",
-                   1);
-        draw_items(it, n, LIST_Y1 - (float)n * ROW_H, LIST_Y1);
+        const float rh = draw_paras(g_upd_txt[1] ? g_upd_txt[1] : "", g_upd_txt[2] ? g_upd_txt[2] : "",
+                                    g_upd_txt[3] ? g_upd_txt[3] : "", 1, n > 2 ? n : 2);
+        draw_rows(it, n, LIST_Y1 - (float)n * rh, LIST_Y1, rh);
         draw_hints(n > 1 ? "Choose" : "Go on", NULL, NULL);
         break;
+    }
+    case P_NOTES: {
+        float above, all;
+        const float h = LIST_Y1 - LIST_Y0;
+        draw_chrome(g_upd_notes->title, NULL, 0);
+        const int longer = notes_lines(p->top, 1, &above, &all) || p->top;
+        /* in view: from the first line's top to the last baseline's descenders, notes_lines' own bound (a little less than h) */
+        if (longer) draw_scroll(LIST_Y0, h, above, h - 7.0f - bottom_ui_cap_height(SC_NOTE) + line_pitch(SC_NOTE), all);
+        draw_hints(NULL, "Back", longer ? "Up, Down: scroll" : NULL);
+        break;
+    }
     case P_UPD_ASK:
         draw_chrome(g_ask[0], NULL, 0);
-        draw_paras(g_ask[1], g_ask[2], g_ask[3], 0);
+        draw_paras(g_ask[1], g_ask[2], g_ask[3], 0, 2);
         draw_items(it, n, LIST_Y1 - 2.0f * ROW_H, LIST_Y1);
         draw_hints("Choose", "Back", NULL);
         break;
     case P_S3D_NOTICE:
         draw_chrome(k_s3d_title, NULL, 0);
         draw_paras(pvr_c3d_stereo_stop_lasts() ? k_s3d1 : k_s3d1o, pvr_c3d_stereo_stop_lasts() ? k_s3d2 : k_s3d2o, k_s3d3,
-                   1);
+                   1, 2);
         draw_items(it, n, LIST_Y1 - ROW_H, LIST_Y1);
         draw_hints("Go on", NULL, NULL);
         break;
@@ -1993,13 +2081,13 @@ typedef struct {
 } PageFit;
 static int page_fits(const char *p1, void *ctx) {
     const PageFit *f = ctx;
-    float sc;
-    return paras_size(p1, f->p2 ? f->p2 : "", f->p3 ? f->p3 : "", 1, &sc);
+    float sc, end;
+    return paras_size(p1, f->p2 ? f->p2 : "", f->p3 ? f->p3 : "", 1, 2, &sc, &end);
 }
 #endif
 
 int warpmenu_update_page(u32 frame, const char *title, const char *p1, const char *p2, const char *p3,
-                         const char *ok_text, const char *ok2_text, int *ok) {
+                         const char *ok_text, const char *ok2_text, const WarpMenuNotes *notes, int *ok) {
     *ok = 0;
 #if SETTINGS_ON
     if (!g_ok || !bottom_ui_system_font()) return -1;
@@ -2007,8 +2095,9 @@ int warpmenu_update_page(u32 frame, const char *title, const char *p1, const cha
     memset(&M, 0, sizeof M);
     M.frame = frame;
     M.st[0].kind = P_UPDATE;
-    /* the points that do not fit above the rows even at the smallest size are left out, the last first (the tool
-     * bounds them, the console's own font decides): the page never runs into its rows */
+    /* the points that do not fit above two rows even at the smallest size are left out, the last first (the tool
+     * bounds them, the console's own font decides): the page never runs into its rows. A third row, What's new, costs
+     * none (draw_paras) */
     static char p1_fit[UPD_TEXT_MAX];
     snprintf(p1_fit, sizeof p1_fit, "%s", p1 ? p1 : "");
     PageFit pf = {p2, p3};
@@ -2020,6 +2109,7 @@ int warpmenu_update_page(u32 frame, const char *title, const char *p1, const cha
     g_upd_txt[3] = p3;
     g_upd_txt[4] = ok_text;
     g_upd_txt[5] = ok2_text;
+    g_upd_notes = notes && notes->n > 0 ? notes : NULL;
     g_hw_menu = 1; /* the watchdog's menu rule, as in the paused menu */
     g_hw_phase = PH_MENU;
     hidSetRepeatParameters(18, 5);
@@ -2044,11 +2134,23 @@ int warpmenu_update_page(u32 frame, const char *title, const char *p1, const cha
             Item it[MAX_ITEMS];
             int n = build_items(it);
             u32 rep = hidKeysDownRepeat();
-            if (rep & KEY_UP) M.st[0].sel = step_sel(it, n, M.st[0].sel, -1);
-            if (rep & KEY_DOWN) M.st[0].sel = step_sel(it, n, M.st[0].sel, 1);
-            if (hidKeysDown() & KEY_A) {
-                *ok = 1 + (n > 1 ? M.st[0].sel : 0); /* 1: the first row (Not now, or OK); 2: Update now */
-                break;
+            Page *p = page();
+            if (p->kind == P_NOTES) { /* What's new: Up and Down scroll by a line, B goes back to the prompt */
+                float above, all;
+                if ((rep & KEY_UP) && p->top) p->top--;
+                if ((rep & KEY_DOWN) && notes_lines(p->top, 0, &above, &all)) p->top++;
+                if (hidKeysDown() & KEY_B) M.depth--;
+            } else {
+                if (rep & KEY_UP) p->sel = step_sel(it, n, p->sel, -1);
+                if (rep & KEY_DOWN) p->sel = step_sel(it, n, p->sel, 1);
+                if (hidKeysDown() & KEY_A) {
+                    if (it[p->sel].id != IT_NOTES) {
+                        *ok = 1 + it[p->sel].arg; /* 1: the first row (Not now, or OK); 2: Update now */
+                        break;
+                    }
+                    hwlog_printf("update: page: What's new opened (%d notes)\n", notes->n);
+                    push(P_NOTES);
+                }
             }
         }
         if (!armed) M.st[0].sel = 0; /* the first row (Not now) until the keys count */
@@ -2065,6 +2167,7 @@ int warpmenu_update_page(u32 frame, const char *title, const char *p1, const cha
     g_hw_menu = 0;
     g_hw_phase = ph;
     for (int i = 0; i < 6; i++) g_upd_txt[i] = NULL; /* the caller's buffers end with its call */
+    g_upd_notes = NULL;
     return ret;
 #else
     (void)frame;
@@ -2074,6 +2177,7 @@ int warpmenu_update_page(u32 frame, const char *title, const char *p1, const cha
     (void)p3;
     (void)ok_text;
     (void)ok2_text;
+    (void)notes;
     return -1;
 #endif
 }
@@ -2226,7 +2330,7 @@ void warpmenu_badge(u32 frame) {
         col = 0xFFC34DFFu;
     }
 #if SETTINGS_ON
-    /* the update check's note ("Version 0.5.1 is out: see the Menu"), once a session, 6 s: only on a quiet line (never
+    /* the update check's note ("Version 0.5.2 is out: see the Menu"), once a session, 6 s: only on a quiet line (never
      * over a red line, any warp's line, a save note, or the scene skip's hint and note); it waits for such a moment,
      * and its 6 s start then */
     else if (!s[0]) {

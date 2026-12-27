@@ -158,14 +158,17 @@ static void fast_log_line(const char *line) { hwlog_printf("%s\n", line); }
 /* Bottom-screen messages. The log is the complete record: every message
  * also goes there. say() is informational and follows the one switch
  * g_cfg.console (config console=0); shout() is for fatal errors and the end
- * of a run, which always show. colour: 0, 31 red, 32 green, 33 yellow. */
+ * of a run, which always show. colour: 0, 31 red, 32 green, 33 yellow. The
+ * library's plain red is half as bright (0x8000, hard to read on black), so
+ * red asks for its bright one (0xF800) with the bold flag, which changes
+ * nothing else of the letters. */
 static void ui_msg(int always, int colour, const char *fmt, va_list ap) {
     char buf[384];
     int n = vsnprintf(buf, sizeof buf, fmt, ap);
     if (n <= 0) return;
     if ((always || g_cfg.console) && con_live()) {
         consoleSelect(&g_console);
-        if (colour) printf("\x1b[%dm%s\x1b[0m", colour, buf);
+        if (colour) printf("\x1b[%d%sm%s\x1b[0m", colour, colour == 31 ? ";1" : "", buf);
         else fputs(buf, stdout);
         gfxFlushBuffers();
     }
@@ -360,6 +363,13 @@ static void wait_exit(void) {
     }
 }
 
+/* The copy of the disc on the card is cut off or damaged (core gameid.h): what to do about it; the log has the technical line. */
+static void disc_copy_page(int copy) {
+    if (copy == GAMEID_COPY_CUT) shout(31, "The copy of your disc on the SD card is\nnot complete.\n");
+    else shout(31, "The copy of your disc on the SD card\nseems to be damaged or not complete.\n");
+    shout(0, "Copy the .gdi and all of its tracks to\nthe SD card again.\n");
+}
+
 /* The first start's progress (cold_make_file calls it after every emulated field): the share done, by the
  * instruction count the preparation stops at. The HOME Menu keeps working; 0 ends the preparation when the app
  * is being closed. */
@@ -545,6 +555,9 @@ static void console_restore(void) {
     console_open();
     g_con_mode = CON_BOOT;
 }
+#if HWTEST
+static void early_say(const char *line) { shout(0, "%s", line); } /* the early depth probe's progress */
+#endif
 
 static double now_s(void) { return (svcGetSystemTick() - g_hw_t0) / (double)SYSCLOCK_ARM11; }
 
@@ -604,7 +617,30 @@ static void aica_thread_fn(void *arg) {
 static LightEvent g_mv_ev;
 static volatile int g_mv_quit;
 static int g_mv_prev_pct = -1; /* the limit mv_busy replaced when it raised it (-1: not raised by it) */
-static void mv_kick(void) { LightEvent_Signal(&g_mv_ev); }
+static volatile int g_mv_awake;   /* the worker, for the hang report: 0 asleep, 1 at the queue; and since when */
+static volatile u64 g_mv_since;
+#if HWTEST
+/* Config movie_lose=PICTURE,KICKS (the hardware test only): from that picture on so many kicks are lost as the console's
+ * system might lose them: the event says "signalled" and nobody is woken. The film must go on all the same. */
+static int mv_lose(void) {
+    u32 queued, done, begun, helped;
+    movie_native_queue(&queued, &done, &begun, &helped);
+    if (g_cfg.movie_lose_n <= 0 || queued <= (u32)g_cfg.movie_lose_at) return 0;
+    g_cfg.movie_lose_n--;
+    hwlog_printf("movie: movie_lose: the kick for picture %lu is lost on purpose (worker %s), %d to go\n",
+                 (unsigned long)(queued - 1u), g_mv_awake ? "awake" : "asleep", g_cfg.movie_lose_n);
+    __sync_synchronize();
+    g_mv_ev.state = 0; /* a one-shot event's "signalled" (LightEvent_Signal writes the same, then calls the system) */
+    return 1;
+}
+#endif
+static void mv_kick(void) {
+    LightEvent_Clear(&g_mv_ev); /* a signal is given only to a clear event: after one lost wake-up every later kick would do nothing */
+#if HWTEST
+    if (mv_lose()) return;
+#endif
+    LightEvent_Signal(&g_mv_ev);
+}
 static void mv_wait(void) { svcSleepThread(200000); } /* a fence: 0.2 ms steps while the worker finishes */
 static void mv_busy(int on, u32 field) {
     u32 before = 0, after = 0;
@@ -642,12 +678,23 @@ static void mv_busy(int on, u32 field) {
 static void mv_thread_fn(void *arg) {
     (void)arg;
     while (!g_mv_quit) {
-        LightEvent_Wait(&g_mv_ev);
+        g_mv_since = svcGetSystemTick();
+        g_mv_awake = 0;
+        LightEvent_Wait(&g_mv_ev); /* no time limit: the emulation helps itself (core movie_native.c mn_wait_done) */
+        g_mv_since = svcGetSystemTick();
+        g_mv_awake = 1;
         mn_worker_run();
     }
 }
 static u64 mv_clock_us(void) { return (u64)((double)svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000.0)); }
 static int g_mv_core = -1; /* the movie worker's core (-1: none; the thread-cores line) */
+void hw_movie_diag(MovieWorkerDiag *d) { /* for the hang report (the watchdog's thread) */
+    d->on = g_mv_core >= 0;
+    movie_native_queue(&d->queued, &d->done, &d->begun, &d->helped);
+    d->signalled = g_mv_ev.state == 0;
+    d->awake = (u32)g_mv_awake;
+    d->since_ms = (u32)((svcGetSystemTick() - g_mv_since) / (SYSCLOCK_ARM11 / 1000));
+}
 static Thread start_movie_worker(int snd_core) {
     g_mn_clock_us = mv_clock_us;
     const int mode = g_cfg.movie_decode; /* 0 game, 1 sync, 2 ahead */
@@ -701,6 +748,8 @@ static void stop_movie_worker(Thread th) {
     movie_native_fence_all();
     if (!th) return;
     g_mv_quit = 1;
+    __sync_synchronize(); /* before the signal: with an older one still waiting LightEvent_Signal returns at once, without a
+                           * barrier, and the worker could take that one, not see g_mv_quit yet and sleep for good */
     LightEvent_Signal(&g_mv_ev);
     if (R_SUCCEEDED(threadJoin(th, 2000000000ULL))) threadFree(th);
     g_movie_native = MN_SYNC;
@@ -796,6 +845,7 @@ static Thread start_sound(int *core_out) {
             if (!audio_ok()) fast_audio_clock_fallback("no DSP (ndsp did not start)");
             else if (!g_fast) fast_audio_clock_fallback("the fast runtime is off");
             else {
+                if (!g_cfg.audio_runs) aica_set_quiet(3);
                 aica_rt_set(1);
                 audio_rt_enable();
                 g_snd_rt = 1;
@@ -824,7 +874,10 @@ typedef struct { volatile s32 core, go; } DiscTry;
 static DiscTry g_disc_try[2];
 static LightEvent g_disc_work_ev, g_disc_done_ev;
 /* Timed, as snd_park: hle.c's loops look again after a timeout, so a lost signal costs 50 / 20 ms at most. */
-static void disc_park(void) { LightEvent_WaitTimeout(&g_disc_work_ev, 50000000LL); }
+static void disc_park(void) {
+    g_core1_beat[C1_DISC]++;
+    LightEvent_WaitTimeout(&g_disc_work_ev, 50000000LL);
+}
 static void disc_kick(void) { LightEvent_Signal(&g_disc_work_ev); }
 static void disc_wait(void) { LightEvent_WaitTimeout(&g_disc_done_ev, 20000000LL); }
 static void disc_done(void) { LightEvent_Signal(&g_disc_done_ev); }
@@ -1153,10 +1206,15 @@ static void skip_input(DcInput *in, u32 held) {
 #endif
 }
 #endif
+/* Room for the lines of a switch that a replay repeats (a skip, the lag step, 60 fps), or the switch waits for a later field.
+ * Only a recording is replayed: in any other session the game does not wait for a log that takes no more (a full card). */
+static int log_takes(u32 n) {
+    return !g_cfg.record || hwlog_room(n);
+}
 static void skip_boundary(u32 fr) { /* after the warp machine's writes of boundary fr */
     SkipCpu c = {g_cpu.pc, g_cpu.r[15], g_cpu.gbr, g_cpu.mach, g_cpu.macl, g_cpu.fr[12], g_cpu.fr[13], g_cpu.fr[14],
                  g_cpu.fr[15]};
-    sceneskip_boundary(fr, &c, vmu_sd_closed(), warp_busy(), hwlog_room(1024));
+    sceneskip_boundary(fr, &c, vmu_sd_closed(), warp_busy(), log_takes(1024));
     const SkipStats *k = sceneskip_stats();
     g_crash_skip[0] = k->last_frame;
     g_crash_skip[1] = (u32)k->last_kind << 16 | ((u32)k->last_ev & 0xFFFFu);
@@ -1655,6 +1713,27 @@ static void boot_step_ends(const char *done) {
     g_boot_t = svcGetSystemTick();
 }
 
+#if SETTINGS_ON
+/* The player chose Stereo or Mono in the game's own Options (the core has seen the game write it into the console's flash,
+ * which ends with the app): into settings.txt at once, between two fields as a save on the memory card. When the card
+ * cannot be written the choice holds until the app closes, and the next save of the Menu's Settings tries again. */
+static void sound_output_keep(u32 fr) {
+    const int now = dc_sound_output();
+    if (LIKELY(now == g_cfg.sound_output)) return;
+    g_cfg.sound_output = now;
+    settings_set(SK_SOUND_OUTPUT, now);
+    if (!settings_dirty()) return;
+    const u64 t0 = svcGetSystemTick();
+    g_hw_beat++;
+    settings_save(fr); /* logs its result */
+    g_hw_beat++;
+    const u64 dt = svcGetSystemTick() - t0;
+    g_hw_excl += dt;
+    hwlog_printf("sound: frame %lu output %s kept in settings.txt took %.1f ms\n", (unsigned long)fr, now ? "mono" : "stereo",
+                 dt / TICKS_PER_MS);
+}
+#endif
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     g_hw_t0 = svcGetSystemTick();
@@ -1839,11 +1918,19 @@ int main(int argc, char **argv) {
                      st == COLD_WRITTEN ? "written" : st == COLD_IN_MEMORY ? "not written (kept in memory)" : "FAILED",
                      (svcGetSystemTick() - t0) / TICKS_PER_MS, (unsigned)fnv, (unsigned)GAMEID_COLD_FNV);
         if (st == COLD_FAILED || st == COLD_MISMATCH || st == COLD_NO_MEMORY) {
-            if (st == COLD_FAILED) {
+            char why[sizeof g_dc_last]; /* the reason as of now: the look at the copy logs lines of its own */
+            memcpy(why, g_dc_last, sizeof why);
+            const int copy = st == COLD_FAILED ? gameid_copy(gdi) : GAMEID_COPY_UNKNOWN;
+            if (copy != GAMEID_COPY_UNKNOWN) {
+                disc_copy_page(copy);
+                if (copy == GAMEID_COPY_DAMAGED && g_cfg.disc_check)
+                    shout(0, "A modified disc cannot be prepared:\nstart once with the unmodified disc.\n");
+                hwlog_printf("error: the game could not be prepared from the disc\n");
+            } else if (st == COLD_FAILED) {
                 shout(31, "The game could not be prepared from\nthis disc - %s\n", see_log());
                 /* the disc layer's or the boot file's own reason (a missing track, a bad .gdi line), as dc_boot's
                  * failure shows it */
-                if (g_dc_last[0]) shout(0, "%s%s", g_dc_last, g_dc_last[strlen(g_dc_last) - 1] == '\n' ? "" : "\n");
+                if (why[0]) shout(0, "%s%s", why, why[strlen(why) - 1] == '\n' ? "" : "\n");
                 shout(0, "It needs the European Sonic Adventure,\ncopied whole (the .gdi and its tracks).\n");
                 hwlog_printf("error: the game could not be prepared from the disc\n");
             } else if (st == COLD_NO_MEMORY) {
@@ -1852,6 +1939,9 @@ int main(int argc, char **argv) {
             } else { /* the disc's boot files passed: not blamed; the prepare: lines say which MiB differs */
                 shout(31, "The game could not be prepared on\nthis console - %s\n", see_log());
                 shout(0, "The disc's boot files passed their\nchecks.\n");
+                /* a question: another file of the disc may be changed (a mod) or damaged, or this console computed
+                 * something differently; nothing here can tell which (disc_check=0 says its own sentence below) */
+                if (g_cfg.disc_check) shout(0, "Is your disc modified? Then start once\nwith the unmodified disc.\n");
                 hwlog_printf("error: the disc's boot files passed their checks, but the image prepared here is not the "
                              "expected one\n");
             }
@@ -1889,9 +1979,12 @@ int main(int argc, char **argv) {
         g_boot_step = NULL;
         hwlog_printf("boot: ms a step: %s\n", g_boot_line);
         if (!ok) {
-            shout(31, "Boot failed - %s\n", see_log());
-            /* the core's last word on it (shown even with console=0) */
-            if (g_dc_last[0]) shout(0, "%s%s", g_dc_last, g_dc_last[strlen(g_dc_last) - 1] == '\n' ? "" : "\n");
+            if (gameid_copy_cut()) disc_copy_page(GAMEID_COPY_CUT);
+            else {
+                shout(31, "Boot failed - %s\n", see_log());
+                /* the core's last word on it (shown even with console=0) */
+                if (g_dc_last[0]) shout(0, "%s%s", g_dc_last, g_dc_last[strlen(g_dc_last) - 1] == '\n' ? "" : "\n");
+            }
             hwlog_printf("error: dc_boot failed\n");
             aptUnhook(&g_apt_cookie);
             hwlog_close();
@@ -1992,6 +2085,23 @@ int main(int argc, char **argv) {
         hwlog_printf("sys: video mode %d config %d replay %s\n", video, g_cfg.video,
                      !replaying ? "-" : g_rep_video ? "recorded" : "none-recorded(old log: 50)");
         say(0, "Video: %s\n", video == 60 ? "60 Hz (the game's NTSC mode)" : "50 Hz (the game's PAL mode)");
+        /* Sound Output of the game's own Options (config sound_output, core dc_hw.h): as the player left it; a replay
+         * starts as its session did (its "sound: output" line, this one; a log from before it: stereo) */
+        const int mono = replaying ? g_rl.have_sound && g_rl.sound : g_cfg.sound_output;
+        dc_set_sound_output(mono);
+        hwlog_printf("sound: output %s\n", mono ? "mono" : "stereo");
+        if (replaying) hwlog_printf("sys: sound output %d config %d replay %s\n", mono, g_cfg.sound_output,
+                                    g_rl.have_sound ? "recorded" : "none-recorded(0)");
+        /* The controller bus's list (config busword, core dc_hw.h g_busword): on, but a replay reads it as its session did
+         * (its "maple: busword on|off" line; a log from before the rule: off), unless a file names the key. The first line
+         * is the log's own state, for its replay */
+        const int bus_rec = g_rl.have_busword ? g_rl.busword : -1;
+        g_busword = replog_trifar_state(g_cfg.busword, replaying, bus_rec, 1);
+        hwlog_printf("maple: busword %s\n", g_busword ? "on" : "off");
+        hwlog_printf("sys: busword %d config %d replay %s%s\n", g_busword, g_cfg.busword,
+                     !replaying ? "-" : bus_rec < 0 ? "none-recorded(0)" : bus_rec ? "recorded(1)" : "recorded(0)",
+                     replaying && g_busword != (bus_rec > 0)
+                         ? ": not as recorded: checkpoints after the first use of the memory card may differ" : "");
         /* The 60 fps option (config fps60=, core fps60.h): a replay runs in its session's mode (its
          * "fps60: mode" line; a log from before the option: 0) and feeds back mode 2's logged wishes. */
         int f60 = replaying ? (g_rl.have_fps60 ? g_rl.fps60_mode : 0) : g_cfg.fps60;
@@ -2232,9 +2342,10 @@ int main(int argc, char **argv) {
     if (g_con_mode == CON_HUD && bottom_ui_init()) {
         ui_up = 1;
         warpmenu_init();
-        /* the tails setting (Settings "Tails follows Sonic", config tails_follows): a replay keeps the game's
-         * behaviour in the machine (-1: the recording's poke: lines make its writes) */
-        data_session_start(replaying ? -1 : g_cfg.tails_follows);
+        /* the tails setting (Settings "Tails follows Sonic", config tails_follows) and the boss rings setting (Settings
+         * "Reset rings at bosses", config boss_rings): a replay keeps the game's behaviour in the machine (-1: the
+         * recording's poke: lines make its writes) */
+        data_session_start(replaying ? -1 : g_cfg.tails_follows, replaying ? -1 : g_cfg.boss_rings);
         /* a warp as another character ends a story movie of its opening (warp.h warp_set_movie_end): only where the
          * scene skip is live (the play app's own sessions), as the PC runner only with its skip; a replay takes the
          * recording's input and its skip records, and the benchmark build has no live skip to take the press */
@@ -2488,7 +2599,7 @@ int main(int argc, char **argv) {
             if (replaying) replog_fps60_wants(&g_rl, fr, fps60_want);
             /* A change of the wish happens only on a field whose lines the log can take (the want line is what
              * a replay repeats); otherwise it waits for a later field. */
-            else if (g_fps60_pol.want != fps60_wanted() && hwlog_room(512)) {
+            else if (g_fps60_pol.want != fps60_wanted() && log_takes(512)) {
                 const Fps60Policy *pp = &g_fps60_pol;
                 const Fps60Scene *sc = pp->si >= 0 ? &pp->sc[pp->si] : NULL;
                 /* why (wall time; the want line itself is the core's) */
@@ -2503,7 +2614,7 @@ int main(int argc, char **argv) {
                 fps60_want(fr, pp->want);
             }
         }
-        if (g_lag_late && g_cfg.keep_speed && hwlog_room(512)) { /* the row turned On: arm the step before this field */
+        if (g_lag_late && g_cfg.keep_speed && log_takes(512)) { /* the row turned On: arm the step before this field */
             u32 fr = (u32)dc_stats()->frames;
             g_lag_late = 0; /* one try (another game version: "code other", never armed) */
             int le = lagstep_init(g_lag_rule);
@@ -2520,7 +2631,7 @@ int main(int argc, char **argv) {
                     hwlog_printf("sys: lag policy frame %lu %s\n", (unsigned long)fr, g_lag_pol.why);
                 /* as fps60's: a change only on a field whose lines the log can take (the want line is what a replay
                  * repeats) */
-                if (g_lag_pol.want != lagstep_wanted() && hwlog_room(512)) {
+                if (g_lag_pol.want != lagstep_wanted() && log_takes(512)) {
                     const LagPolicy *lp = &g_lag_pol;
                     hwlog_printf("sys: lag policy frame %lu %s pred2 %.2f pred3 %.2f budgets %.2f %.2f ratio %.3f"
                                  " min %lu ups %lu downs %lu flips %lu clears %lu scene %lu.%lu\n",
@@ -2588,6 +2699,11 @@ int main(int argc, char **argv) {
                 break;
             }
 #endif
+        }
+        if (hle_left()) { /* A+B+X+Y+START on the title screen: to the Dreamcast's own menu (hle.h); here the app closes */
+            hwlog_printf("exit: frame %lu: the game left for the console's menu\n", (unsigned long)fr);
+            end_reason = "left";
+            break;
         }
         u32 flags = flags_next;
         flags_next = 0;
@@ -2951,6 +3067,8 @@ int main(int argc, char **argv) {
                              (unsigned long)(g_bot_why_tex - l_bwt), (unsigned long)(g_bot_why_frog - l_bwf),
                              (unsigned long)(g_bot_skip - l_bsk), (double)(g_frog_ticks - l_frog) / tms / secs);
                 pvr_c3d_sharp_line(s->frames);
+                pvr_c3d_made_line(s->frames);
+                pvr_c3d_ofs_line(s->frames);
                 l_bwf = g_bot_why_frog;
                 l_frog = g_frog_ticks;
                 l_bwd = g_bot_why_dirty;
@@ -3298,6 +3416,9 @@ int main(int argc, char **argv) {
         }
         if (g_flushes != l_flushes) { flags_next |= F_FLUSH; l_flushes = g_flushes; }
         vmu_sd_frame(fr); /* saves (VMU file) between frames, excluded */
+#if SETTINGS_ON
+        sound_output_keep(fr); /* the same for the game's own Sound Output */
+#endif
 
         /* ---- screenshots: captured at the next present ---- */
         if (RUNDIRS && !shot_pending) {
@@ -3321,6 +3442,7 @@ int main(int argc, char **argv) {
     g_hw_phase = done ? PH_DONE : PH_EXIT;
     vmu_sd_flush(g_hw_frame, 0, 1); /* a finished save only: one cut short is logged, not written */
 #if SETTINGS_ON
+    sound_output_keep(g_hw_frame); /* a choice made in the last field */
     update_pause(); /* update.txt, if an answer that came in play changed it; the worker is left alone (hwsys.c's
                        __libctru_exit keeps its memory mapped until the process ends) */
 #endif
@@ -3328,6 +3450,9 @@ int main(int argc, char **argv) {
     /* stereo 3D: the guard's "trying" taken back (or made "ok") before any screen says it is safe to power off (DONE,
      * or the memory guard's stop); the exit's call (pvr_c3d_exit) then finds nothing to do */
     pvr_c3d_stereo_withdraw();
+#if HWTEST
+    int chip_stopped = 0; /* by the early depth probe */
+#endif
     u32 fps60_bad = 0; /* a replay: the 60 fps option's switches made elsewhere or not made (host: datarun_close) */
     u32 lag_bad = 0;   /* a replay: the lag step's decision lines made elsewhere or not made */
     {
@@ -3398,10 +3523,23 @@ int main(int argc, char **argv) {
         hwlog_printf("c3d: end mips %d: %lu mip-mapped decodes with %llu lower-level texels, %lu decodes in all\n", g_cfg.mips,
                      (unsigned long)g_tex_mip_decodes, (unsigned long long)g_tex_mip_texels, (unsigned long)g_tex_decodes);
         if (BENCH_FRAMES) bench_frames_line(g_hw_frame);
+#if HWTEST
+        if (done && g_cfg.earlydepth) { /* the early depth probe, last: whatever it does, the run's log is on the card */
+            hwlog_flush_all();
+            console_restore();
+            shout(0, "The run is over. Now the early depth\nprobe: the top screen shows test\npictures for about a minute. Wait for\n"
+                     "DONE. If nothing new comes for a whole\nminute, hold POWER until it is off.\n\n");
+            chip_stopped = pvr_c3d_early_depth(early_say) < 0;
+        }
+#endif
         if (done) hwlog_printf("DONE - safe to power off\n");
         hwlog_flush_all(); /* on the card before the screen says DONE */
     }
     if (done) {
+#if HWTEST
+        if (chip_stopped) consoleClear(); /* the console is there already, and console_restore waits for the chip */
+        else
+#endif
         console_restore(); /* the bottom screen is the console again, cleared */
         shout(32, "DONE - safe to power off\n\n");
         shout(0, "Frame %lu, hashes ok %lu bad %lu\n", (unsigned long)g_hw_frame, (unsigned long)g_hash_ok,
@@ -3421,6 +3559,17 @@ int main(int argc, char **argv) {
         shout(0, "Copy this run folder to the PC (or all\nof sdmc:%s).\nAfter a crash, copy this app's Luma\n"
                  "dump too: the crash_dump_*.dmp of that\ntime in sdmc:/luma/dumps/arm11/, not\nthe whole folder.\n\n",
               RUN_BASE);
+#if HWTEST
+        if (chip_stopped) { /* HOME and START need the chip too */
+            shout(31, "The early depth probe has stopped the\ngraphics chip (the log says where). Hold\nPOWER until the console is off.\n");
+            hwlog_flush_all();
+            static char regs[720];
+            pvr_c3d_gpu_regs(regs, sizeof regs); /* last: it may block while the chip is stuck */
+            hwlog_printf("gpu: %s", regs);
+            hwlog_flush_all();
+            for (;;) svcSleepThread(1000000000LL);
+        }
+#endif
         shout(0, "START exits.\n");
         hwlog_flush_all();
         while (aptMainLoop()) {

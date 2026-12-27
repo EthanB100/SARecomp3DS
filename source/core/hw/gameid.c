@@ -48,6 +48,8 @@ static struct {
     int dir_state;                  /* 0 skipped, 1 resynced */
     u32 changed;
     const char *first;              /* 1ST_READ.BIN: stock|moved|record-differs|content-differs|unchecked */
+    u32 volume;                     /* the disc's length in sectors by its own header, 0 = no header */
+    char cut[160];                  /* the first thing the copy of the disc does not hold, "" = it is whole */
 } g_id;
 
 static char g_line[224];
@@ -165,6 +167,42 @@ static int disc_ipbin(int mode) {
     return 1;
 }
 
+/* ---- is the copy whole? ----------------------------------------------------
+ *
+ * A copy that broke off (the card was full or pulled out) is refused at every start; without this the game waits for ever for
+ * a file behind the cut. The rule must never refuse a disc that works, so it looks for the files, wherever they lie, and not
+ * at the track's length: a rebuilt disc may be longer or shorter than the original. Not whole means that the track files end
+ * before one of these does, or that it was never written (gd_unwritten):
+ *   - the disc's header, the root directory, 1ST_READ.BIN (the last file of the original disc, so it finds every cut there);
+ *   - /SONICAD or a file of the game's table in it, unless the header says that the track has its full length: then the
+ *     directory is odd, not the copy (disc_resync).
+ * A length other than the header's is a line in the log, no more. */
+static int copy_holds(const char *what, u32 lba, u32 size) {
+    if (gd_holds(lba + 150, size)) return 1;
+    if (!g_id.cut[0])
+        snprintf(g_id.cut, sizeof g_id.cut, "%.34s (lba %u, %u bytes) is not whole in the track files (%u sectors in the "
+                 "data track)", what, (unsigned)lba, (unsigned)size, (unsigned)gd_track_sectors(IP_FAD));
+    return 0;
+}
+
+static void disc_header(void) {
+    u8 pvd[2048];
+    u32 rl, rsz;
+    g_id.volume = 0;
+    if (!copy_holds("the disc's header", IP_FAD - 150, 17 * 2048) || !gd_iso_root(&rl, &rsz)) return;
+    copy_holds("the root directory", rl, rsz);
+    gd_read_sectors(IP_FAD + 16, 1, pvd);
+    memcpy(&g_id.volume, pvd + 80, 4);
+    const u32 n = gd_track_sectors(IP_FAD);
+    if (g_id.volume != n)
+        dc_log("disc: the data track has %u sectors, the disc's header says %u\n", (unsigned)n, (unsigned)g_id.volume);
+}
+
+static void disc_cut(int mode) {
+    dc_log("the copy of the disc is not complete: %s. Copy the .gdi and all of its tracks again%s\n", g_id.cut,
+           mode ? "" : " (check 0: booting anyway)");
+}
+
 /* ---- SONICAD resync ------------------------------------------------------- */
 
 /* A name as the game's table compares it: no ";1", no trailing '.',
@@ -194,6 +232,7 @@ typedef struct {
     u8 *seen;
     u32 changed, missing, extra;
     u32 first_slot, first_size; /* the first changed slot and its old size */
+    u32 cut, cut_slot;     /* files that are not whole on this copy, the first one's slot */
     u32 afs_slot;          /* slot of ADX_FILE, ~0 if none */
 } Resync;
 #define HT_SIZE 8192u      /* > 2 x TAB_MAX */
@@ -220,6 +259,7 @@ static void resync_rec(Resync *rs, const u8 *rec) {
     u32 lba, size, a = slot_addr((u32)k);
     memcpy(&lba, rec + 2, 4);
     memcpy(&size, rec + 10, 4);
+    if (!gd_holds(lba + 150, size) && !rs->cut++) rs->cut_slot = (u32)k;
     u32 olba = ram32(a), osize = ram32(a + 4);
     if (lba == olba && size == osize) return;
     if (!rs->changed++) { rs->first_slot = (u32)k; rs->first_size = osize; }
@@ -368,6 +408,13 @@ static void disc_resync(void) {
         left -= n;
     }
     g_id.dir = h;
+    const int full = g_id.volume && g_id.volume <= gd_track_sectors(IP_FAD); /* so says the header (copy_holds) */
+    if (!full) copy_holds("/SONICAD", dl, dsz);
+    if (rs.cut) {
+        const u32 a = slot_addr(rs.cut_slot);
+        dc_log("disc: SONICAD %u files are not whole in the tracks (first %s)\n", (unsigned)rs.cut, rs.names[rs.cut_slot]);
+        if (!full) copy_holds(rs.names[rs.cut_slot], ram32(a), ram32(a + 4));
+    }
     for (u32 k = 0; k < rs.n; k++) rs.missing += !rs.seen[k] && rs.names[k][0];
     /* the directory's own entries: the header's FAD, '.', and '..' (the root) */
     u32 moved = 0, o_dl = ram32(TAB_SLOTS), o_dsz = ram32(TAB_SLOTS + 4), o_rl = ram32(TAB_SLOTS + SLOT_SIZE);
@@ -416,14 +463,23 @@ out:
 
 /* ---- 1ST_READ.BIN --------------------------------------------------------- */
 
-static void disc_first_read(int mode) {
-    u32 rl, rsz, lba, size;
+/* Its directory record; the copy of the disc must hold it whole (copy_holds). */
+static int first_read_find(u32 *lba, u32 *size) {
+    u32 rl, rsz;
     int is_dir = 1;
-    if (!gd_iso_root(&rl, &rsz) || !gd_iso_find(rl, rsz, "1ST_READ.BIN", &lba, &size, &is_dir) || is_dir) {
-        g_id.first = "unchecked";
+    if (!gd_iso_root(&rl, &rsz) || !gd_iso_find(rl, rsz, "1ST_READ.BIN", lba, size, &is_dir) || is_dir) {
         dc_log("disc: no 1ST_READ.BIN in the root directory\n");
-        return;
+        return 0;
     }
+    if (copy_holds("1ST_READ.BIN", *lba, *size) && gd_unwritten(*lba + 150, *size / 2048 + (*size % 2048 != 0)) && !g_id.cut[0])
+        snprintf(g_id.cut, sizeof g_id.cut, "1ST_READ.BIN (lba %u, %u bytes) was never written to the track file",
+                 (unsigned)*lba, (unsigned)*size);
+    return 1;
+}
+
+static void disc_first_read(int mode) {
+    u32 lba, size;
+    if (!first_read_find(&lba, &size)) { g_id.first = "unchecked"; return; }
     int rec_ok = lba == GAMEID_1ST_LBA && size == GAMEID_1ST_SIZE;
     if (mode < 2) {
         /* the directory record only */
@@ -463,12 +519,15 @@ static void disc_first_read(int mode) {
 int gameid_disc(void) {
     int mode = gameid_check_mode();
     g_id.first = "unchecked";
+    g_id.cut[0] = 0;
     gd_quiet(1);
     int ok = disc_ipbin(mode);
     if (ok) {
+        disc_header();
         disc_resync();
         disc_first_read(mode);
-    }
+        if (g_id.cut[0] && mode) ok = 0;
+    } else copy_holds("the disc's header", IP_FAD - 150, 2048); /* an empty track file names no release */
     gd_quiet(0);
     char dir[24];
     if (g_id.dir_state && g_id.dir == GAMEID_DIR_FNV && !g_id.changed) snprintf(dir, sizeof dir, "stock");
@@ -481,6 +540,24 @@ int gameid_disc(void) {
     dc_log("game: %s\n", g_line);
     g_replog_game_now = g_line;
     /* a refusal is the boot's last line: the 3DS shows that one under "Boot failed", also with console=0 */
-    if (!ok) disc_wrong(mode);
+    if (g_id.cut[0]) disc_cut(mode);
+    else if (!ok) disc_wrong(mode);
     return ok;
+}
+
+int gameid_copy_cut(void) { return g_id.cut[0] != 0; }
+
+int gameid_copy(const char *gdi_path) {
+    if (!gd_open(gdi_path)) return GAMEID_COPY_UNKNOWN; /* a track file is missing, or the .gdi is damaged */
+    g_id.cut[0] = 0;
+    gd_quiet(1);
+    const int european = disc_ipbin(1);
+    if (european) {
+        u32 lba, size;
+        disc_header();
+        first_read_find(&lba, &size);
+    } else copy_holds("the disc's header", IP_FAD - 150, 2048);
+    gd_quiet(0);
+    if (g_id.cut[0]) disc_cut(1);
+    return g_id.cut[0] ? GAMEID_COPY_CUT : european ? GAMEID_COPY_DAMAGED : GAMEID_COPY_UNKNOWN;
 }

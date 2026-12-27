@@ -10,13 +10,14 @@
  *                    in data).
  *   gameid_disc      after gd_open: IP.BIN (product MK-5100050, version
  *                    V1.003; another area or hardware id is a warning), the
- *                    SONICAD resync, the 1ST_READ.BIN check, the game: line.
+ *                    SONICAD resync, the 1ST_READ.BIN check, whether the
+ *                    copy of the disc is whole, the game: line.
  *                    Its disc reads stay out of the disc counters (gd_quiet).
  *
  * Check modes (gameid_set_check before dc_boot):
  *   0  log only, never refuse;
- *   1  refuse a wrong snapshot or disc; 1ST_READ.BIN's directory record is
- *      compared (the 3DS default);
+ *   1  refuse a wrong snapshot or disc and a copy of the disc that is not
+ *      complete; 1ST_READ.BIN's directory record is compared (the 3DS default);
  *   2  as 1, plus 1ST_READ.BIN's content whenever its size is PAL v1.003's,
  *      wherever it lies (6.7 MB read at boot; the host default). The host
  *      reads SA_DISC_CHECK=0|1|2, the 3DS config.txt's disc_check=0|1|2.
@@ -71,5 +72,12 @@ int  gameid_snapshot(const u32 *file_fnv);  /* file_fnv: the whole image's FNV w
 u32  gameid_file_fnv(void);                 /* the whole image's FNV, after gameid_snapshot */
 int  gameid_known_image(u32 fnv);           /* the whole-image FNV of the prepared image or of the PC installer's snapshot? */
 int  gameid_disc(void);
+/* After gameid_disc: 1 when the copy of the disc is not complete, which refuses the start but with check 0. */
+int  gameid_copy_cut(void);
+/* After a preparation that the disc's boot file ended (coldboot.h COLD_FAILED; the disc is opened again): what is wrong with the
+ * copy. DAMAGED: the European disc and nothing missing, so its boot file is another one (a damaged copy or a modified disc);
+ * UNKNOWN: another release, or a disc that cannot be opened. */
+enum { GAMEID_COPY_UNKNOWN, GAMEID_COPY_CUT, GAMEID_COPY_DAMAGED };
+int  gameid_copy(const char *gdi_path);
 /* The game: line of this boot without "game: " and the newline ("" before gameid_disc). */
 const char *gameid_line(void);

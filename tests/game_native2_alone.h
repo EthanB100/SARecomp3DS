@@ -14,7 +14,7 @@ u64 g_wcf_cells[WCF_NCELL], g_wcf_fam[WCF_NW], g_dn[DN_NB][DN_N];
 unsigned g_dn_b;
 u32 g_dn_hist[4][DN_NB][DN_HMAX + 1], g_dn_hmax[4][DN_NB];
 DnWalk g_dn_walk[4];
-int g_offscreen, g_ta_640;
+int g_offscreen, g_off_wide, g_ta_640;
 NjOut g_nj_out;
 void wcf_env(void) {}
 void wcf_decline(int w, int e, int why, const Sh4 *c, const Sh4 *entry) {}

@@ -540,7 +540,8 @@ void pvr_soft_print_fog(const PvrFrame *f) {
  * moved horizontally by what the 3DS vertex shader adds for its polygon's class (core/video/pvr_s3d.h): the class
  * cls[poly] (polygons at or past ncls: WORLD) picks the eye's vector vec[class], the shift is pvr_s3d_eval(vec, z)
  * in ndc, -200 * px_scale frame pixels per unit (px_scale = the frame's width / the picture's width on the 400-pixel
- * screen: 1.6 stretched). If vz > 0, WORLD vertices with z >= vz do not move (the per-vertex test of the research).
+ * screen: 1.6 stretched). A menu layer's vector also widens it about the picture's middle first (its fourth number,
+ * core/video/pvr_s3d_menu.h). If vz > 0, WORLD vertices with z >= vz do not move (the per-vertex test of the research).
  * The background plane is not moved. VRAM is not touched; pvr_soft_save / pvr_soft_restore keep the normal picture
  * and its depth around it. */
 void pvr_soft_draw_eye_cut(const PvrFrame *f, const f32 (*vec)[4], const u8 *cls, u32 ncls, f32 px_scale, f32 vz,
@@ -613,8 +614,10 @@ void pvr_soft_draw_eye_cut(const PvrFrame *f, const f32 (*vec)[4], const u8 *cls
             }
             if (np) continue;
         }
+        const f32 wide = vec[c][3] != 0.0f ? pvr_s3d_wide(vec[c], (f32)g_w / px_scale) : 0.0f;
         for (int k = 0; k < 3; k++) {
             v[k] = f->verts[t * 3 + k];
+            if (wide != 0.0f) v[k].x = 0.5f * (f32)g_w + (v[k].x - 0.5f * (f32)g_w) * wide;
             if (c == PVR_S3D_WORLD && vz > 0.0f && v[k].z >= vz) continue;
             v[k].x += -200.0f * px_scale * pvr_s3d_eval(vec[c], v[k].z);
         }

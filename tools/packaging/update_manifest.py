@@ -7,12 +7,16 @@ through OpenSSL (`openssl pkeyutl -sign -rawin`), and then runs the C the 3DS ru
 (build/host/update_verify.exe, made by `tests/run.sh update_verify`): it refuses to leave a file that the C does not
 print "OK" for.
 
-    update_manifest.py set NAME VERSION --cia FILE --tag TAG [--point TEXT ...] [--key k1|k2] [--new] [--test]
+    update_manifest.py set NAME VERSION --cia FILE --tag TAG [--point TEXT ...] [--note TEXT ...] [--key k1|k2] [--new]
+                           [--test]
         NAME is sarecomp3ds (the one app since 0.5.0; with --test also sarecomp3ds-3d, the retired separate 3D game,
         whose line in the release manifest stays at 0.2.0 for good: set and withdraw refuse to change it, and every
         rewrite carries it over unchanged). Each --point is one line of what is new, shown as a bullet point on the
         game's page "A new version is out" (docs/design/update-notes.md): at most 4, each 1 to 56 characters of
-        printable ASCII (no space at either end); NAME's earlier points are replaced, the other name's kept. Reads the
+        printable ASCII (no space at either end). Each --note is one entry of the longer list behind that page's row
+        "What's new": at most 12, each 1 to 110 characters of the same kind; versions before 0.5.1 ignore them. NAME's
+        earlier points and notes are replaced, the other name's kept. The whole file may be 4,096 bytes: every installed
+        copy refuses a longer one, so this tool never writes it, and says how long the file is. Reads the
         manifest named by SA_UPDATE_MANIFEST (tools/local.env or the environment), refuses a VERSION not greater than
         that name's line, writes the line with the CIA's size and sha256 and the path TAG/<the CIA's file name>, carries
         the other name's line over unchanged, seq + 1, signs with the key file SA_UPDATE_KEY (k1 unless --key k2) and
@@ -22,7 +26,7 @@ print "OK" for.
         (seq 1, and that .gitattributes): refused when the record has a seq or the folder's git history has the file.
     update_manifest.py withdraw NAME VERSION --cia FILE --tag TAG [--key k1|k2] [--test]
         The line goes back to an earlier, lower VERSION (its published CIA and tag), seq + 1, signed and checked the
-        same way; NAME's points go (they described the withdrawn version). Copies that installed the withdrawn version
+        same way; NAME's points and notes go (they described the withdrawn version). Copies that installed the withdrawn version
         keep it; the others stop being told of it. The withdrawn number stays in the record: a later set must name a
         higher one. With --test (both commands): channel "test" and the test key, for the local test server
         (tools/test/update_server.py) and to try this tool; a release app refuses such a manifest.
@@ -34,7 +38,7 @@ print "OK" for.
         Signs the host checks' fixtures (tests/update/fixture-*.txt) with the test key (build/update-test-key/test.pem;
         the channel word "test", which a release app refuses). Ed25519 is deterministic: signed again with the same
         key they come out byte for byte the same.
-    update_manifest.py test-install --cia FILE [--cia-3d FILE] [--version 0.5.1] [--seq 13] --out PATH
+    update_manifest.py test-install --cia FILE [--cia-3d FILE] [--version 0.5.2] [--seq 13] --out PATH
         A test manifest for Update now (a test build with SA_UPDATE_TEST_INSTALL against update_server.py --cia):
         channel "test", the test key, each game's line naming FILE's real size and SHA-256 under the path
         vVERSION[-3d]/<name>.cia (the server serves --cia at every /download/ path). Serve it with update_server.py
@@ -43,10 +47,10 @@ print "OK" for.
         Makes a new test key pair: the private half in build/update-test-key/test.pem (git-ignored), the public half
         into tests/update/test_key.h. Then test-fixtures must run again.
     update_manifest.py print [--test]   (or: show)
-        Prints the current manifest, what the C says of it, and each game's points.
+        Prints the current manifest, what the C says of it, and each game's points and notes.
     update_manifest.py served FILE [--test]
         The release routine's step 6: FILE (the served manifest-v1.txt, fetched by hand) must be accepted by the C and
-        carry the seq this signer signed last. Prints each game's points.
+        carry the seq this signer signed last. Prints each game's points and notes.
     update_manifest.py current NAME
         Prints the version of NAME's line in the release manifest (empty when it has none), once the C accepts the
         file (tools/packaging/build_cia.sh --release).
@@ -76,8 +80,9 @@ NAMES = ("sarecomp3ds", "sarecomp3ds-3d")
 RETIRED = "sarecomp3ds-3d"  # the separate 3D game of 0.2.0-3d: its release line is never changed again
 MAGIC = "sarecomp3ds-update 1 "
 BODY_MAX = 4096
-POINTS_MAX = 4      # update_core.h UPD_POINTS_MAX: the app keeps at most this many per game
-POINT_MAX = 56      # UPD_POINT_MAX: the longest point the app shows
+# what is new, line kind -> (at most this many per game, the longest text): what the app keeps and shows
+# (update_core.h UPD_POINTS_MAX, UPD_POINT_MAX; UPD_NOTES_MAX, UPD_NOTE_MAX)
+NEWS = {"point": (4, 56), "note": (12, 110)}
 RE_VERSION = re.compile(r"(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})")
 RE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(-3d)?")
 TEST_KEY_PEM = os.path.join(ROOT, "build", "update-test-key", "test.pem")
@@ -125,42 +130,45 @@ def sign(body, pem):
     return sig
 
 
-def check_points(points):
-    """The tool is strict where the app is lenient (it ignores a bad point): every point given must be one the app
-    shows."""
-    if len(points) > POINTS_MAX:
-        die("%d points: at most %d per game (the app shows no more)" % (len(points), POINTS_MAX))
-    for t in points:
-        if not re.fullmatch(r"[\x20-\x7e]{1,%d}" % POINT_MAX, t) or t != t.strip(" "):
-            die("not a point the app shows: %r (1 to %d characters of printable ASCII, no space at either end)"
-                % (t, POINT_MAX))
+def check_news(kind, texts):
+    """The tool is strict where the app is lenient (it ignores a bad line): every point and note given must be one the
+    app shows."""
+    most, longest = NEWS[kind]
+    if len(texts) > most:
+        die("%d %ss: at most %d per game (the app shows no more)" % (len(texts), kind, most))
+    for t in texts:
+        if not re.fullmatch(r"[\x20-\x7e]{1,%d}" % longest, t) or t != t.strip(" "):
+            die("not a %s the app shows: %r (1 to %d characters of printable ASCII, no space at either end)"
+                % (kind, t, longest))
 
 
-def assemble(header_channel, seq, lines, extra=(), key_name="k1", pem=None, points=None):
-    """The manifest's bytes: line 1, seq, the game lines (name -> tokens), each game's point lines (name -> texts),
-    extra lines, end, the sig line."""
+def assemble(header_channel, seq, lines, extra=(), key_name="k1", pem=None, news=None):
+    """The manifest's bytes: line 1, seq, the game lines (name -> tokens), what is new (kind -> name -> texts: each
+    game's point lines, then its note lines), extra lines, end, the sig line."""
     out = [MAGIC + header_channel, "seq %d" % seq]
     for name in NAMES:
         if name in lines:
             out.append("game " + " ".join([name] + list(lines[name])))
-    for name in NAMES:
-        for t in (points or {}).get(name, ()):
-            out.append("point %s %s" % (name, t))
+    for kind in NEWS:
+        for name in NAMES:
+            for t in (news or {}).get(kind, {}).get(name, ()):
+                out.append("%s %s %s" % (kind, name, t))
     out.extend(extra)
     out.append("end")
     body = ("\n".join(out) + "\n").encode("ascii")
     sig = sign(body, pem)
     data = body + ("sig %s %s\n" % (key_name, b64(sig))).encode("ascii")
     if len(data) > BODY_MAX:
-        die("the manifest would be %d bytes, over %d" % (len(data), BODY_MAX))
+        die("the manifest would be %d bytes, over %d: every installed copy would refuse it. Shorten the notes"
+            % (len(data), BODY_MAX))
     return data
 
 
 def parse(data, strict=False):
-    """(channel, seq, {name: tokens after the name}, {name: [point texts]}) of a manifest; a short check only, the C
-    decides. strict (set
-    and withdraw, which rewrite the file): a line kind or a game name this tool does not know stops it, since a
-    rewrite would drop it (a later version of the format may add lines that older copies ignore)."""
+    """(channel, seq, {name: tokens after the name}, {kind: {name: [texts]}}: what is new) of a manifest; a short check
+    only, the C decides. strict (set and withdraw, which rewrite the file): a line kind or a game name this tool does not
+    know stops it, since a rewrite would drop it (a later version of the format may add lines that older copies
+    ignore)."""
     if data.startswith(b"\xef\xbb\xbf"):
         die("the manifest starts with a BOM: something rewrote it; restore it from git")
     if b"\r" in data:
@@ -175,13 +183,13 @@ def parse(data, strict=False):
     lines = text.split("\n")
     if not lines[0].startswith(MAGIC):
         die("line 1 is not %r" % (MAGIC + "..."))
-    channel, seq, games, unknown, points = lines[0][len(MAGIC):], None, {}, [], {}
+    channel, seq, games, unknown, news = lines[0][len(MAGIC):], None, {}, [], {kind: {} for kind in NEWS}
     for ln in lines[1:]:
         if ln == "end":
             break
         t = ln.split(" ")
-        if t[0] == "point" and len(t) >= 3 and t[1] in NAMES:
-            points.setdefault(t[1], []).append(ln.split(" ", 2)[2])
+        if t[0] in NEWS and len(t) >= 3 and t[1] in NAMES:
+            news[t[0]].setdefault(t[1], []).append(ln.split(" ", 2)[2])
             continue
         if t[0] == "seq":
             if len(t) != 2 or not re.fullmatch(r"[1-9][0-9]{0,9}", t[1]):
@@ -198,14 +206,21 @@ def parse(data, strict=False):
     if strict and unknown:
         die("the manifest has lines this tool does not know, which a rewrite would drop: %s. It was written by a "
             "newer tool: use that one" % "; ".join(repr(x) for x in unknown[:3]))
-    return channel, seq, games, points
+    return channel, seq, games, news
 
 
-def points_text(points):
-    if not any(points.values()):
-        return "points: none"
-    return "\n".join("points of %s:\n%s" % (n, "\n".join("  - " + t for t in points[n]))
-                     for n in NAMES if points.get(n))
+def news_text(news, size):
+    """What is new, for the eye, and how much of the file's room is used (size: its bytes)."""
+    out = []
+    for kind in NEWS:
+        if not any(news[kind].values()):
+            out.append("%ss: none" % kind)
+        for n in NAMES:
+            if news[kind].get(n):
+                out.append("%ss of %s:" % (kind, n))
+                out.extend("  - " + t for t in news[kind][n])
+    out.append("size: %d of %d bytes" % (size, BODY_MAX))
+    return "\n".join(out)
 
 
 # The record: what this signer has ever signed for a channel, kept outside every repository beside the private key
@@ -269,21 +284,29 @@ def verifier_fresh():
             die("%s is older than %s: run tests/run.sh update_verify again" % (VERIFY, f))
 
 
-def verify(path, test_key=False, channel=None):
-    """Runs the C (update_verify) on path; dies unless it prints OK. Returns its output."""
+def verify(path, test_key=False, channel=None, news=None):
+    """Runs the C (update_verify) on path; dies unless it prints OK and, with news (kind -> name -> texts), reads just
+    those points and notes: it ignores one beyond its own bounds, which NEWS only repeats. Returns its output."""
     verifier_fresh()
     cmd = [VERIFY] + (["--test-key"] if test_key else []) + (["--channel", channel] if channel else []) + [path]
     r = subprocess.run(cmd, capture_output=True, text=True)
     last = (r.stdout.strip().splitlines() or [""])[-1]
     if r.returncode != 0 or not re.fullmatch(r"OK k[12]", last):
         die("the C refuses %s: %s" % (path, last or r.stderr.strip()))
+    for kind in NEWS if news is not None else ():
+        for name in NAMES:
+            head, given = "%s %s: " % (kind, name), list(news.get(kind, {}).get(name, ()))
+            read = [ln[len(head):] for ln in r.stdout.splitlines() if ln.startswith(head)]
+            if read != given:
+                die("%d %ss of %s given, the game reads %d; not among them: %s. Do NEWS here and update_core.h still "
+                    "agree?" % (len(given), kind, name, len(read), [t for t in given if t not in read] or "none"))
     return r.stdout
 
 
-def verify_new(path, test_key=False, channel=None):
+def verify_new(path, test_key=False, channel=None, news=None):
     """verify() on a file just written; a refused file is removed, never left beside the real one."""
     try:
-        return verify(path, test_key=test_key, channel=channel)
+        return verify(path, test_key=test_key, channel=channel, news=news)
     except SystemExit:
         os.remove(path)
         raise
@@ -344,7 +367,7 @@ def cmd_set(a, withdraw=False):
     gattr = os.path.join(os.path.dirname(os.path.abspath(path)), ".gitattributes")
     if os.path.isfile(path):
         with open(path, "rb") as f:
-            channel, seq, games, points = parse(f.read(), strict=True)
+            channel, seq, games, news = parse(f.read(), strict=True)
         if channel != want:
             die("the manifest at %s is channel %r, not %s" % (path, channel, want))
         verify(path, test_key=a.test, channel=want)
@@ -359,7 +382,7 @@ def cmd_set(a, withdraw=False):
         if manifest_in_history(path):
             die("set --new: %s's git history has a %s already: check out the update-manifest branch there instead"
                 % (os.path.dirname(os.path.abspath(path)), os.path.basename(path)))
-        seq, games, points = 0, {}, {}
+        seq, games, news = 0, {}, {kind: {} for kind in NEWS}
     else:
         die("no manifest at %s. SA_UPDATE_MANIFEST must name manifest-v1.txt in a worktree of the update-manifest "
             "branch (never the folder the code is pushed from); check the path and that branch's checkout" % path)
@@ -384,16 +407,15 @@ def cmd_set(a, withdraw=False):
         die("the manifest has no line for %s" % a.name)
     games = dict(games)
     games[a.name] = cia_line(a.cia, a.tag, a.version, a.name)
-    new_points = list(getattr(a, "point", None) or [])
-    check_points(new_points)
-    points = dict(points)
-    points[a.name] = new_points  # the earlier version's points (or a withdrawn one's) go with it
+    for kind in NEWS:  # the earlier version's points and notes (or a withdrawn one's) go with it
+        news[kind][a.name] = list(getattr(a, kind, None) or [])
+        check_news(kind, news[kind][a.name])
     pem = TEST_KEY_PEM if a.test else key_file(a.key)
     nseq = max(seq, rseq) + 1
-    data = assemble(want, nseq, games, key_name="k1" if a.test else a.key, pem=pem, points=points)
+    data = assemble(want, nseq, games, key_name="k1" if a.test else a.key, pem=pem, news=news)
     tmp = path + ".new"
     write_lf(tmp, data)
-    out = verify_new(tmp, test_key=a.test, channel=want)
+    out = verify_new(tmp, test_key=a.test, channel=want, news=news)
     if ("OK " + ("k1" if a.test else a.key)) not in out:
         os.remove(tmp)
         die("the C did not report %s" % a.key)
@@ -406,7 +428,7 @@ def cmd_set(a, withdraw=False):
     record_write(rpath, nseq, rtop)
     os.replace(tmp, path)
     print(out.strip())
-    print(points_text(points))
+    print(news_text(news, len(data)))
     print("written: %s (seq %d); record %s" % (path, nseq, rpath))
 
 
@@ -414,7 +436,8 @@ def cmd_served(a):
     """The release routine's step 6: the file GitHub serves (downloaded by hand) must be accepted by the C, be the
     release channel, and carry the seq this signer signed last (the record), not an older one."""
     with open(a.file, "rb") as f:
-        channel, seq, games, points = parse(f.read())
+        data = f.read()
+    channel, seq, games, news = parse(data)
     want = "test" if a.test else "release"
     if channel != want:
         die("%s is channel %r, not %s" % (a.file, channel, want))
@@ -424,7 +447,7 @@ def cmd_served(a):
     if seq != rseq:
         die("%s is seq %d, but the last seq signed is %d (%s): not the file just pushed (wait and fetch again)"
             % (a.file, seq, rseq, rpath))
-    print(points_text(points))
+    print(news_text(news, len(data)))
     print("served: seq %d, the last signed; %s" % (seq, ", ".join("%s %s" % (n, games[n][0]) for n in sorted(games))))
 
 
@@ -435,12 +458,35 @@ FIXTURES = {
     "fixture-stale.txt": (2, "0.3.1", ()),
     "fixture-unknown-lines.txt": (12, "0.3.2", ("note a line of a kind this copy does not know", "channel x y z")),
 }
-# a fixture with what is new (docs/design/update-notes.md), signed as the others: seq 13, version 0.3.3
-FIXTURE_POINTS = ("fixture-points.txt", 13, "0.3.3", {
-    "sarecomp3ds": ["A faster update download", "A note when the check cannot run",
-                    "Settings > Game > Check now"],
-    "sarecomp3ds-3d": ["The 3D game's own point", "Shown only in the 3D game"],
-})
+# the fixtures with what is new (docs/design/update-notes.md), signed as the others: points alone, then four points of
+# the length a release has and the longest list, twelve notes, the first two and the last of 110 characters
+FIXTURES_NEWS = {
+    "fixture-points.txt": (13, "0.3.3", {"point": {
+        "sarecomp3ds": ["A faster update download", "A note when the check cannot run",
+                        "Settings > Game > Check now"],
+        "sarecomp3ds-3d": ["The 3D game's own point", "Shown only in the 3D game"],
+    }}),
+    "fixture-notes.txt": (14, "0.3.4", {"point": {
+        "sarecomp3ds": ["The first point has the length that most points have", "A second point, a little shorter",
+                        "A third point of about the same length", "And the fourth, the last that the page takes"],
+    }, "note": {
+        "sarecomp3ds": [
+            "A note may be 110 characters long, which is two or three lines of the page, and this one is as long as may be.",
+            "The second is just as long, so that a page of them shows how the further lines are set in under the first one.",
+            "A short one",
+            "Notes stand in the notice's order, each after a bullet",
+            "The list is longer than the page: Up and Down scroll it by one line",
+            "B goes back to the page before, where nothing has been chosen",
+            "A copy that is older than the notes does not know this kind of line and ignores it",
+            "It shows the four points as before, and offers the same file",
+            "Signs such as < > & % ' and \" are plain characters here",
+            "AWordThatIsWiderThanTheWholePageIsCutWhereItFitsAndGoesOnInTheNextLineAsAPointDoes",
+            "The next note is the last, and the longest again",
+            "Twelve notes are the most a game keeps, and with four points the file has then used under half of 4,096 bytes.",
+        ],
+        "sarecomp3ds-3d": ["The 3D game's own note"],
+    }}),
+}
 
 
 def cmd_test_fixtures(a):
@@ -457,17 +503,18 @@ def cmd_test_fixtures(a):
         write_lf(p, data)
         verify(p, test_key=True, channel="test")
         print("signed and checked: " + p)
-    fn, seq, v, points = FIXTURE_POINTS
-    lines = {}
-    for name in NAMES:
-        tag = "v" + v + ("-3d" if name == "sarecomp3ds-3d" else "")
-        fake = hashlib.sha256((name + " " + v).encode()).hexdigest()
-        lines[name] = [v, "37650000", fake, tag + "/" + name + ".cia"]
-        check_points(points[name])
-    p = os.path.join(d, fn)
-    write_lf(p, assemble("test", seq, lines, key_name="k1", pem=TEST_KEY_PEM, points=points))
-    verify(p, test_key=True, channel="test")
-    print("signed and checked: " + p)
+    for fn, (seq, v, news) in FIXTURES_NEWS.items():
+        lines = {}
+        for name in NAMES:
+            tag = "v" + v + ("-3d" if name == "sarecomp3ds-3d" else "")
+            fake = hashlib.sha256((name + " " + v).encode()).hexdigest()
+            lines[name] = [v, "37650000", fake, tag + "/" + name + ".cia"]
+            for kind in news:
+                check_news(kind, news[kind].get(name, ()))
+        p = os.path.join(d, fn)
+        write_lf(p, assemble("test", seq, lines, key_name="k1", pem=TEST_KEY_PEM, news=news))
+        verify(p, test_key=True, channel="test", news=news)
+        print("signed and checked: " + p)
 
 
 def cmd_test_install(a):
@@ -485,11 +532,15 @@ def cmd_test_install(a):
                 h.update(chunk)
         tag = "v" + a.version + ("-3d" if name == "sarecomp3ds-3d" else "")
         lines[name] = [a.version, str(os.path.getsize(cia)), h.hexdigest(), tag + "/" + name + ".cia"]
-    pts = list(a.point or [])
-    check_points(pts)
-    data = assemble("test", a.seq, lines, key_name="k1", pem=TEST_KEY_PEM, points={n: pts for n in lines})
+    news = {}
+    for kind in NEWS:
+        texts = list(getattr(a, kind) or [])
+        check_news(kind, texts)
+        news[kind] = {n: texts for n in lines}
+    data = assemble("test", a.seq, lines, key_name="k1", pem=TEST_KEY_PEM, news=news)
     write_lf(a.out, data)
-    verify(a.out, test_key=True, channel="test")
+    verify(a.out, test_key=True, channel="test", news=news)
+    print(news_text(news, len(data)))
     print("signed with the TEST key and checked: %s (seq %d, %s)" % (a.out, a.seq, ", ".join(
         "%s %s" % (n, " ".join(t)) for n, t in sorted(lines.items()))))
 
@@ -546,7 +597,8 @@ def cmd_print(a):
     path = manifest_path()
     print(verify(path, test_key=a.test).strip())
     with open(path, "rb") as f:
-        print(points_text(parse(f.read())[3]))
+        data = f.read()
+    print(news_text(parse(data)[3], len(data)))
 
 
 def main():
@@ -563,6 +615,8 @@ def main():
         if c == "set":
             p.add_argument("--point", action="append", metavar="TEXT",
                            help="one line of what is new (repeat for each, at most 4, 1 to 56 characters each)")
+            p.add_argument("--note", action="append", metavar="TEXT",
+                           help="one entry of the longer list (repeat for each, at most 12, 1 to 110 characters each)")
         p.add_argument("--test", action="store_true",
                        help="a test manifest: channel test, signed with the test key (for update_server.py)")
         if c == "set":
@@ -575,10 +629,11 @@ def main():
     p = sub.add_parser("test-install")
     p.add_argument("--cia", required=True)
     p.add_argument("--cia-3d")
-    p.add_argument("--version", default="0.5.1")
+    p.add_argument("--version", default="0.5.2")
     p.add_argument("--seq", type=int, default=13)
     p.add_argument("--out", required=True)
     p.add_argument("--point", action="append", metavar="TEXT", help="a point for each game named (test only)")
+    p.add_argument("--note", action="append", metavar="TEXT", help="a note for each game named (test only)")
     sub.add_parser("test-key")
     for c in ("print", "show"):
         sub.add_parser(c).add_argument("--test", action="store_true", help="a test manifest (the test key)")

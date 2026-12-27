@@ -21,6 +21,7 @@
 #include "core/video/pvr_s3d.h"
 #include "core/video/pvr_s3d_look.h"
 #include "core/video/pvr_s3d_focus.h"
+#include "core/natives/offscreen.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -558,6 +559,18 @@ static void check_edges(void) {
               fabsf(pvr_s3d_cull_pad(24.0f, 640.0f, 400.0f) - 39.4f) < 1e-4f &&
               pvr_s3d_cull_pad(0.0f, 640.0f, 400.0f) == 0.0f && pvr_s3d_cull_pad(6.0f, 640.0f, 0.0f) == 0.0f,
           "the cull's margin");
+    /* what the game leaves out beside the picture (natives/offscreen.h) lies past all that an eye sees, in both shapes:
+     * the narrow sides at the slider's top, the wide ones at Stronger 3D's and at the most the test key takes */
+    const f32 narrow = u2f(OFF_X1 - 1u) - 640.0f, wide = u2f(OFF_WX1 - 1u) - 640.0f;
+    CHECK(narrow == 32.0f && wide == 50.0f && u2f(OFF_LO - 1u) == -narrow && u2f(OFF_WLO - 1u) == -wide, "the sides: %g and %g dots",
+          (double)narrow, (double)wide);
+    for (int s = 0; s < 2; s++) {
+        const f32 topw = s ? 320.0f : 400.0f;
+        CHECK(pvr_s3d_cull_pad(pvr_s3d_full(0, PVR_S3D_STRONG_PX), 640.0f, topw) <= narrow, "Off, width %g: an eye sees past the narrow side", (double)topw);
+        CHECK(pvr_s3d_cull_pad(pvr_s3d_full(1, PVR_S3D_STRONG_PX), 640.0f, topw) <= wide &&
+                  pvr_s3d_cull_pad(pvr_s3d_full(1, PVR_S3D_STRONG_MAX), 640.0f, topw) <= wide, "On, width %g: an eye sees past the wide side", (double)topw);
+        CHECK(pvr_s3d_cull_pad(pvr_s3d_full(1, PVR_S3D_STRONG_PX), 640.0f, topw) > narrow, "On, width %g: the narrow side would do", (double)topw);
+    }
 }
 
 int main(void) {

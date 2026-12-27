@@ -11,7 +11,8 @@
 # (g5600-fast then writes --si-fast, which fast-probe needs); their OK line says so, and they count as skipped.
 # bot, warp-script, g5600-fps60, fps60-replay, lag-replay, first-start, stripjob, stripidx, offscreen and sound-driver need no
 # private file. Every gate also fails when one of its runs has a hung sound driver (two 60-field reports in a row of 4 million or
-# more ARM7 instructions after field 1,500: run()).
+# more ARM7 instructions after field 1,500: run()), or when the game went where the 3DS would end it, in a run of either
+# engine: lost in empty memory ("cpu: lost fields") or a store past the end of RAM (run1()).
 #
 # usage: tools/gates.sh [options] [gate ...]
 #   gates (default: g5600 replay replay-pf bot warp-script g5600-fps60 fps60-replay):
@@ -22,10 +23,11 @@
 #     replay-pf        attract1 with SA_STATELOG=1: recompiled == interpreter on all 78,000 lines
 #     bot              the warp bot (SA_RTC_BASE=2400000000 SA_STATELOG=1 SA_NO_RENDER=1): SA_WARP=5,2,3,
 #                      8,3,7 and the chain 0:s@300;8,2@600;5,0@300;26,1@300, recompiled == interpreter
-#                      every frame, the same warpbot lines; with --ref also equal to the reference
+#                      every frame, every target run, the same warpbot lines; with --ref also equal to the reference
 #     warp-script      the warp machine's scripted session (SA_WARP_SCRIPT: 28,000 fields, blank card, five
 #                      warps) and its replay with the shadow check (SA_WARP_SHADOW=1) on both engines: replay
-#                      OK, shadow OK, the same state lines; with --ref also equal to the reference
+#                      OK with the counts WARP_SCRIPT_REPLAY, shadow OK, the same state lines; with --ref also
+#                      equal to the reference
 #     g5600-fps60      the g5600 run with the 60 fps option on (SA_FPS60=1, core fps60.h): interpreter ==
 #                      recompiled on all 5,600 lines, the last one G5600_FPS60_LAST; the same cadence switches
 #     fps60-replay     mode 2 (adaptive) with scripted wishes (SA_FPS60_WANT, 9,400 fields, SA_FRAMELOG) and
@@ -122,8 +124,12 @@
 #                      the job alone, late: off, on, on by index, and on with every speed switch mixed. The hashes leave out
 #                      every triangle that lies whole more than 31.9 dots beyond one edge (SA_PVRHASH_IN): equal, with the
 #                      range of depths and the order; and the state lines but for the TA's column, and the registers. The
-#                      control: with 200 dots instead the pictures must differ. Needs no private file; run it after any
-#                      change to the model draw's natives, the near clip or the TA's strips
+#                      same by the job alone in an act with a scene whose last polygons lie outside: its list of polygons
+#                      ends sooner then, which is no difference. The control: with 200 dots instead the pictures must
+#                      differ. Then the same at the STARTRENDER with the sides of Stronger 3D (SA_OFFSCREEN_WIDE=1; 49.9
+#                      dots at the left and right, 31.9 above and below), where the narrow sides must differ. Needs no
+#                      private file; run it after any change to the model draw's natives, the near clip, the TA's strips or
+#                      the PC's check of the job
 #   optional, the warp machine:
 #     warp-as          a warp as another character (warp_arm_as, the drive: core/game/warp.c) on the apps' engine
 #                      (SA_FAST=1), where the story start's game mode 0x10 lasts less than one field: a blank card,
@@ -133,12 +139,18 @@
 #                      tests/warp_check.c covers its presses). Then no card on the exact engine, where the
 #                      quit ends inside the title's blocking load: no write there (a write there left the title's
 #                      module in the story start's mode, a black screen), the title left to the player. And a death
-#                      in the game frame after a request (fast mode, blank card, Chaos 0: the death at field 8440
-#                      takes the request of 8438): the warp withdraws its writes, waits for the restart and arrives;
+#                      in the game frame after a request (fast mode, blank card, Chaos 0: the death at field 8480
+#                      takes the request of 8478): the warp withdraws its writes, waits for the restart and arrives;
 #                      recorded and replayed with the shadow check on both engines. And a warp as Knuckles with the
 #                      scene skip live (SA_SKIP=1, as in the apps): the drive's START ends his opening movie by the
 #                      skip's stop and he arrives at least 600 fields sooner than with the rule off
 #                      (SA_WARP_MOVIE_END=0, where nothing of it acts); replayed with the shadow check on both engines
+#     boss-rings       the setting "Reset rings at bosses" (SA_WARP_BOSS_RINGS=1, core/game/warp.c boss_rings_step) in
+#                      fast mode: every boss of every story, by a level change as the story makes it and by a warp
+#                      (SA_TEST_GO), the player brought there with 48 rings (SA_TEST_RINGS): on, 0 rings when he is made
+#                      and at his first control (Super Sonic: his own 50); off, 48. The state lines with the setting on
+#                      equal those of the game entered with 0 rings, but for the fields of each load; the recordings
+#                      replayed with the shadow check on both engines; tools/reports/boss_rings_ab.py. No private file
 #     proven-waits     the fast runtime's proven waits (core/fast/fast.c, docs/design/fast-runtime.md "Waits the
 #                      table does not list"): the second Chao garden entry of a session (a blank card, Sonic's story,
 #                      a warp as Tails through the Station Square garden and back as Sonic through it, 6,500 fields,
@@ -146,7 +158,7 @@
 #                      (SA_FAST_PROVEN=unsafe, 1,200 fields); tools/reports/proven_ab.py: at least one park; sound
 #                      RAM, the TA stream and the warp: and poke: lines equal on every field; main RAM, the registers
 #                      without the instruction count (SA_STATELOG_REGS), pc and ex equal outside the parked wait; the
-#                      control differs. Needs no private file
+#                      control differs; SA_FAST_YIELDS=1 names every yield the closing line counts. Needs no private file
 #   optional, the natives:
 #     walk-fuzz        the forged test of the searches in closed form (SA_WALK_FUZZ=200000: forged data through the
 #                      natives gn_listc, gn_liste, gn_listd, g2_walk, gn_keys and gn_bsearch against the interpreter,
@@ -273,7 +285,7 @@ G5600_FAST_LAST=${G5600_FAST_LAST:-"state 5599 C1817B29 60EB3066 21AE7A81 pc 8C0
 # the 50 Hz mode's 5,600-field runs (SA_VIDEO=50): exact mode (docs/TESTING.md's SA_VIDEO=50 line) and fast mode
 G5600_50_LAST=${G5600_50_LAST:-"state 5599 EE19DFC8 5A7E3AA6 6081B548 pc 8C051794 ta F1E35006 ex 0F7467C5"}
 G5600_FAST_50_LAST=${G5600_FAST_50_LAST:-"state 5599 CC7A5BD3 60A48DBF 00172751 pc 8C051794 ta 2FD6F06B ex 9865BA3D"}
-WARP_SCRIPT_50_LAST=${WARP_SCRIPT_50_LAST:-"state 27999 9411C323 B9624DE4 71587CDB pc 8C051794 ta 667BD87A ex A8126C49"}
+WARP_SCRIPT_50_LAST=${WARP_SCRIPT_50_LAST:-"state 27999 93E15801 01ADF851 61FCE224 pc 8C051794 ta 55343B88 ex 421C735C"}
 # the g5600-fast run from the image the app prepares from the disc (first-start; g5600-fast on such a content folder)
 FIRST_START_LAST=${FIRST_START_LAST:-"state 5599 C1817B29 7DB7330A 21AE7A81 pc 8C051794 ta FEFB9E15 ex 8FC5331F"}
 # the same lines by the hash the state lines had before core/hw/statehash.h: for the runners of older branches, and for
@@ -285,7 +297,7 @@ G5600_FPS60_LAST_OLD="state 5599 348B36C5 2F8CF8C9 33ABC203 pc 8C654FE0 ta DD084
 G5600_FAST_LAST_OLD="state 5599 C8B6BF06 3188D6F2 878A2FE6 pc 8C051794 ta EE462321 ex A054FC2F"
 G5600_50_LAST_OLD="state 5599 EC6374AC B16B7FC8 BED1E604 pc 8C051794 ta A6D4E58A ex E811BB8B"
 G5600_FAST_50_LAST_OLD="state 5599 E6477DC9 71E1514D 896D3029 pc 8C051794 ta CAB2DCD1 ex 77934DB1"
-WARP_SCRIPT_50_LAST_OLD="state 27999 C9AEDA45 F6029502 413736FE pc 8C051794 ta 1FA2E13A ex FA9E4C5E"
+WARP_SCRIPT_50_LAST_OLD="state 27999 9444C98F F7EEFF95 949A94E3 pc 8C051794 ta 22E16ED5 ex ED17627C"
 FIRST_START_LAST_OLD="state 5599 C8B6BF06 CAA7ABAD 878A2FE6 pc 8C051794 ta EE462321 ex A054FC2F"
 LAG_REPLAY_LAST_OLD="state 9399 F4C63905 BA703388 E61A109A pc 8C051794 ta 98EAABB2 ex 633B8E26"
 FPS60_WANT="8600:30;8800:60;9000:30;9200:60"
@@ -299,14 +311,15 @@ LAG_FROM=500 # armed before field 500, as the play app arms it when the player t
 LAG_REPLAY_LAST=${LAG_REPLAY_LAST:-"state 9399 99737448 8AE23A6E EA3A075E pc 8C051794 ta 3F2E2D51 ex 88D05BB3"}
 LAG_REPLAY_STEPS=${LAG_REPLAY_STEPS:-358}
 WARP_SCRIPT="1100:char 3;12000:warp 5,2;16000:warp 7,1;20000:warp 16,0;24000:warp 26,1"
+WARP_SCRIPT_REPLAY=${WARP_SCRIPT_REPLAY:-"replay: OK, 21 of 21 checkpoints match, 18 pokes (0 bad), 4 arrivals (0 bad)"}
 # warp-as: warps as Big (Twinkle Park), back as Sonic (Emerald Coast), as Knuckles (Casinopolis); and no card
 WARP_AS_SCRIPT="1400:warp 3,1,7;9400:warp 1,0,0;11000:warp 9,0,3"
 WARP_AS_FIELDS=14500
 WARP_AS_NOCARD="4000:warp 3,2,5"
 WARP_AS_NOCARD_FIELDS=9000
 # warp-as's death case: to Chaos 0, then a warp whose request falls in the game frame before Sonic's death there
-WARP_DEATH_SCRIPT="3000:warp 15,0;8408:warp 1,0"
-WARP_DEATH_FIELDS=9400
+WARP_DEATH_SCRIPT="3000:warp 15,0;8448:warp 1,0"
+WARP_DEATH_FIELDS=9440
 # warp-as's movie case: as Knuckles from Sonic's story, his opening movie ended by the drive (and the rule off)
 WARP_MOVIE_SCRIPT="1400:warp 9,0,3"
 WARP_MOVIE_FIELDS=10600
@@ -344,14 +357,14 @@ if [ "$IMAGE" = prepared ]; then
         "G5600_FAST_LAST=$FIRST_START_LAST" \
         "G5600_50_LAST=state 5599 EE19DFC8 75CDB158 6081B548 pc 8C051794 ta F1E35006 ex 0F7467C5" \
         "G5600_FAST_50_LAST=state 5599 CC7A5BD3 7779A85D 00172751 pc 8C051794 ta 2FD6F06B ex 9865BA3D" \
-        "WARP_SCRIPT_50_LAST=state 27999 9411C323 7B7C1C3C 71587CDB pc 8C051794 ta 667BD87A ex A8126C49" \
+        "WARP_SCRIPT_50_LAST=state 27999 93E15801 D0455D8F 61FCE224 pc 8C051794 ta 55343B88 ex 421C735C" \
         "LAG_REPLAY_LAST=state 9399 99737448 74B5287E EA3A075E pc 8C051794 ta 3F2E2D51 ex 88D05BB3" \
         "G5600_LAST_OLD=state 5599 02255704 2FD358AC B63DA59D pc 8C65510C ta 45AA7EEC ex 587D9E50" \
         "G5600_FPS60_LAST_OLD=state 5599 348B36C5 5A4703B6 33ABC203 pc 8C654FE0 ta DD0846FB ex 2C7F2F69" \
         "G5600_FAST_LAST_OLD=$FIRST_START_LAST_OLD" \
         "G5600_50_LAST_OLD=state 5599 EC6374AC 5CD6CEBB BED1E604 pc 8C051794 ta A6D4E58A ex E811BB8B" \
         "G5600_FAST_50_LAST_OLD=state 5599 E6477DC9 3884E46A 896D3029 pc 8C051794 ta CAB2DCD1 ex 77934DB1" \
-        "WARP_SCRIPT_50_LAST_OLD=state 27999 C9AEDA45 75B31017 413736FE pc 8C051794 ta 1FA2E13A ex FA9E4C5E" \
+        "WARP_SCRIPT_50_LAST_OLD=state 27999 9444C98F 2F633194 949A94E3 pc 8C051794 ta 22E16ED5 ex ED17627C" \
         "LAG_REPLAY_LAST_OLD=state 9399 F4C63905 7A0E6D0F E61A109A pc 8C051794 ta 98EAABB2 ex 633B8E26"; do
         case "$LAST_SET" in *" ${kv%%=*} "*) ;; *) eval "${kv%%=*}=\${kv#*=}" ;; esac
     done
@@ -454,7 +467,7 @@ trap 'lock_give; kill $(jobs -p) 2>/dev/null; exit 130' INT TERM
 # side (the same words): a run whose results nothing reads before the next run or ended: with --jobs 2 or more it goes
 # on beside what follows
 run() { side "$@"; ended; }
-SIDE=() # the folders of the runs whose verdicts (hung driver, no recompiled blocks) are not taken in yet
+SIDE=() # the folders of the runs whose verdicts (game gone, hung driver, no recompiled blocks) are not taken in yet
 side() {
     if [ "$JOBS" = 1 ]; then run1 "$@"
     else
@@ -469,6 +482,7 @@ ended() {
     for d in "${SIDE[@]}"; do
         EMPTY=$EMPTY$(cat "$d/empty" 2>/dev/null)
         HUNG=$HUNG$(cat "$d/hung" 2>/dev/null)
+        GONE=$GONE$(cat "$d/gone" 2>/dev/null)
         [ -f "$d/rc" ] || CUT="$CUT ${d#$OUTDIR/}"
     done
     SIDE=()
@@ -508,16 +522,27 @@ run1() {
             pi = i }
         END { if (at) print at }' "$d/out.txt")
     [ -z "$hung" ] || echo -n " ${d#$OUTDIR/}(from field about $hung)" > "$d/hung"
+    # a game that went where the 3DS would end it, in any run (core/sh4.h cpu_lost_field, core/hw/mem.h mem_pad_check):
+    # here the run only says so and goes on, with exit code 0, both engines alike. A run that came to its end must have
+    # the line of the totals: without it (another wording) this would see nothing
+    local gone
+    gone=$(grep -am1 "$GONE_LINES" "$d/out.txt" | tr -d '\r' | sed 's/;* the 3DS would.*//' | cut -c1-120)
+    [ -n "$gone" ] || ! grep -aq '^run: .* recomp blocks ' "$d/out.txt" || grep -aq '^cpu: lost fields 0, ' "$d/out.txt" ||
+        gone="no line 'cpu: lost fields' at its end"
+    [ -z "$gone" ] || echo -n " ${d#$OUTDIR/}($gone)" > "$d/gone"
 }
 HUNG_ARM=4000000
+GONE_LINES='^cpu: frame [0-9]*: lost: \|^cpu: lost fields [1-9]\|^cpu: lost fields 0, .* RAM [1-9]\|^mem: frame [0-9]*: a guest store reached the pad'
 rc_of() { cat "$1/rc" 2>/dev/null || echo "?"; }
 last_state() { tail -1 "$1/state.txt"; }
 FAILS=0
 HUNG= # the current gate's runs with a hung sound driver (run)
+GONE= # the current gate's runs whose game the 3DS would have ended (run)
 EMPTY= # the current gate's recompiled runs without recompiled blocks (run)
 CUT=   # the current gate's runs that ended without an exit code (ended)
 ok() {
     if [ -n "$CUT" ]; then fail "${1%%:*}: cut off:$CUT"; return; fi
+    if [ -n "$GONE" ]; then fail "${1%%:*}: its own checks pass"; return; fi # (fail says the rest)
     if [ -n "$HUNG" ]; then
         fail "${1%%:*}: the sound driver hung (two reports in a row of $HUNG_ARM or more ARM7 instructions):$HUNG"
         return
@@ -530,10 +555,10 @@ ok() {
     echo "OK   $*${EMPTY:+ (GATES_ALLOW_EMPTY: no recompiled blocks in$EMPTY)}"
     EMPTY=
 }
-fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); EMPTY=; HUNG=; CUT=; }
+fail() { echo "FAIL $*${GONE:+; the 3DS would have ended the game:$GONE}"; FAILS=$((FAILS + 1)); EMPTY=; HUNG=; GONE=; CUT=; }
 SKIPS=0   # gates skipped: a private input is missing
 PARTIAL=0 # gates checked without their reference file (g5600, g5600-fast)
-skip() { echo "SKIP $*"; SKIPS=$((SKIPS + 1)); EMPTY=; HUNG=; CUT=; }
+skip() { echo "SKIP $*"; SKIPS=$((SKIPS + 1)); EMPTY=; HUNG=; GONE=; CUT=; }
 # partial MSG: the OK line of a gate checked without its reference file, counted (exit 2 when nothing failed)
 partial() {
     local f0=$FAILS
@@ -674,6 +699,10 @@ gate_replay_pf() {
     else fail "replay-pf:${why#;}"; fi
 }
 
+# bot_done RUN: the warp bot ran every target of its chain and then ended the run itself: "N of N targets run, 0 failed" and
+# nothing behind it ("0 of 3 targets run, 0 failed (the run ended first)" is none)
+bot_done() { tr -d '\r' < "$1/out.txt" | grep -q '^warpbot: summary: \([1-9][0-9]*\) of \1 targets run, 0 failed$'; }
+bot_said() { grep -m1 -o '^warpbot: summary: .*' "$1/out.txt" | tr -d '\r' | sed 's/^warpbot: summary: //' | grep . || echo "no warpbot summary"; }
 # the warpbot lines without the engine's own share figures
 bot_lines() { grep '^warpbot:' "$1/out.txt" > "$1/warpbot.txt"; sed 's/; [0-9]* insns, recompiled .*//' "$1/warpbot.txt" > "$1/warpbot_common.txt"; }
 
@@ -690,7 +719,10 @@ gate_bot() {
         lines_same "$g/$name/recomp" "$g/$name/interp" || why="$why; $name: recompiled != interpreter"
         same "$g/$name/recomp/warpbot_common.txt" "$g/$name/interp/warpbot_common.txt" ||
             why="$why; $name: warpbot lines differ"
-        grep -q '^warpbot: summary' "$g/$name/recomp/out.txt" || why="$why; $name: no warpbot summary"
+        for f in recomp interp; do
+            bot_done "$g/$name/$f" || why="$why; $name $f: $(bot_said "$g/$name/$f")"
+            [ "$(rc_of "$g/$name/$f")" = 0 ] || why="$why; $name $f: exit $(rc_of "$g/$name/$f")"
+        done
         for f in recomp/state.txt interp/state.txt recomp/warpbot.txt interp/warpbot.txt; do
             ref_same "bot/$name/$f" || why="$why; $name/$f != reference"
         done
@@ -716,9 +748,8 @@ gate_warp_script() {
         l=$(replay_line "$g/$k")
         s=$(grep -m1 '^shadow: \(OK\|MISMATCH\)' "$g/$k/out.txt")
         grep -E '^(replay|shadow): ' "$g/$k/out.txt" | grep -v '^replay: [0-9]' > "$g/$k/verdict.txt"
-        case $l in "replay: OK"*) case $l in *"not reached"*) why="$why; $k: $l" ;; esac ;;
-                   *) why="$why; $k: ${l:-no verdict (exit $(rc_of "$g/$k"))}" ;; esac
-        case $s in "shadow: OK"*) ;; *) why="$why; $k: ${s:-no shadow verdict}" ;; esac
+        case $l in "$WARP_SCRIPT_REPLAY ["*) ;; *) why="$why; $k: ${l:-no verdict (exit $(rc_of "$g/$k"))}" ;; esac
+        case $s in "shadow: OK, "[1-9]*) ;; *) why="$why; $k: ${s:-no shadow verdict}" ;; esac
         lines_same "$rec" "$g/$k" || why="$why; $k state lines != the recording's"
     done
     [ "$(wc -l < "$rec/state.txt")" -eq 28000 ] || why="$why; recording: $(wc -l < "$rec/state.txt") state lines"
@@ -752,7 +783,7 @@ gate_warp_as() {
         s=$(grep -m1 '^shadow: \(OK\|MISMATCH\)' "$g/$k/out.txt")
         case $l in "replay: OK"*) case $l in *"not reached"*) why="$why; $k: $l" ;; esac ;;
                    *) why="$why; $k: ${l:-no verdict (exit $(rc_of "$g/$k"))}" ;; esac
-        case $s in "shadow: OK"*) ;; *) why="$why; $k: ${s:-no shadow verdict}" ;; esac
+        case $s in "shadow: OK, "[1-9]*) ;; *) why="$why; $k: ${s:-no shadow verdict}" ;; esac
         grep -q "^replay: a fast build's recording" "$g/$k/out.txt" || why="$why; $k: not replayed in fast mode"
         lines_same "$rec" "$g/$k" || why="$why; $k state lines != the recording's"
     done
@@ -766,14 +797,14 @@ gate_warp_as() {
     grep -q '^warp: .* at the title (the title runs' "$nc/log.txt" || why="$why; no card: not left at the title"
     grep -q ' story_start$' "$nc/log.txt" && why="$why; no card: game mode written"
     # a death in the game frame after a request (warp.c request_lost): Sonic at Chaos 0 with no input dies at field
-    # 8440 in fast mode on a blank card, and the warp armed at 8408 requests at 8438: the death takes the exit request.
+    # 8480 in fast mode on a blank card, and the warp armed at 8448 requests at 8478: the death takes the exit request.
     # The life is lost as watching; the warp withdraws its writes, waits for the restart and arrives. Recorded, replayed
     # with the shadow check on both engines (a replay keeps the recording's fields)
     local dr=$g/death
     run "$dr" $WARP_DEATH_FIELDS SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_UPGRADES=2 \
         SA_WARP_SCRIPT="$WARP_DEATH_SCRIPT" SA_FRAMELOG=. SA_STATELOG=1 SA_NO_RENDER=1
-    grep -q '^warp: frame 8440 req 2 the game took another exit first (the level state left free play: level state 6' \
-        "$dr/log.txt" || why="$why; death: the death at 8440 did not take the request of 8438 (the death's field moved?)"
+    grep -q '^warp: frame 8480 req 2 the game took another exit first (the level state left free play: level state 6' \
+        "$dr/log.txt" || why="$why; death: the death at 8480 did not take the request of 8478 (the death's field moved?)"
     grep -qE '^warp: frame [0-9]+ req 2 arrived level 1 act 0 ' "$dr/log.txt" || why="$why; death: no arrival after it"
     grep -qE '^warp: .* (failed|cancelled)' "$dr/log.txt" &&
         why="$why; death: $(grep -m1 -E '^warp: .* (failed|cancelled)' "$dr/log.txt")"
@@ -790,7 +821,7 @@ gate_warp_as() {
         s=$(grep -m1 '^shadow: \(OK\|MISMATCH\)' "$g/death-$k/out.txt")
         case $l in "replay: OK"*) case $l in *"not reached"*) why="$why; death-$k: $l" ;; esac ;;
                    *) why="$why; death-$k: ${l:-no verdict (exit $(rc_of "$g/death-$k"))}" ;; esac
-        case $s in "shadow: OK"*) ;; *) why="$why; death-$k: ${s:-no shadow verdict}" ;; esac
+        case $s in "shadow: OK, "[1-9]*) ;; *) why="$why; death-$k: ${s:-no shadow verdict}" ;; esac
         lines_same "$dr" "$g/death-$k" || why="$why; death-$k state lines != the recording's"
     done
     # the drive ends a story movie of its opening (warp.c open_step, warp_set_movie_end): a warp as Knuckles from
@@ -826,7 +857,7 @@ gate_warp_as() {
         s=$(grep -m1 '^shadow: \(OK\|MISMATCH\)' "$g/movie-$k/out.txt")
         case $l in "replay: OK"*) case $l in *"not reached"*) why="$why; movie-$k: $l" ;; esac ;;
                    *) why="$why; movie-$k: ${l:-no verdict (exit $(rc_of "$g/movie-$k"))}" ;; esac
-        case $s in "shadow: OK"*) ;; *) why="$why; movie-$k: ${s:-no shadow verdict}" ;; esac
+        case $s in "shadow: OK, "[1-9]*) ;; *) why="$why; movie-$k: ${s:-no shadow verdict}" ;; esac
         lines_same "$mv" "$g/movie-$k" || why="$why; movie-$k state lines != the recording's"
     done
     if [ -z "$why" ]; then
@@ -836,6 +867,46 @@ gate_warp_as() {
            "a death after the request: withdrawn, armed again, arrived ($(replay_line "$g/death-recomp" | sed 's/ \[.*//'));" \
            "Knuckles' opening movie ended by the drive: arrived at $am, $ao without ($(replay_line "$g/movie-recomp" | sed 's/ \[.*//'))"
     else fail "warp-as:${why#;}"; fi
+}
+
+# boss-rings: the setting "Reset rings at bosses" (core/game/warp.c boss_rings_step) at every boss of every story, by a
+# level change as the story makes it ("s": by the story itself) and by a warp ("w"); in the first session
+# Knuckles stays with Chaos 2, stands still, dies and starts again. NAME|CHARACTER|FIELDS (at most; the list's end ends a session)|PLACES
+BOSS_RINGS_SESSIONS=("death|3|4000|16,0;s26,0"
+    "sonic|0|30000|s15,0;17,0;18,0;20,0;22,0;19,0;w15,0;w17,0;w18,0;w20,0;w22,0;w19,0"
+    "tails|2|15000|17,0;20,0;21,0;w17,0;w20,0;w21,0"
+    "knuckles|3|15000|16,0;17,0;18,1;w16,0;w17,0;w18,1"
+    "amy|5|10000|23,0;26,0;w23,0"
+    "gamma|6|10000|24,0;25,0;w24,0;w25,0"
+    "big|7|10000|18,0;26,0;w18,0")
+gate_boss_rings() {
+    local g=$OUTDIR/boss-rings why= s name ch fields places k l lw args=()
+    for s in "${BOSS_RINGS_SESSIONS[@]}"; do
+        IFS='|' read -r name ch fields places <<< "$s"
+        args+=("$name=$places")
+        local e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_UPGRADES=2 SA_SKIP=1
+                 SA_SKIP_AUTO=30 SA_WARP_SCRIPT="1100:char $ch" SA_TEST_GO="$places" SA_FRAMELOG=. SA_STATELOG=1
+                 SA_NO_RENDER=1)
+        side "$g/$name/on" $fields "${e[@]}" SA_TEST_RINGS=48 SA_WARP_BOSS_RINGS=1
+        side "$g/$name/zero" $fields "${e[@]}" SA_TEST_RINGS=0
+        run "$g/$name/keep" $fields "${e[@]}" SA_TEST_RINGS=48
+        lw=$(cygpath -m "$g/$name/on/log.txt")
+        fields=$(wc -l < "$g/$name/on/state.txt") # the session ended with its list
+        side "$g/$name/recomp" $fields SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1
+        run "$g/$name/interp" $fields SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 SA_NO_RECOMP=1
+        for k in recomp interp; do
+            l=$(replay_line "$g/$name/$k")
+            case $l in "replay: OK"*) case $l in *"not reached"*) why="$why; $name/$k: $l" ;; esac ;;
+                       *) why="$why; $name/$k: ${l:-no verdict (exit $(rc_of "$g/$name/$k"))}" ;; esac
+            l=$(grep -m1 '^shadow: \(OK\|MISMATCH\)' "$g/$name/$k/out.txt")
+            case $l in "shadow: OK, "[1-9]*) ;; *) why="$why; $name/$k: ${l:-no shadow verdict}" ;; esac
+            lines_same "$g/$name/on" "$g/$name/$k" || why="$why; $name/$k: state lines != the recording's"
+        done
+    done
+    l=$(python -I "$(cygpath -m "$REPO/tools/reports/boss_rings_ab.py")" "$(cygpath -m "$g")" "${args[@]}" 2>&1 | tail -1)
+    case $l in "OK   "*) ;; *) why="$why; ${l#FAIL boss-rings: }" ;; esac
+    if [ -z "$why" ]; then ok "${l#OK   }; the ${#args[@]} recordings replayed: recompiled == interpreter, shadow OK"
+    else fail "boss-rings:${why#;}"; fi
 }
 
 # proven-waits: the fast runtime's proven waits (core/fast/fast.c), off against on, and the unsafe control: Sonic's
@@ -848,7 +919,7 @@ gate_proven_waits() {
     local g=$OUTDIR/proven-waits l
     local e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_LIVES=0 SA_WARP_UPGRADES=2
              SA_SKIP=1 SA_SKIP_AUTO=60 SA_WARP_SCRIPT="$PROVEN_SCRIPT" SA_FRAMELOG=. SA_STATELOG=1 SA_STATELOG_REGS=1
-             SA_NO_RENDER=1)
+             SA_NO_RENDER=1 SA_FAST_YIELDS=1)
     side "$g/off" $PROVEN_FIELDS "${e[@]}" SA_FAST_PROVEN=0
     side "$g/on" $PROVEN_FIELDS "${e[@]}"
     run "$g/unsafe" $PROVEN_UNSAFE_FIELDS "${e[@]}" SA_FAST_PROVEN=unsafe
@@ -878,10 +949,10 @@ gate_stripjob() {
     for k in off on both job-off job-on job-mixed; do
         [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k: exit $(rc_of "$g/$k")"
         [ $k = job-mixed ] || lines_same "$g/off" "$g/$k" || why="$why; $k: state lines != off's"
+        bot_done "$g/$k" || why="$why; $k: $(bot_said "$g/$k")"
     done
     why="$why$(mixed_differs "$g")"
     m=$(mixed_rows "$g")
-    grep -q '^warpbot: summary' "$g/off/out.txt" || why="$why; no warpbot summary"
     same "$g/off/pictures.txt" "$g/on/pictures.txt" || why="$why; the pictures on != off"
     same "$g/job-off/pictures.txt" "$g/job-on/pictures.txt" || why="$why; the job alone: the pictures on != off"
     same "$g/job-off/pictures.txt" "$g/job-mixed/pictures.txt" || why="$why; the job alone: the pictures mixed != off"
@@ -949,10 +1020,10 @@ gate_stripidx() {
     for k in off on both job-off job-on job-mixed; do
         [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k: exit $(rc_of "$g/$k")"
         [ $k = job-mixed ] || lines_same "$g/off" "$g/$k" || why="$why; $k: state lines != off's"
+        bot_done "$g/$k" || why="$why; $k: $(bot_said "$g/$k")"
     done
     why="$why$(mixed_differs "$g")"
     m=$(mixed_rows "$g")
-    grep -q '^warpbot: summary' "$g/off/out.txt" || why="$why; no warpbot summary"
     same "$g/off/pictures.txt" "$g/on/pictures.txt" || why="$why; the pictures on != off"
     # job, field, triangles, the picture as the GPU draws it, the capture (what the job built has other index numbers)
     for k in job-off job-on job-mixed; do cut -d' ' -f1-11 "$g/$k/pictures.txt" > "$g/$k/drawn.txt" 2>/dev/null; done
@@ -1003,35 +1074,51 @@ gate_offscreen() {
     local e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_BOT_LIVES=1 SA_STATELOG=1 SA_STATELOG_REGS=1 SA_NO_RENDER=1)
     local w=(SA_WARP="$STRIPJOB_CHAIN") j=(SA_TA_DEFER=1 SA_RJ_CHECK=2 SA_RJ_ALONE=pictures.txt SA_PVRHASH_IN=31.9)
     local h=(SA_PVRHASH=pictures.txt SA_PVRHASH_IN=31.9) c=(SA_WARP="0:6,2@200" SA_PVRHASH=pictures.txt SA_PVRHASH_IN=200)
+    local u=(SA_WARP="0:7,2@3000") p
     side "$g/off" 200000 "${e[@]}" "${w[@]}" "${h[@]}"
     side "$g/on" 200000 "${e[@]}" "${w[@]}" "${h[@]}" SA_OFFSCREEN=7
     side "$g/job-off" 200000 "${e[@]}" "${w[@]}" "${j[@]}"
     side "$g/job-on" 200000 "${e[@]}" "${w[@]}" "${j[@]}" SA_OFFSCREEN=7
     side "$g/job-index" 200000 "${e[@]}" "${w[@]}" "${j[@]}" SA_OFFSCREEN=7 SA_STRIPIDX=1
     run "$g/job-mixed" 200000 "${e[@]}" "${w[@]}" "${MIXED[@]}" SA_PVRHASH_IN=31.9 SA_OFFSCREEN=7 SA_STRIPIDX=1
+    side "$g/last-off" 200000 "${e[@]}" "${u[@]}" "${j[@]}"
+    side "$g/last-on" 200000 "${e[@]}" "${u[@]}" "${j[@]}" SA_OFFSCREEN=7
     side "$g/wide-off" 200000 "${e[@]}" "${c[@]}"
     run "$g/wide-on" 200000 "${e[@]}" "${c[@]}" SA_OFFSCREEN=7
-    for k in off on job-off job-on job-index job-mixed wide-off wide-on; do
+    # Stronger 3D: the left and the right side 50 dots out, and what the narrow ones leave out must show in that measure
+    local t=(SA_PVRHASH=pictures.txt SA_PVRHASH_IN=49.9x31.9)
+    side "$g/strong-off" 200000 "${e[@]}" "${w[@]}" "${t[@]}"
+    side "$g/strong-on" 200000 "${e[@]}" "${w[@]}" "${t[@]}" SA_OFFSCREEN=7 SA_OFFSCREEN_WIDE=1
+    run "$g/strong-narrow" 200000 "${e[@]}" "${w[@]}" "${t[@]}" SA_OFFSCREEN=7
+    for k in off on job-off job-on job-index job-mixed last-off last-on wide-off wide-on strong-off strong-on strong-narrow; do
         [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k: exit $(rc_of "$g/$k")"
+        bot_done "$g/$k" || why="$why; $k: $(bot_said "$g/$k")"
         sed -n "$NO_TA;/^state /p;/^regs /p" "$g/$k/out.txt" > "$g/$k/common.txt"
-        case $k in job-mixed|wide-*) ;; *) same "$g/off/common.txt" "$g/$k/common.txt" || why="$why; $k: the game differs from off's at $(
+        case $k in job-mixed|last-*|wide-*) ;; *) same "$g/off/common.txt" "$g/$k/common.txt" || why="$why; $k: the game differs from off's at $(
             diff "$g/off/common.txt" "$g/$k/common.txt" | grep -m1 -o '^[<>] [a-z]* [0-9]*')" ;; esac
         # what lies inside the picture: the number, the field, the counts and the hashes
-        cut -d' ' -f1-$(case $k in job-*) echo 11 ;; *) echo 10 ;; esac) "$g/$k/pictures.txt" > "$g/$k/inside.txt" 2>/dev/null
+        cut -d' ' -f1-$(case $k in job-*|last-*) echo 11 ;; *) echo 10 ;; esac) "$g/$k/pictures.txt" > "$g/$k/inside.txt" 2>/dev/null
     done
     why="$why$(mixed_differs "$g" "$NO_TA")"
     m=$(mixed_rows "$g")
-    grep -q '^warpbot: summary' "$g/off/out.txt" || why="$why; no warpbot summary"
     same "$g/off/inside.txt" "$g/on/inside.txt" || why="$why; the pictures on != off"
     for k in job-on job-index job-mixed; do
         same "$g/job-off/inside.txt" "$g/$k/inside.txt" || why="$why; the job alone: the pictures of $k != job-off's"
     done
     n=$(wc -l < "$g/off/inside.txt" 2>/dev/null)
     [ "${n:-0}" -gt 1000 ] && [ "$n" = "$(wc -l < "$g/job-on/inside.txt" 2>/dev/null)" ] || why="$why; ${n:-no} pictures"
+    # Lost World act 3 has a scene in which the last polygons of the picture lie wholly outside. With the rule they have no
+    # triangle, the job's list ends before them, and the comparison must not take that for a difference
+    same "$g/last-off/common.txt" "$g/last-on/common.txt" || why="$why; last: the game differs"
+    same "$g/last-off/inside.txt" "$g/last-on/inside.txt" || why="$why; last: the pictures on != off"
+    p=$(diff <(sed 's/.* polys //' "$g/last-off/pictures.txt") <(sed 's/.* polys //' "$g/last-on/pictures.txt") | grep -c '^<')
+    [ "$p" -ge 10 ] || why="$why; last: only $p pictures whose last polygons lie outside"
     # the control: with a margin of 200 dots what is not sent counts as inside, so the comparison must see that it is missing
     same "$g/wide-off/common.txt" "$g/wide-on/common.txt" || why="$why; wide: the game differs"
     ! same "$g/wide-off/inside.txt" "$g/wide-on/inside.txt" || why="$why; the control: pictures without what lies near the edges are equal"
-    for k in on job-on job-index job-mixed; do
+    same "$g/strong-off/inside.txt" "$g/strong-on/inside.txt" || why="$why; the sides of Stronger 3D: the pictures on != off"
+    ! same "$g/strong-off/inside.txt" "$g/strong-narrow/inside.txt" || why="$why; the sides of Stronger 3D: the narrow ones do as well"
+    for k in on job-on job-index job-mixed strong-on; do
         l=$(sed -n 's/^offscreen: \([0-9]*\) models left out, \([0-9]*\) triangles of them; \([0-9]*\) triangles cut .*; \([0-9]*\) pictures of another size.*/\1 \2 \3 \4/p' \
             "$g/$k/out.txt")
         [ $k != on ] || s=$l
@@ -1043,7 +1130,8 @@ gate_offscreen() {
         set -- $s
         ok "offscreen: $1 models with $2 triangles and $3 cut triangles not sent, all outside: what is inside $n pictures is equal," \
            "at the STARTRENDER and drawn by the job alone, there also by index and with $m switches mixed; the game equal" \
-           "($(grep -c '^state ' "$g/on/common.txt") state lines without the TA's column); the control differs"
+           "($(grep -c '^state ' "$g/on/common.txt") state lines without the TA's column); the control differs;" \
+           "Stronger 3D's sides: $l"
     else fail "offscreen:${why#;}"; fi
 }
 
@@ -1071,7 +1159,7 @@ gate_scene_skip() {
         case $l in "replay: OK"*) ;; *) why="$why; $k: ${l:-no verdict (exit $(rc_of "$g/$k"))}" ;; esac
         grep -q '^replay skip: 2 scene records (2 written, 0 refused), 1 movie stops' "$g/$k/out.txt" ||
             why="$why; $k: $(grep -m1 '^replay skip:' "$g/$k/out.txt")"
-        grep -q '^shadow: OK' "$g/$k/out.txt" || why="$why; $k: no shadow OK"
+        grep -q '^shadow: OK, [1-9]' "$g/$k/out.txt" || why="$why; $k: no shadow OK"
         lines_same "$g/record" "$g/$k" || why="$why; $k state lines != the recording's"
     done
     grep -q '^replay skip MISMATCH' "$g/drift/out.txt" && grep -q '^replay: FAILED' "$g/drift/out.txt" ||
@@ -1120,10 +1208,10 @@ gate_scene_skip() {
         why="$why; real card, Knuckles: EV0080 pressed at '$kp', cut at '$kc' (not deferred past the level's start)"
     side "$g/realKr" 3600 SA_REPLAY="$(cygpath -m "$g/realK/log.txt")" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 \
         SA_NO_RECOMP=1
-    local m7=(SA_FAST=1 SA_POKE16=8170:8C7A7F1C=7 SA_SKIP=1)
-    side "$g/m7closed" 8400 "${SKIP_SESSION[@]/1100:char 5/1100:char 3;8300:skip}" "${m7[@]}"
-    side "$g/m7real" 8400 "${SKIP_SESSION[@]/1100:char 5/1100:char 3;8300:skip}" "${m7[@]}" SA_SKIP_REAL=1
-    side "$g/m7watch" 8400 "${SKIP_SESSION[@]/1100:char 5/1100:char 3}" SA_FAST=1 SA_POKE16=8170:8C7A7F1C=7
+    local m7=(SA_FAST=1 SA_POKE16=8210:8C7A7F1C=7 SA_SKIP=1)
+    side "$g/m7closed" 8440 "${SKIP_SESSION[@]/1100:char 5/1100:char 3;8340:skip}" "${m7[@]}"
+    side "$g/m7real" 8440 "${SKIP_SESSION[@]/1100:char 5/1100:char 3;8340:skip}" "${m7[@]}" SA_SKIP_REAL=1
+    side "$g/m7watch" 8440 "${SKIP_SESSION[@]/1100:char 5/1100:char 3}" SA_FAST=1 SA_POKE16=8210:8C7A7F1C=7
     side "$g/g5600" 5600 SA_RTC_BASE=2400000000 SA_PRESS_START40=1 SA_NO_RENDER=1 SA_STATELOG=1 SA_SKIP=1
     run "$g/pad" 10 SA_PRESS_START40=1 SA_SKIP=1 SA_SKIP_PAD=1 SA_NO_RECOMP=1 # refused before the first field
     case $(replay_line "$g/realKr") in "replay: OK"*) ;; *) why="$why; real card, Knuckles' replay: $(replay_line "$g/realKr")" ;; esac
@@ -1131,7 +1219,7 @@ gate_scene_skip() {
         why="$why; real card, Knuckles' replay: $(grep -m1 '^replay skip:' "$g/realKr/out.txt")"
     lines_same "$g/realK" "$g/realKr" || why="$why; real card, Knuckles: replay state lines != the recording's"
     # movie 7 (file index 8) on the player's card: Knuckles' story in fast mode, the game's own player path made to
-    # play it by a poke of the movie queue word (7 for the game's 2 at boundary 8170), a script press at 8300: not
+    # play it by a poke of the movie queue word (7 for the game's 2 at boundary 8210), a script press at 8340: not
     # taken on the player's card, stopped on a closed one (so it plays there); the press not taken leaves the game as
     # the same session with no skip module and no press (m7watch: state lines equal)
     lines_same "$g/m7real" "$g/m7watch" ||
@@ -1322,7 +1410,7 @@ gate_warp_script_50() {
         s=$(grep -m1 '^shadow: \(OK\|MISMATCH\)' "$g/$k/out.txt")
         case $l in "replay: OK"*) case $l in *"not reached"*) why="$why; $k: $l" ;; esac ;;
                    *) why="$why; $k: ${l:-no verdict (exit $(rc_of "$g/$k"))}" ;; esac
-        case $s in "shadow: OK"*) ;; *) why="$why; $k: ${s:-no shadow verdict}" ;; esac
+        case $s in "shadow: OK, "[1-9]*) ;; *) why="$why; $k: ${s:-no shadow verdict}" ;; esac
         grep -qE '^video: mode 50( |$)' "$g/$k/out.txt" || why="$why; $k: not replayed in 50 Hz"
         grep -q "^replay: a fast build's recording" "$g/$k/out.txt" || why="$why; $k: not replayed in fast mode"
         grep -q '^fast: watchdog' "$g/$k/out.txt" && why="$why; $k: a watchdog line"
@@ -1365,6 +1453,7 @@ gate_sound_driver() {
         name=${r%%|*}
         local o=$g/$name/out.txt at
         [ "$(rc_of "$g/$name")" = 0 ] || why="$why; $name: exit $(rc_of "$g/$name")"
+        bot_done "$g/$name" || why="$why; $name: $(bot_said "$g/$name")"
         at=$(grep -m1 -o 'warp: frame [0-9]* req [0-9]* [a-z-]*arrived level 38 ' "$o" | awk '{ print $3 }')
         if [ -z "$at" ]; then why="$why; $name: never arrived in Sand Hill"; continue; fi
         # "frame N:" report lines, each followed by its "  aica: arm I instr, key-ons K, ..., far F" line
@@ -1549,8 +1638,10 @@ gate_called_forms() { # the natives' called forms: samples beside the interprete
             SA_CALLED_CHECK=1 SA_CALLED_FORGE=2 SA_CALLED_FIRST=1 SA_CALLED_EVERY=0 SA_CALLED_PLANT=$k
     done
     ended
-    grep -q '^warpbot: summary: .* 0 failed' "$g/plain/out.txt" || why="$why; plain: a target failed"
-    for k in plain check act all; do [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k: exit $(rc_of "$g/$k")"; done
+    for k in plain check act all; do
+        bot_done "$g/$k" || why="$why; $k: $(bot_said "$g/$k")"
+        [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k: exit $(rc_of "$g/$k")"
+    done
     same "$g/act/state.txt" "$g/check/state.txt" ||
         why="$why; the check changed the run at $(diff "$g/act/state.txt" "$g/check/state.txt" | grep -m1 -o '^[<>] state [0-9]*')"
     same "$g/plain/state.txt" "$g/all/state.txt" ||
@@ -1597,7 +1688,7 @@ gate_trifar() { # the sphere query's far triangles: forged cases, planted faults
         for k in off on; do # every column but the CPU's, whose hash has the instruction count in it
             sed -n 's/^\(state [0-9]* \)[0-9A-F]* /\1/p; /^regs /p' "$g/$name-$k/out.txt" > "$g/$name-$k/common.txt"
             bot_lines "$g/$name-$k"
-            grep -q '^warpbot: summary: .* 0 failed' "$g/$name-$k/out.txt" || why="$why; $name $k: a target failed"
+            bot_done "$g/$name-$k" || why="$why; $name $k: $(bot_said "$g/$name-$k")"
             [ "$(grep -c '^regs ' "$g/$name-$k/common.txt")" -gt 1000 ] || why="$why; $name $k: no register lines"
         done
         same "$g/$name-off/common.txt" "$g/$name-on/common.txt" ||
@@ -1655,7 +1746,7 @@ gate_hidden() { # the work of a step that is not drawn: every row forged, plante
             bot_lines "$g/$name-$k"
         done
         for k in off on mixed; do
-            grep -q '^warpbot: summary: .* 0 failed' "$g/$name-$k/out.txt" || why="$why; $name $k: a target failed"
+            bot_done "$g/$name-$k" || why="$why; $name $k: $(bot_said "$g/$name-$k")"
             [ $k = off ] || same "$g/$name-off/common.txt" "$g/$name-$k/common.txt" ||
                 why="$why; $name: off and $k differ from $(diff "$g/$name-off/common.txt" "$g/$name-$k/common.txt" | grep -m1 -o '^[<>] [a-z]* [0-9]*')"
             same "$g/$name-off/warpbot_common.txt" "$g/$name-$k/warpbot_common.txt" || why="$why; $name $k: warpbot lines differ"
@@ -1713,15 +1804,15 @@ gate_whole_shadow() {
     side "$g/check" 200000 "${e[@]}" "${WHOLE_CHECK[@]}"
     side "$g/check-apps" 200000 "${e[@]}" "${WHOLE_APPS[@]}" "${WHOLE_CHECK[@]}" SA_WHOLE_REF=1
     ended
-    grep -q '^warpbot: summary: .* 0 failed' "$g/off/out.txt" || why="$why; off: a target failed"
     for k in on off force check-apps plain check; do
+        bot_done "$g/$k" || why="$why; $k: $(bot_said "$g/$k")"
         [ "$(rc_of "$g/$k")" = 0 ] || why="$why; $k: exit $(rc_of "$g/$k")"
         case $k in plain|check) m=plain ;; *) m=off ;; esac
         same "$g/$m/state.txt" "$g/$k/state.txt" ||
             why="$why; $k: differs from $m at $(diff "$g/$m/state.txt" "$g/$k/state.txt" | grep -m1 -o '^[<>] state [0-9]*')"
     done
+    for k in on off force; do grep '^regs ' "$g/$k/out.txt" > "$g/$k/regs.txt"; done # all three before the first compare
     for k in on off force; do
-        grep '^regs ' "$g/$k/out.txt" > "$g/$k/regs.txt"
         same "$g/off/regs.txt" "$g/$k/regs.txt" || why="$why; $k: the registers differ from off's"
         same "$g/off/pictures.txt" "$g/$k/pictures.txt" || why="$why; $k: the pictures differ from off's"
     done
@@ -1753,7 +1844,7 @@ gate_pairs_forge() { # the pass over all pairs of objects with the game's own co
     run "$g" 1000000 SA_FAST=1 SA_RTC_BASE=2400000000 SA_NO_RENDER=1 SA_BOT_LIVES=1 SA_GD_THREAD=0 SA_WARP="$PAIRS_BOT" \
         SA_PAIRS_FORGE=150:100
     [ "$(rc_of "$g")" = 0 ] || why="$why; exit $(rc_of "$g")"
-    grep -q '^warpbot: summary: .* 0 failed' "$g/out.txt" || why="$why; a target failed"
+    bot_done "$g" || why="$why; $(bot_said "$g")"
     sum=$(sed -n 's/^pairs forge: \([1-9][0-9]* passes at [0-9]* places of the game, 0 wrong\), .*; \([0-9]* pairs\)$/\1, \2/p' "$g/out.txt")
     [ -n "$sum" ] || why="$why; $(grep -m1 '^pairs forge: [0-9]* passes' "$g/out.txt" || echo 'no pairs forge line')"
     plants=$(sed -n 's/^pairs forge: planted faults, found in case: //p' "$g/out.txt")
@@ -1780,6 +1871,7 @@ for gt in "${GATES[@]}"; do
     g5600-fast-50) gate_g5600_fast_50 ;;
     warp-script-50) gate_warp_script_50 ;;
     warp-as) gate_warp_as ;;
+    boss-rings) gate_boss_rings ;;
     proven-waits) gate_proven_waits ;;
     stripjob) gate_stripjob ;;
     stripidx) gate_stripidx ;;

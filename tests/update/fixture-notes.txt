@@ -1,0 +1,23 @@
+sarecomp3ds-update 1 test
+seq 14
+game sarecomp3ds 0.3.4 37650000 032c1f425d51949558c6745b20c55cf2746f23a35e42dc7688cae2dedaa83f40 v0.3.4/sarecomp3ds.cia
+game sarecomp3ds-3d 0.3.4 37650000 a072a577639b915427abc232ba82a0894d53be1c8a6913cb56bc9b95feee4a83 v0.3.4-3d/sarecomp3ds-3d.cia
+point sarecomp3ds The first point has the length that most points have
+point sarecomp3ds A second point, a little shorter
+point sarecomp3ds A third point of about the same length
+point sarecomp3ds And the fourth, the last that the page takes
+note sarecomp3ds A note may be 110 characters long, which is two or three lines of the page, and this one is as long as may be.
+note sarecomp3ds The second is just as long, so that a page of them shows how the further lines are set in under the first one.
+note sarecomp3ds A short one
+note sarecomp3ds Notes stand in the notice's order, each after a bullet
+note sarecomp3ds The list is longer than the page: Up and Down scroll it by one line
+note sarecomp3ds B goes back to the page before, where nothing has been chosen
+note sarecomp3ds A copy that is older than the notes does not know this kind of line and ignores it
+note sarecomp3ds It shows the four points as before, and offers the same file
+note sarecomp3ds Signs such as < > & % ' and " are plain characters here
+note sarecomp3ds AWordThatIsWiderThanTheWholePageIsCutWhereItFitsAndGoesOnInTheNextLineAsAPointDoes
+note sarecomp3ds The next note is the last, and the longest again
+note sarecomp3ds Twelve notes are the most a game keeps, and with four points the file has then used under half of 4,096 bytes.
+note sarecomp3ds-3d The 3D game's own note
+end
+sig k1 Nwkuc+lnbxK0b1PXuHZA9r6V+g0jno8v7J6yPAm6ufGX/3e/8d4uQyv2G5ee34eBZSXjlIXdXRtjSoHcIeB8Dg==

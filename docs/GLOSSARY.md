@@ -26,7 +26,7 @@
 | manifest | `build/trace/manifest.csv`: which traces go into a generated set, with groups and priorities ([COVERAGE.md](COVERAGE.md)) |
 | Maple | the Dreamcast's controller bus |
 | Menu | the app's menu (hold SELECT, or ZL+ZR): Warp and Settings ([CONFIG.md](CONFIG.md)) |
-| native block | hand-written exact C for a hot guest function or loop |
+| native block | exact C that replaces a hot guest function or loop |
 | overlay | code loaded at run time at a fixed address: stages, events, the movie player |
 | poke | a logged RAM write of the warp machine, applied and checked by replays |
 | PvrFrame | the core's captured frame, handed to a renderer |

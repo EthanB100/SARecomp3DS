@@ -114,6 +114,12 @@ story target of the six characters; `tools/recomp/chains-quick.txt` holds the `b
 `report` marks a target ok when the bot and the scene log both put the player on it for at least 90% of its window.
 `--locks` makes runs share two emulator slots with other users.
 
+`matrix` skips the chains that are finished (`exit 0` in the run's `done.txt`), so the same command goes on where it
+stopped. One Ctrl+C ends it with its runners at once (exit code 130). A runner that ends badly and a chain that cannot be
+played do not stop the others; the last line names them, with exit code 3 for the first and 1 for the second. A chain whose
+game was lost (it went where the 3DS would end it, [TESTING.md](TESTING.md), "Running the gates") has ended badly too: its
+trace has a hole from there on. `make_set.sh` leaves such a trace out of the set and plays the chain again.
+
 `tools/recomp/satbtool.py` merges traces (`merge`), shows what one adds to a base (`diff`), counts (`stats`) and writes
 the dynamic rows of the manifest (`manifest`).
 

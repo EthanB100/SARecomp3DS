@@ -1335,6 +1335,166 @@ static void t_tails(void) {
     check(ws.tails_follows == 0 && has("warp: frame 0 tails follows off"), "tails: the script command turns it off");
 }
 
+/* The boss rings setting (the play app's "Reset rings at bosses", Off by default): the ring count written 0 at the
+ * first boundary of a boss's level start (level state 4, no player yet, levels 15 to 25), once, and only while it is
+ * still the count the player brought; never for a stage, a field or a title demo, never on an act change inside a boss
+ * (the player object stays) or for rings the boss gave; nothing at all while off (warp_init's default); dry mode makes
+ * the live lines; the command line and the script. */
+static void rings_level(int lv, int act, int before) { /* free play with `before` rings, the load, the level start */
+    w32(SA_V_PLAYER1, 0x8C800000u);
+    w16(SA_V_RINGS, (u32)before);
+    run_apply(3);
+    w32(SA_V_PLAYER1, 0);
+    game(4, 0, lv, act);
+    run_apply(2);
+    game(4, 1, lv, act);
+    run_apply(4);
+    game(4, 4, lv, act);
+}
+static void rings_session(int dry, int on) { /* on: 1 or 0 set, -1 never set */
+    memset(g_ram_arr, 0, sizeof g_ram_arr);
+    g_nlog = 0;
+    F = 0;
+    g_apply = dry;
+    g_applied = 0;
+    warp_init(NULL, log_cb, dry);
+    if (on >= 0) warp_set_boss_rings(on);
+    game(5, 0xF, 26, 3);
+    w32(SA_V_PLAYER1, 0x8C800000u);
+    run_apply(5);
+}
+static int rings_now(void) { return (int)sa_rd16(SA_V_RINGS); }
+static void rings_walk(int dry, int on) { /* every level 0 to 42 with 48 rings, then what a boss does itself */
+    rings_session(dry, on);
+    for (int lv = 0; lv <= 42; lv++) {
+        rings_level(lv, 0, 48);
+        run_apply(3);
+    }
+    rings_level(19, 0, 48); /* Perfect Chaos: Super Sonic's 50, given while the player is there */
+    run_apply(3);
+    w32(SA_V_PLAYER1, 0x8C800000u);
+    game(4, 0xF, 19, 0);
+    run_apply(4);
+    w16(SA_V_RINGS, 50);
+    run_apply(4);
+}
+static void t_boss_rings(void) {
+    WarpStatus ws;
+    int bad = 0, n = 0;
+    char want[96];
+    rings_walk(0, -1);
+    warp_status(&ws);
+    check(!has("option:boss_rings") && !has("boss rings") && ws.boss_rings == 0 && rings_now() == 50,
+          "boss rings: the default is the game's behaviour, nothing written or logged");
+    rings_session(0, 0);
+    for (int lv = 0; lv <= 42; lv++) {
+        rings_level(lv, 0, 48);
+        run_apply(3);
+        bad += rings_now() != 48;
+    }
+    check(!bad && has("warp: frame 0 boss rings reset off") && !has("option:"), "boss rings: off logs its line, writes nothing");
+    /* on: each boss level once, at the first boundary; no other level */
+    rings_session(0, 1);
+    check(has("warp: frame 0 boss rings reset on"), "boss rings: on logs its line");
+    for (int lv = 0; lv <= 42; lv++) {
+        const int boss = lv >= 15 && lv <= 25;
+        rings_level(lv, 0, 48);
+        run_apply(1);
+        bad += rings_now() != (boss ? 0 : 48);
+        n += boss;
+        snprintf(want, sizeof want, "poke: frame %u w16 8C752B24 0000 old 0030 req 0 option:boss_rings", (unsigned)F);
+        bad += has(want) != boss;
+        run_apply(3);
+        bad += count("option:boss_rings") != n;
+    }
+    check(!bad && n == 11, "boss rings: on, 0 at the first boundary of each of the eleven boss levels, no other level");
+    /* rings of the fight, an act change inside the boss (the player object stays), a restart (the game's own 0) */
+    rings_session(0, 1);
+    rings_level(18, 0, 48);
+    run_apply(2);
+    w32(SA_V_PLAYER1, 0x8C800000u);
+    game(4, 0xF, 18, 0);
+    run_apply(3);
+    w16(SA_V_RINGS, 7);
+    run_apply(3);
+    game(4, 4, 18, 1);
+    run_apply(4);
+    game(4, 0xF, 18, 1);
+    run_apply(4);
+    check(rings_now() == 7 && count("option:boss_rings") == 1, "boss rings: the fight's rings stay, over an act change too");
+    w16(SA_V_RINGS, 0);
+    w32(SA_V_PLAYER1, 0);
+    game(4, 3, 18, 1);
+    run_apply(2);
+    game(4, 4, 18, 1);
+    run_apply(3);
+    check(rings_now() == 0 && count("option:boss_rings") == 1, "boss rings: a restart, nothing to write");
+    /* rings the boss gives itself: in the start's own field, and later in the start */
+    rings_level(19, 0, 48);
+    w16(SA_V_RINGS, 50);
+    run_apply(3);
+    check(rings_now() == 50 && count("option:boss_rings") == 1, "boss rings: rings given in the load's last field stay");
+    rings_level(19, 0, 48);
+    run_apply(1);
+    w16(SA_V_RINGS, 50);
+    run_apply(5);
+    check(rings_now() == 50 && count("option:boss_rings") == 2, "boss rings: rings given after the first boundary stay");
+    /* no rings: nothing to write; turned on inside a level start: from the next one on; a title demo: nothing */
+    rings_session(0, 1);
+    rings_level(20, 0, 0);
+    run_apply(3);
+    check(!has("option:"), "boss rings: no write with no rings");
+    rings_session(0, 0);
+    rings_level(20, 0, 48);
+    run_apply(1);
+    warp_set_boss_rings(1);
+    run_apply(4);
+    check(!has("option:") && rings_now() == 48, "boss rings: turned on inside a level start, nothing in this one");
+    rings_level(21, 0, 48);
+    run_apply(1);
+    check(rings_now() == 0, "boss rings: ... and in the next one yes");
+    warp_set_boss_rings(0);
+    rings_level(22, 0, 48);
+    run_apply(3);
+    check(rings_now() == 48 && has("boss rings reset off"), "boss rings: turned off again");
+    rings_session(0, 1);
+    w32(SA_V_DEMO, 1);
+    rings_level(15, 0, 48);
+    run_apply(3);
+    check(rings_now() == 48 && !has("option:"), "boss rings: nothing in a title demo");
+    /* dry mode with the logged pokes applied makes the live lines (the shadow check) */
+    static char live[4096][200];
+    rings_walk(0, 1);
+    int nl = g_nlog;
+    memcpy(live, g_log, sizeof live);
+    check(count("option:boss_rings") == 12 && rings_now() == 50, "boss rings: the walk's twelve writes, Super Sonic's 50 stay");
+    rings_walk(1, 1);
+    int same = g_nlog == nl;
+    for (int i = 0; same && i < nl; i++) same = !strcmp(live[i], g_log[i]);
+    check(same, "boss rings: dry mode with the logged pokes makes the live lines");
+    /* the lines and the script */
+    u32 fr;
+    WarpScript s;
+    check(warp_command_line("warp: frame 0 boss rings reset off\n", &fr) && fr == 0 &&
+              warp_command_line("warp: frame 9 boss rings reset on\n", &fr) && fr == 9 &&
+              !warp_command_line("poke: frame 12 w16 8C752B24 0000 old 0030 req 0 option:boss_rings\n", &fr),
+          "boss rings: its lines are commands, its poke is not");
+    reset(1);
+    warp_feed_command("warp: frame 0 boss rings reset on\n");
+    warp_status(&ws);
+    check(ws.boss_rings == 1 && has("warp: frame 0 boss rings reset on"), "boss rings: the fed line sets it, same line");
+    warp_feed_command("warp: frame 0 boss rings reset off\n");
+    warp_status(&ws);
+    check(ws.boss_rings == 0, "boss rings: ... and off");
+    reset(0);
+    check(warp_script_parse(&s, "0:bossrings 1;100:char 0;5000:bossrings 0") == 3 && s.cmd[0].kind == s.cmd[2].kind &&
+              s.cmd[0].kind != s.cmd[1].kind,
+          "boss rings: the script command parses");
+    warp_script_run(&s, 0);
+    warp_status(&ws);
+    check(ws.boss_rings == 1, "boss rings: the script command turns it on");
+}
+
 static void t_lives(void) {
     reset(0);
     story(0);
@@ -2798,6 +2958,16 @@ static void t_lines(void) {
           "and main RAM too where the work of a step that is not drawn is in the other state");
     check(!r.have_hidden && !r.hidden, "replay log: without its line that work is not left out");
     replog_free(&r);
+    /* the game's Sound Output at the start (core/hw/dc_hw.h): the first line alone, whole, and stereo without it */
+    replog_init(&r);
+    replog_line(&r, "sound: driver stuck? frame 12: 9.0 ARM7 instructions a sample\n");
+    replog_line(&r, "sound: output mon"); /* cut by closing the emulator */
+    replog_line(&r, "sound: frame 700 output mono kept in settings.txt took 40.0 ms\n");
+    check(!r.have_sound && !r.sound, "replay log: without the sound output's line it is stereo");
+    replog_line(&r, "sound: output mono\r\n");
+    replog_line(&r, "sound: output stereo\n");
+    check(r.have_sound && r.sound == 1, "replay log: the sound output's first line");
+    replog_free(&r);
     /* the work of a step that is not drawn (core/natives/hidden.h): its first line decides, on its own */
     replog_init(&r);
     replog_line(&r, "fast: hidden: 12 pieces left out, 3 refused by a check\n");
@@ -2806,7 +2976,18 @@ static void t_lines(void) {
     replog_line(&r, "fast: hidden off\n");
     replog_finish(&r);
     check(r.have_hidden && r.hidden == 1 && r.have_trifar && !r.trifar, "replay log: that work's first line");
+    check(!r.have_busword && !r.busword, "replay log: without its line the controller bus's list is read the old way");
     replog_free(&r);
+    /* the controller bus's list (core/hw/dc_hw.h g_busword): its first line decides, in a log of either engine */
+    for (int on = 0; on < 2; on++) {
+        replog_init(&r);
+        replog_line(&r, "sys: busword 1 config -1 replay -\n");
+        replog_line(&r, on ? "maple: busword on\n" : "maple: busword off\n");
+        replog_line(&r, on ? "maple: busword off\n" : "maple: busword on\n");
+        replog_finish(&r);
+        check(r.have_busword && r.busword == on && !r.have_trifar, "replay log: the bus's list's first line");
+        replog_free(&r);
+    }
 }
 
 /* Which state the sphere query's far triangles are in (replog.h; the work of a step that is not drawn has the same
@@ -2845,6 +3026,10 @@ static void t_replay_state(void) {
           src_has("source/platform/3ds/main.c", "g_trifar_on = replog_trifar_state(g_cfg.trifar, replaying, tri_rec, 1);") == 1 &&
           src_has("source/platform/3ds/main.c", "g_trifar_on = ") == 1 && !src_has("source/platform/3ds/hwsys.c", "g_trifar_on"),
           "far triangles: the apps name no state by themselves, and one line sets it");
+    check(src_has("source/platform/3ds/hwsys.c", "g_cfg.busword = -1;") == 1 &&
+          src_has("source/platform/3ds/main.c", "g_busword = replog_trifar_state(g_cfg.busword, replaying, bus_rec, 1);") == 1 &&
+          src_has("source/platform/3ds/main.c", "g_busword = ") == 1 && !src_has("source/platform/3ds/hwsys.c", "g_busword ="),
+          "the controller bus's list: the apps name no state by themselves, and one line sets it");
     check(src_has("source/platform/3ds/hwsys.c", "g_cfg.hidden_draw = -1;") == 1 &&
           src_has("source/platform/3ds/main.c",
                   "g_hidden_on = replog_trifar_state(g_cfg.hidden_draw, replaying, hid_rec, 1) && g_hid_nmain;") == 1 &&
@@ -2855,7 +3040,8 @@ static void t_replay_state(void) {
 /* The results latch (scene.c): player 1's controller off with control on in a running level reads as a results
  * screen only while it stays off. Twinkle Park act 0 turns it off for about 100 fields of play and gives it back
  * (a warp then waited "results" for 2,300 fields until a pause); a real results screen keeps it off until
- * control goes too and the level ends. The bottom screen's wait line needs WarpStatus.waited. */
+ * control goes too and the level ends. In an adventure field there are no results: the same reading is a menu there (the
+ * Chao Race's). The bottom screen's wait line needs WarpStatus.waited. */
 static void t_results_latch(void) {
     WarpStatus st;
     reset(0);
@@ -2894,6 +3080,27 @@ static void t_results_latch(void) {
     warp_cancel(F);
     warp_status(&st);
     check(st.waited == 0 && st.wait == WARP_WAIT_NONE, "no wait once cancelled");
+    /* no results in a field: the Chao Race's own menu holds the controller, the bottom screen must not speak of results */
+    reset(0);
+    story(0);
+    game(5, 0xF, 42, 0);
+    run(40);
+    w8(SA_V_CTRL_P1, 0);
+    run(2);
+    warp_arm(F, 19, 0, WARP_VIA_SCRIPT);
+    run(700);
+    warp_status(&st);
+    check(has("waiting control") && !has("waiting results") && !has("request level") && st.wait == WARP_WAIT_CONTROL &&
+          st.waited >= 600, "a menu of a field: the warp waits for the controls, not for results");
+    w8(SA_V_CTRL, 0);
+    run(100);
+    check(!has("request level") && count("waiting ") == 1, "and with control off too");
+    w8(SA_V_CTRL, 1);
+    run(100);
+    check(!has("request level") && count("waiting ") == 1, "nor does it go when only that comes back");
+    w8(SA_V_CTRL_P1, 1); /* BACK */
+    run(40);
+    check(has("request level 19 act 0 how free"), "and it goes when the player can move again");
 }
 
 /* The request's life (warp.c request_lost): a request is live only while the game still holds what the machine wrote,
@@ -3467,6 +3674,7 @@ int main(void) {
     t_warped_lines();
     t_follower();
     t_tails();
+    t_boss_rings();
     t_lives();
     t_demo();
     t_as();

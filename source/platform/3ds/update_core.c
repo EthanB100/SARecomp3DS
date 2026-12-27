@@ -48,6 +48,20 @@ const char *upd_result_name(UpdResult r)
     return ((unsigned)r < UPD_R_COUNT) ? n[r] : "?";
 }
 
+/* ---- the check's two tries ---- */
+
+int upd_check_again(int tries, UpdResult r, int answers, uint32_t ms)
+{
+    return tries == 1 && r == UPD_R_NO_ANSWER && !answers && ms <= UPD_DEADLINE_MS - UPD_AGAIN_MS - UPD_AGAIN_LEFT_MS;
+}
+
+void upd_check_limits(int n, uint32_t left, long *connect_ms, long *whole_ms)
+{
+    const uint32_t c = n > 1 ? 10000u : 5000u, w = n > 1 ? 15000u : 10000u;
+    *connect_ms = (long)(c < left ? c : left);
+    *whole_ms = (long)(w < left ? w : left);
+}
+
 /* ---- versions ---- */
 
 static int is_digit(char c)
@@ -318,25 +332,26 @@ static int parse_seq(const char *t, size_t n, int32_t *out)
     return 1;
 }
 
-/* A "point" line's rest (after "point "): "<name> <text>". Kept when name is the app's own, the text is 1 to
- * UPD_POINT_MAX bytes of 0x20-0x7E with no space at either end, and fewer than UPD_POINTS_MAX are kept already. Any
- * other point line is ignored, never refused: a point is shown text, and a notice must never stop being read because
- * of one (docs/design/update-notes.md). */
-static void take_point(const char *s, size_t n, const char *name, UpdManifest *out)
+/* A "point" or "note" line's rest (after "point " or "note "): "<name> <text>". Kept in list[*count] (max texts of up to
+ * longest bytes, each with its NUL) when name is the app's own, the text is 1 to longest bytes of 0x20-0x7E with no
+ * space at either end, and fewer than max are kept already. Any other such line is ignored, never refused: it is shown
+ * text, and a notice must never stop being read because of one (docs/design/update-notes.md). */
+static void take_text(const char *s, size_t n, const char *name, char *list, size_t longest, int max, int *count)
 {
     size_t k = strlen(name);
     if (n < k + 2 || memcmp(s, name, k) != 0 || s[k] != ' ')
         return; /* another name (also one that only starts with this one), or no text */
     const char *t = s + k + 1;
     size_t tl = n - k - 1;
-    if (tl > UPD_POINT_MAX || t[0] == ' ' || t[tl - 1] == ' ' || out->npoints >= UPD_POINTS_MAX)
+    if (tl > longest || t[0] == ' ' || t[tl - 1] == ' ' || *count >= max)
         return;
     for (size_t i = 0; i < tl; i++)
         if ((unsigned char)t[i] < 0x20 || (unsigned char)t[i] > 0x7E)
             return;
-    memcpy(out->point[out->npoints], t, tl);
-    out->point[out->npoints][tl] = 0;
-    out->npoints++;
+    char *to = list + (size_t)*count * (longest + 1);
+    memcpy(to, t, tl);
+    to[tl] = 0;
+    ++*count;
 }
 
 UpdReadErr upd_parse_body(const char *buf, size_t len, int channel, const char *name, UpdManifest *out)
@@ -363,8 +378,14 @@ UpdReadErr upd_parse_body(const char *buf, size_t len, int channel, const char *
             pos = next;
             break;
         }
-        if (n > 6 && memcmp(s, "point ", 6) == 0) { /* its text has spaces: read whole, not as tokens */
-            take_point(s + 6, n - 6, name, out);
+        /* these texts have spaces: read whole, not as tokens */
+        if (n > 6 && memcmp(s, "point ", 6) == 0) {
+            take_text(s + 6, n - 6, name, out->point[0], UPD_POINT_MAX, UPD_POINTS_MAX, &out->npoints);
+            pos = next;
+            continue;
+        }
+        if (n > 5 && memcmp(s, "note ", 5) == 0) {
+            take_text(s + 5, n - 5, name, out->note[0], UPD_NOTE_MAX, UPD_NOTES_MAX, &out->nnotes);
             pos = next;
             continue;
         }
@@ -671,6 +692,8 @@ static const char *const k_text[UPD_T_COUNT] = {
                       "and install it with FBI. Your save and settings stay as they are.",
     [UPD_T_PAGE_P3] = "This page shows once for each new version. The Menu (hold SELECT) shows a reminder.",
     [UPD_T_PAGE_OK] = "OK",
+    [UPD_T_NOTES_ROW] = "What's new",
+    [UPD_T_NOTES_TITLE] = "What's new in %v",
     [UPD_T_NOTE] = "Version %v is out: see the Menu",
     [UPD_T_MENU_LINE] = "%g %v is out (you have %i). See Releases on the project's GitHub page.",
     [UPD_T_ROW] = "Check for updates",

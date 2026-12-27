@@ -57,7 +57,7 @@ static float shift_new(const float vr[4], float e, float z) {
 }
 
 static void check_eye(void) {
-    static const float ss[] = {0.0f, 0.4f, 0.5f, 1.0f, 2.99f, 3.0f, 6.0f, 7.3f, 9.0f, 11.99f, 12.0f, 17.99f, 18.0f, 23.99f, 24.0f};
+    static const float ss[] = {0.0f, 0.4f, 0.5f, 1.0f, 2.99f, 3.0f, 6.0f, 7.3f, 9.0f, 11.99f, 12.0f, 15.0f, 17.99f, 18.0f, 21.0f, 23.99f, 24.0f};
     static const float zcs[] = {5.0f, 30.0f, 40.0f, 50.0f, 200.0f};
     static const float pops[] = {0.0f, 0.25f, 0.5f, 1.0f};
     static const float flats[] = {0.0f, 0.37f, 1.0f};

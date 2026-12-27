@@ -54,6 +54,34 @@ console, before (2026-12-22 and 23) and with 0.5.0, in pictures a second (30 is 
 2026-12-24, also has 28 in Sky Deck 3 and Windy Valley 1, 29 in Final Egg 2 and 30 in Windy Valley 2; the slowest second
 in these five acts had 20.
 
+0.5.1 needs the same on this route: 25.1 ms in the mean of the five acts, in a replay of 2026-12-26 on the same console
+(30.7, 24.2, 16.3, 27.3 and 27.1 in the order of the table). Two runs of one program differ by up to 0.24. What it gains
+lies elsewhere. From logs of one person's play, in pictures a second: in Speed Highway 2 the slowest second had 28.5,
+where the breaking glass took a test version of 0.5.0 down to 19 to 21. Chaos 4 as Sonic had 29.5 flat and 28.1 in 3D;
+with 0.5.0 it was 25.6 and 19.4. As Tails it had 25.3 and 23.8. These are single fights, 34 to 98 seconds of each kind.
+The smaller copies of far textures (`mipmake`) save the graphics chip 4.0 ms a picture in Final Egg 2 and the main
+processor 0.9; in Sky Deck 3 they change nothing that can be measured.
+
+New in 0.5.1 is also the bit 32768 of `routines` ([design/natives.md](design/natives.md), "A light that stands there many
+times"). The game adds its main light to a list of up to 32 entries again after every death
+and at every place, a stage's next act among them (only a change between the parts of the Mystic Ruins, or of the Past,
+adds none), and did its work once for each entry; so what this saves grows with the session, and `tools/yardstick.sh`,
+which visits six places, hardly shows it. The table gives the milliseconds saved with so many entries of that light, in
+the mean of the pictures of about 40 seconds in a place (13 in the garden), and the one of eight kept pictures that
+gains most. No console has measured it: the ARM instructions and cache misses of the finished program were counted in a
+simulator for the kept pictures and turned into time by a formula that was fitted to a console; the means apply that
+price to the game's own instructions, counted in every picture.
+
+| Place | 2 entries, mean | 10, mean | 30, mean | 30, the picture that gains most |
+|---|---|---|---|---|
+| E-101 mkII | 0.2 | 0.7 | 1.9 | 36.8 to 31.3 |
+| Chaos 4 | 0.2 | 0.6 | 1.6 | 31.4 to 28.0 |
+| Chao Garden in Station Square | 0.2 | 0.9 | 2.5 | 19.4 to 13.6 |
+| Sky Deck 3 as Knuckles | 0.1 | 0.2 | 0.7 | 28.4 to 25.8 |
+| Final Egg 2 | 0.0 | 0.1 | 0.1 | 27.6 to 25.3 |
+
+None of the 40 kept pictures got dearer; the 22 in which nothing asks for that light cost the same as before.
+
 ## What a speed change must keep
 
 Given the same button presses, the game must play out the same way, glitches included, so that no player can tell the
@@ -144,6 +172,13 @@ matched.
 - A logic step alone takes about 13 ms of its 16.7 ms on the console, so skipping pictures can't reach full speed.
 - Speed follows instructions per picture: the slow areas run 2.4 to 2.9 million SH-4 instructions per picture, and full
   speed needs about 1.5 million. The cost per instruction follows the instruction cache.
+- Code that no trace reached runs in the slow form of the generated code: about 20 ARM instructions for one of the
+  game's instead of 3.5 to 5. The glass that falls at the end of Speed Highway 2 and the rope bridge that breaks up at
+  the end of Windy Valley 1 were such places. Both have tier rules now ([design/threaded-tier.md](design/threaded-tier.md)),
+  and small models are drawn in one piece ([design/natives.md](design/natives.md)). Counted in the simulator on captured
+  pictures, 0.5.0 against now: the glass 37.0 and 25.5 ms a picture (55 pictures), the bridge 25.4 and 21.9 (28; up to
+  7.0 less in a single one), Perfect Chaos after a hit 23.6 and 21.4 (11). This is the game's own work for a picture;
+  sound and the rest come on top. On a console only the glass has been played since (above).
 - With 2x2 supersampling the GPU needed about 45 ms a frame in a busy stage, 25 without, which is why it's off by
   default.
 - Threads that share a core slow the main thread, so each busy core has one job: emulation on 0, helpers on 1, the

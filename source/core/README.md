@@ -19,7 +19,7 @@ This folder holds how the game's code runs; the rest of the Dreamcast and the ga
 | `hw/` | the memory map and the Dreamcast hardware outside the CPU: Holly, boot ROM services, disc, VMU |
 | `sound/` | the AICA sound chip and its ARM7 |
 | `video/` | the tile accelerator, the texture decoder, the render job's interface |
-| `natives/` | hand-written exact replacements of hot game code, and the native movie decoder |
+| `natives/` | exact, faster replacements of hot game code, and the native movie decoder |
 | `fast/` | the fast engine's untimed runtime |
 | `game/` | Sonic Adventure knowledge: game variables, scenes, warps, replays, the HUD split, the 60 fps option |
 

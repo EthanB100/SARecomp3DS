@@ -86,6 +86,14 @@ int fast_probe_head(u32 pc);
 #else
 extern int g_fast_ovl_off;
 #endif
+/* host diagnosis (SA_FAST_YIELDS=1): a "yield at" line for every yield, not only for the first of a stretch (in gameplay:
+ * for the first 200). Two runs whose steps are not equally long are cut at other instructions, so a field may differ at
+ * any cut of a level load, and a comparison needs the place of each */
+#ifdef __3DS__
+#define g_fast_yields_all 0
+#else
+extern int g_fast_yields_all;
+#endif
 
 /* The movie clock (fast.c): while a movie plays, time also passes with the CPU's instructions (docs/design/fast-runtime.md
  * "Movies"). 1 by default; 0 (host SA_FAST_MOVIE=off) is for diagnosis only (not for recordings). */
@@ -131,8 +139,8 @@ extern FastStats g_fast_stats;
 void fast_report(void (*out)(const char *line));
 /* The reason the last field ended (for logs): the kind of the stop the CPU was parked at and its PC. */
 const char *fast_field_end_kind(u32 *pc);
-/* An optional platform wall clock in milliseconds: with it, a field that runs longer than g_fast_watchdog_ms of
- * wall time is logged once (the wall-time watchdog never changes guest state). */
+/* An optional platform clock in milliseconds: with it, a field that runs longer than g_fast_watchdog_ms is logged once
+ * (the watchdog never changes guest state). The apps give the wall clock, the PC runner its thread's processor time. */
 extern u64 (*g_fast_clock_ms)(void);
 extern u32 g_fast_watchdog_ms;
 

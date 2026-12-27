@@ -68,6 +68,16 @@ for a in "$@"; do
 done
 shift $n
 [ -n "$JOBS" ] || set -- -j2 "$@"
+# This app's build directory (the Makefile's choice of BUILD), and in it the mark of a build that has not come to its end:
+# build_cia.sh packages no program while it is there. It stands from here on, before anything can stop this build, and
+# names the build: only that one's own end takes it away, as another build of this checkout may end while this one waits.
+if [ -n "$HW" ]; then BDIR=build/3ds-fast-hwtest; else BDIR=build/3ds-fast; fi
+MARK="$HERE/$BDIR/unfinished"
+ME="$$ $(date +%s)"
+mark() {
+    mkdir -p "$HERE/$BDIR" && echo "$ME" > "$MARK" || { echo "build.sh: $MARK cannot be written" >&2; exit 1; }
+}
+[ -n "$SA_BUILD_SLOT_ONLY" ] || mark
 case "$EXTRA_CFLAGS" in
     *[\"\\]*|*"
 "*) echo "build.sh: EXTRA_CFLAGS may not contain \", \\ or a line break (it is written into build_id.h as a C string)" >&2
@@ -210,13 +220,12 @@ BID="$(git -C "$HERE" describe --always --dirty 2>/dev/null || echo nogit) $(dat
 printf '#define SA_BUILD_ID "%s"\n#define SA_BUILD_FLAGS "%s"\n' "$BID" "$EXTRA_CFLAGS" > "$HERE/source/platform/3ds/build_id.h"
 echo "build id: $BID"
 
-# The flags stamp of this app's build directory (the Makefile's choice of BUILD).
-if [ -n "$HW" ]; then BDIR=build/3ds-fast-hwtest; else BDIR=build/3ds-fast; fi
-if [ -n "$S3D" ]; then BDIR=build/3ds-3d${HW:+-hwtest}; fi
+# The flags stamp of this app's build directory.
 stamp_flags() {
     B="$HERE/$BDIR"
     S="$B/cflags.txt"
-    mkdir -p "$B" || exit 1
+    # A later build of this app may have been given its slot first, and ended with the mark that was its own by then.
+    [ -e "$MARK" ] || mark
     if [ -f "$S" ]; then
         OLD=$(cat "$S")
         [ "$OLD" = "$EXTRA_CFLAGS" ] && return 0
@@ -240,14 +249,18 @@ stamp_flags() {
             *) KEEP=0 ;;
         esac
     done
+    # X.o, and the assembly X.cs1.s (kept with the order of the code, below) of a file that has no X.o: a build that was
+    # stopped between the two steps leaves it, and make would take it for one of the new flags. (One that has its X.o goes or
+    # stays with it.)
     ndel=0 nkeep=0
-    for o in "$B"/*.o; do
+    for o in "$B"/*.o "$B"/*.cs1.s; do
         [ -f "$o" ] || continue
-        n=${o##*/}
-        case "$n" in
-            *.shbin.o) continue ;; # shader binaries (picasso): no C flags
-            recomp_*.o)
-                d="${o%.o}.d"
+        x=${o%.o}; x=${x%.cs1.s}
+        case "$o" in *.cs1.s) [ ! -f "$x.o" ] || continue ;; esac
+        case "${x##*/}" in
+            *.shbin) continue ;; # shader binaries (picasso): no C flags
+            recomp_*)
+                d="$x.d"
                 hit=$KEEP
                 if [ "$hit" = 1 ] && [ -f "$d" ]; then
                     for p in $(sed 's/\\$//; s/^[^ ]*://' "$d"); do
@@ -263,7 +276,7 @@ stamp_flags() {
                 fi
                 if [ "$hit" = 1 ]; then nkeep=$((nkeep + 1)); continue; fi ;;
         esac
-        rm -f "$o" "${o%.o}.d" "${o%.o}.cs1.s"
+        rm -f "$x.o" "$x.d" "$x.cs1.s"
         ndel=$((ndel + 1))
     done
     printf '%s\n' "$EXTRA_CFLAGS" > "$S"
@@ -349,5 +362,6 @@ cd "$3" || exit 1
 shift 4
 exec make "$@"' build.sh "$EXTRA_CFLAGS" "$SA_PY" "$MKDIR" "$STORE" "$@"
 RC=$?
+[ $RC != 0 ] || [ "$(cat "$MARK" 2>/dev/null)" != "$ME" ] || rm -f "$MARK"
 [ "$STORE" = 0 ] || "$SA_PY" -I "$HERE/tools/objbuild.py" prune
 exit $RC

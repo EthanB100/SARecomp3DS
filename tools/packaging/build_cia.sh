@@ -35,8 +35,9 @@
 #            banner sound and icon are the maintainer's (assets/, never the drawn fallbacks), that the version is the
 #            CHANGELOG heading with a date (the first "## X.Y.Z - YYYY-MM-DD") and that it is greater than the game's line in the
 #            signed manifest SA_UPDATE_MANIFEST (tools/local.env; read through tools/packaging/update_manifest.py and
-#            the C of build/host/update_verify.exe). At the end it prints the manifest line the release will get:
-#            game <name> <version> <size> <sha256> <tag>/<file>.
+#            the C of build/host/update_verify.exe), and that this very ELF was proven the compiler's own program
+#            (tools/layout/coldsplit_check.py --proven; tools/layout/order_regen.sh proves the app it leaves). At the
+#            end it prints the manifest line the release will get: game <name> <version> <size> <sha256> <tag>/<file>.
 # Access list: the play app asks for the 15 services of cia/sarecomp3ds.rsf; the hardware test's RSF is made without
 # the update's ac:u, am:net, soc:U and ssl:C (11), its ELF must hold no network or install code (arm-none-eabi-nm: no
 # curl_easy_init, mbedtls_ssl_setup, socInit, amInit or AM_StartCiaInstall), and ciainfo.py --services checks each
@@ -60,7 +61,12 @@
 # tools/packaging/mkbanner.py; sound: SA_BANNER_SOUND or assets/banner_sound.wav; the app's picture: SA_BANNER_IMAGE
 # or assets/banner.png, or two layers SA_BANNER_BACK and SA_BANNER_FRONT; its plate, texture and depth:
 # SA_BANNER_PLATE, SA_BANNER_TEXTURE, SA_BANNER_DEPTH, SA_BANNER_CAMERA; see docs/BUILDING.md) and keeps a copy of
-# the ELF as build/elf/<build id>.elf for tools/reports/hwlog.py.
+# the ELF as build/elf/<build id>-play|hwtest[-test]-<its SHA-256's first 8 digits>.elf for tools/reports/hwlog.py: the
+# game and the hardware test of one release have the same build id.
+#
+# The ELF itself says which build it is (tools/packaging/elfid.py). It must be the one that build_id.h or its build
+# directory's cflags.txt name: a build that stopped before the link leaves the program of before under the new names. The
+# CIA is written as <out>.part and gets its name after the last check: a refused or cut-off one never has it.
 cd "$(dirname "$0")/../.." || exit 1
 . "$PWD/tools/localenv.sh"
 PY="${PYTHON:-python}"
@@ -140,7 +146,7 @@ case "$FLAGS" in
   *SA_FAST_BUILD*) case "$FLAGS" in *SA_HWTEST*) [ "$KIND" = hwtest ] && OWN=1 ;; *) [ "$KIND" = play ] && OWN=1 ;; esac ;;
 esac
 if [ "$OWN" = 0 ]; then
-  echo "note: build_id.h is from another build ('$FLAGS'); the ELF's own id is in its boot log"
+  echo "note: build_id.h is from another build ('$FLAGS')"
   BID=
   FLAGS=$(cat $FDIR/cflags.txt 2>/dev/null)
 fi
@@ -178,6 +184,17 @@ if [ -n "$TEST" ]; then
 fi
 [ -f $NAME.elf ] || { echo "$NAME.elf missing: run ./build.sh$FHINT first"; exit 1; }
 [ -f $NAME.smdh ] || { echo "$NAME.smdh missing: run ./build.sh$FHINT first"; exit 1; }
+[ ! -e $FDIR/unfinished ] || { echo "refused: the last ./build.sh$FHINT has not come to its end, $NAME.elf is the program of before: if it is not still at work, run it again and read what it says"; exit 1; }
+SAYS=$("$PY" -I tools/packaging/elfid.py $NAME.elf) || { echo "refused: $NAME.elf does not say which build it is: run ./build.sh$FHINT again"; exit 1; }
+EID=$(echo "$SAYS" | sed -n 1p)
+EFLAGS=$(echo "$SAYS" | sed -n 2p)
+if [ "$EFLAGS" != "$FLAGS" ] || { [ -n "$BID" ] && [ "$EID" != "$BID" ]; }; then
+  echo "refused: $NAME.elf is not the program of the last build. It says    '$EID', flags '$EFLAGS'"
+  echo "  the last build was to make '${BID:-(another app was built since)}', flags '$FLAGS'"
+  echo "  That build did not get to its end: run ./build.sh$FHINT again and read what it says."
+  exit 1
+fi
+BID=$EID
 # devkitARM's binutils: $DEVKITARM is devkitPro's MSYS2 name (/opt/devkitpro/devkitARM), which Git Bash does not
 # know, so the Windows install's own folder and PATH are tried too.
 ARMBIN=
@@ -211,6 +228,14 @@ if [ -n "$REL" ]; then
     *" 0") ;;
     *) echo "refused: $NAME.elf is a test build of Update now (SA_UPDATE_TEST_INSTALL): a test build is never published"; exit 1 ;;
   esac
+  # a release is the program of a commit, and of the one that is checked out here
+  case "$BID" in *-dirty\ *) echo "refused: $NAME.elf was built from files that are in no commit ('$BID'): commit them and run ./build.sh --release"; exit 1 ;; esac
+  HAVE=$(git rev-parse -q --verify "${BID%% *}^{commit}" 2>/dev/null)
+  [ -n "$HAVE" ] || { echo "refused: git knows no commit '${BID%% *}', which $NAME.elf says it was built from: a release is the program of a commit; see what git status says here, then run ./build.sh --release"; exit 1; }
+  [ "$HAVE" = "$(git rev-parse HEAD)" ] || { echo "refused: $NAME.elf is the program of the commit '${BID%% *}', and another one is checked out here: run ./build.sh --release"; exit 1; }
+  # a source file that git does not know is compiled like any other, and makes no "-dirty"
+  NEW=$(git ls-files --others --exclude-standard -- source)
+  [ -z "$NEW" ] || { echo "refused: these source files are in no commit: $(echo $NEW): commit them or take them away and run ./build.sh --release"; exit 1; }
   echo "update install: release (SA_UPDATE_OFFICIAL)"
 elif [ -n "$OFFICIAL" ]; then
   echo "refused: this is a release build (SA_UPDATE_OFFICIAL, ./build.sh --release): package it with --release, or rebuild without --release"
@@ -278,6 +303,11 @@ if [ -n "$REL" ]; then
     NEWER=$("$PY" -I -c "import sys; k = lambda v: tuple(int(x) for x in v.split('.')); print(1 if k(sys.argv[1]) > k(sys.argv[2]) else 0)" "$VER" "$CUR")
     [ "$NEWER" = 1 ] || { echo "refused: version $VER is not greater than the manifest's $MNAME $CUR"; exit 1; }
   fi
+  # last, because it takes the longest: tools/layout/coldsplit.py moves the blocks of the functions about, and this very file must
+  # have been proven the compiler's own program. Every build makes another file, also one of the same commit
+  "$PY" -I tools/layout/coldsplit_check.py --proven $NAME.elf || {
+    echo "refused: $NAME.elf is not a program that was proven (docs/design/code-order.md, \"The proof\"). Build it with ./build.sh --release -j2 RAWTWIN=1, run"
+    echo "  python -I tools/layout/coldsplit_check.py $NAME-raw.elf $NAME.elf --plant 50, and build nothing between that and this"; exit 1; }
   echo "release: $MNAME version $VER (CHANGELOG heading equal; manifest has ${CUR:-no line for it}), tag $TAG"
 fi
 if [ -z "$OUT" ]; then
@@ -286,7 +316,7 @@ if [ -z "$OUT" ]; then
   OUT="$OUT.cia"
 fi
 mkdir -p dist build/elf "$(dirname "$OUT")"
-echo "build id: ${BID:-unknown} (${KIND}${TEST:+, test build}, flags '${FLAGS}'), Old 3DS mode ${MODE} MB, makerom $MAKEROM"
+echo "build id: $BID (${KIND}${TEST:+, test build}, flags '${FLAGS}'), Old 3DS mode ${MODE} MB, makerom $MAKEROM"
 
 RSF=cia/sarecomp3ds.rsf
 if [ -n "$R_UID" ]; then
@@ -318,10 +348,8 @@ if [ "$MODE" = 96 ]; then
   RSF=$RSF96
 fi
 
-if [ -n "$BID" ]; then
-  SAFE=$(echo "$BID" | tr ' :' '_-')
-  cp $NAME.elf "build/elf/$SAFE.elf" && echo "elf copy: build/elf/$SAFE.elf"
-fi
+KEEP=build/elf/$(echo "$BID" | tr ' :' '_-')-$KIND${TEST:+-test}-$(sha256sum < $NAME.elf | cut -c1-8).elf
+cp $NAME.elf "$KEEP.part" && mv -f "$KEEP.part" "$KEEP" && echo "elf copy: $KEEP"
 SIZE=$("${ARMBIN:-/nonexistent}/arm-none-eabi-size" $NAME.elf 2>/dev/null | tail -1)
 [ -n "$SIZE" ] && echo "image (text data bss dec hex): $SIZE"
 
@@ -380,13 +408,17 @@ fi
 "$PY" -I tools/packaging/vramcheck.py $NAME.elf || { echo "refused: read what vramcheck.py names; if nothing of it writes, add it to the script's lists"; exit 1; }
 grep -q "^  EnableCompress  *: false" "$RSF" || { echo "$RSF: EnableCompress must be false (the code is too big for the BLZ length field)"; exit 1; }
 echo "makerom..."
-"$MAKEROM" -f cia -o "$OUT" -target t -exefslogo -rsf "$RSF" -elf $NAME.elf \
+PART="$OUT.part"
+rm -f "$OUT" "$PART"
+"$MAKEROM" -f cia -o "$PART" -target t -exefslogo -rsf "$RSF" -elf $NAME.elf \
     -icon $NAME.smdh -banner dist/$NAME$SUFFIX.bnr || exit 1
-ls -l "$OUT"
-"$PY" -I tools/packaging/ciainfo.py "$OUT" --services $KIND || { echo "CIA CHECK FAILED: $OUT must not go to a console"; exit 1; }
+echo "$OUT: $(wc -c < "$PART" | tr -d ' ') bytes; it gets this name when the two checks have passed"
+bad() { echo "CIA CHECK FAILED: $PART must not go to a console"; exit 1; }
+"$PY" -I tools/packaging/ciainfo.py "$PART" --services $KIND || bad
 # The CIA's code must be the ELF's, byte for byte, as the console's loader will see it (compressed
 # code past 16 MiB wrapped the BLZ length and every CIA crashed at its first instruction).
-"$PY" -I tools/packaging/ciacheck.py "$OUT" $NAME.elf || { echo "CIA CHECK FAILED: $OUT must not go to a console"; exit 1; }
+"$PY" -I tools/packaging/ciacheck.py "$PART" $NAME.elf || bad
+mv -f "$PART" "$OUT" || exit 1
 if [ -n "$REL" ]; then
   CSZ=$(wc -c < "$OUT" | tr -d ' ')
   CSHA=$(sha256sum "$OUT" | cut -d' ' -f1)

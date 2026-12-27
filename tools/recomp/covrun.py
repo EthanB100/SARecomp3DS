@@ -5,7 +5,11 @@ usage:
   covrun.py matrix --exe EXE --runs DIR --chains FILE --kind trace|today [--jobs 2] [--locks DIR]
                    [--only NAME,...]
       run every chain of FILE (lines "name|char|targets|seed", targets as SA_WARP
-      after "char:"), skipping runs already finished. kind trace = interpreter
+      after "char:"), skipping runs already finished (done.txt says exit 0; a run
+      that was cut off, crashed or lost its game is played again). Ctrl+C stops it
+      at once. Exit 0: every chain is finished; 3: every chain was played, but some
+      ended badly; 1: some chains could not be played; 130: Ctrl+C.
+      kind trace = interpreter
       with SA_TRACE_BLOCKS (the trace and the per-frame reference); kind today =
       recompiled with the tables the exe was built with, SA_INTERP_DUMP over the
       bot windows and SA_BOT_SHOTS frame dumps; kind probe = recompiled without
@@ -26,6 +30,7 @@ import collections
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -36,6 +41,10 @@ COMMON = {"SA_RTC_BASE": "2400000000", "SA_NO_RENDER": "1", "SA_STATELOG": "1", 
 FRAMES = 1000000  # cap; the warp bot ends the run after its last target
 YIELD = 25  # seconds between giving a slot back and taking one again
 SHORT = 100  # a window shorter than this many bot frames (the game left the level at once) is "short"
+# The runner's lines for a game that went where the 3DS would end it (as GONE_LINES in tools/gates.sh, which says more). The
+# PC runner goes on after that and ends with exit code 0, but the trace holds nothing more of the chain.
+GONE = re.compile(r"cpu: frame \d+: lost: |cpu: lost fields [1-9]|cpu: lost fields 0, .* RAM [1-9]|mem: frame \d+: a guest store reached the pad")
+CTRL_C = (0xC000013A, -signal.SIGINT)  # how a runner ends that hears the Ctrl+C itself (Windows, elsewhere)
 
 
 def chains(path):
@@ -71,10 +80,8 @@ class Slots:
     def __init__(self, d):
         self.d = d
 
-    def take(self, who):
-        if not self.d:
-            return None
-        while True:
+    def take(self, who, stop):
+        while self.d and not stop.is_set():
             for s in ("emu1", "emu2"):
                 p = os.path.join(self.d, s)
                 try:
@@ -84,7 +91,7 @@ class Slots:
                 with open(os.path.join(p, "owner"), "w") as f:
                     f.write("find %s %d %s\n" % (who, os.getpid(), time.strftime("%H:%M:%S")))
                 return p
-            time.sleep(15)
+            stop.wait(15)
 
     def give(self, p):
         if p:
@@ -95,17 +102,27 @@ class Slots:
             os.rmdir(p)
             self.yielded = time.time()
 
-    def pause(self):
+    def pause(self, stop):
         """After giving a slot back: wait YIELD seconds before the next take, so other users of
         the slots (polling every 5-15 s) get their turn instead of losing every race."""
         if self.d and getattr(self, "yielded", None):
-            time.sleep(max(0.0, YIELD - (time.time() - self.yielded)))
+            stop.wait(max(0.0, YIELD - (time.time() - self.yielded)))
 
 
-def run_one(a, c, kind, slots):
+def finished(done):
+    """does this done.txt say that the chain was played to its end?"""
+    try:
+        with open(done) as f:
+            return f.read().startswith("exit 0,")
+    except FileNotFoundError:
+        return False
+
+
+def run_one(a, c, kind, slots, stop, running):
+    """plays a chain; "" when it came to its end, else how it ended, or None when Ctrl+C came (then it has no done.txt)"""
     d = os.path.join(a.runs, "%s_%s" % (c["name"], kind))
-    if os.path.exists(os.path.join(d, "done.txt")):
-        return
+    if finished(os.path.join(d, "done.txt")):
+        return ""
     if os.path.exists(d):
         runs = os.path.realpath(a.runs)
         if os.path.dirname(os.path.realpath(d)) != runs:
@@ -114,26 +131,41 @@ def run_one(a, c, kind, slots):
     os.makedirs(os.path.join(d, "build", "host"))
     e = dict(os.environ)
     e.update(env_for(c, kind, d))
-    slots.pause()
-    slot = slots.take(c["name"] + "_" + kind)
+    slots.pause(stop)
+    slot = slots.take(c["name"] + "_" + kind, stop)
     t0 = time.time()
     try:
         with open(os.path.join(d, "log.txt"), "w") as lo, open(os.path.join(d, "err.txt"), "w") as er:
-            rc = subprocess.call([a.exe, a.content, a.gdi, str(FRAMES)], cwd=d, env=e, stdout=lo, stderr=er)
+            with running["lock"]:
+                if stop.is_set():
+                    return None
+                p = subprocess.Popen([a.exe, a.content, a.gdi, str(FRAMES)], cwd=d, env=e, stdout=lo, stderr=er)
+                running["now"].append(p)
+            rc = p.wait()
+            running["now"].remove(p)
     finally:
         slots.give(slot)
+    if rc in CTRL_C:  # it heard of it before we did
+        stop.set()
+    if stop.is_set():
+        return None
     for f in ("ram_f0.bin", "ram.bin", "aram.bin"):
         p = os.path.join(d, "build", "host", f)
         if os.path.exists(p):
             os.remove(p)
+    gone = ""
     with open(os.path.join(d, "log.txt")) as f, open(os.path.join(d, "state.txt"), "w") as s:
         for line in f:
             if line.startswith("state "):
                 s.write(line)
+            elif not gone and GONE.match(line):
+                gone = line.strip()
+    how = "exit %d" % rc + (" with the game lost (%s)" % gone if gone else "")
     with open(os.path.join(d, "done.txt"), "w") as f:
-        f.write("exit %d, %.0f s\n%s\n" % (rc, time.time() - t0,
-                                          " ".join("%s=%s" % kv for kv in sorted(env_for(c, kind, d).items()))))
-    print("%s %s: exit %d, %.0f s" % (c["name"], kind, rc, time.time() - t0), flush=True)
+        f.write("%s, %.0f s\n%s\n" % (how, time.time() - t0,
+                                     " ".join("%s=%s" % kv for kv in sorted(env_for(c, kind, d).items()))))
+    print("%s %s: %s, %.0f s" % (c["name"], kind, how, time.time() - t0), flush=True)
+    return how if rc or gone else ""
 
 
 def cmd_matrix(a):
@@ -143,20 +175,45 @@ def cmd_matrix(a):
     slots = Slots(a.locks)
     todo = list(cs)
     lock = threading.Lock()
+    stop = threading.Event()  # Ctrl+C: no worker starts another chain, and the runners are ended
+    running = {"lock": threading.Lock(), "now": []}
+    ended, unplayed = {}, {}  # name: how it ended ("": well), why it could not be played
 
     def worker():
-        while True:
+        while not stop.is_set():
             with lock:
                 if not todo:
                     return
                 c = todo.pop(0)
-            run_one(a, c, a.kind, slots)
+            try:
+                ended[c["name"]] = run_one(a, c, a.kind, slots, stop, running)
+            except BaseException as e:  # a folder in use, a full disk: this chain alone
+                unplayed[c["name"]] = "%s: %s" % (type(e).__name__, e)
 
     th = [threading.Thread(target=worker) for _ in range(a.jobs)]
     for t in th:
         t.start()
-    for t in th:
-        t.join()
+    while any(t.is_alive() for t in th):
+        try:
+            for t in th:
+                t.join(0.2)  # Python on Windows hears no Ctrl+C in a join without a time
+            if not stop.is_set():
+                continue
+        except KeyboardInterrupt:
+            stop.set()
+        with running["lock"]:
+            for p in list(running["now"]):
+                p.kill()
+    left = [c["name"] for c in cs if ended.get(c["name"]) is None and c["name"] not in unplayed]
+    if stop.is_set():
+        print("covrun: stopped, %d of %d chains are not finished: the same command plays them" % (len(left), len(cs)), flush=True)
+        return 130
+    for what, those, rc in (("could not be played", unplayed, 1), ("ended badly", ended, 3)):
+        bad = ["%s (%s)" % (n, x) for n, x in those.items() if x]
+        if bad:
+            print("covrun: %d of %d chains %s: %s" % (len(bad), len(cs), what, ", ".join(bad)), flush=True)
+            return rc
+    return 0
 
 
 # ------------------------------------------------------------------ report
@@ -379,7 +436,7 @@ def main():
     if a.cmd == "matrix":
         if a.jobs > 2:
             sys.exit("at most two emulators at once")
-        cmd_matrix(a)
+        sys.exit(cmd_matrix(a))
     else:
         cmd_report(a)
 

@@ -6,9 +6,10 @@
  *
  *   sarecomp3ds-update 1 release                      line 1: the channel word, inside the signed bytes
  *   seq 3                                             exactly one, 1 to 2^31-1; a lower one than seen is stale
- *   game sarecomp3ds 0.5.0 <size> <sha256> <path>     at most one line per name; only the app's own name is read
+ *   game sarecomp3ds 0.5.1 <size> <sha256> <path>     at most one line per name; only the app's own name is read
  *   game sarecomp3ds-3d 0.2.0 <size> <sha256> <path>  the retired 3D game: 0.2.0 for good
  *   point sarecomp3ds <text>                          what is new, a bullet point each (docs/design/update-notes.md)
+ *   note sarecomp3ds <text>                           the longer list, behind the page's row "What's new" (since 0.5.1)
  *   end
  *   sig k1 <88 base64 characters>                     Ed25519 over every byte from line 1 through "end\n"
  *
@@ -30,6 +31,8 @@
 #define UPD_KEEP_SECONDS (14 * 24 * 60 * 60) /* a kept answer older than this (console clock) is not shown */
 #define UPD_POINTS_MAX 4    /* "point" lines kept for the app's own name (later ones are ignored) */
 #define UPD_POINT_MAX 56    /* bytes of one point's text (a longer point is ignored) */
+#define UPD_NOTES_MAX 12    /* "note" lines kept for the app's own name (later ones are ignored) */
+#define UPD_NOTE_MAX 110    /* bytes of one note's text (a longer note is ignored) */
 
 /* the channel word of line 1: a release app reads only "release", a test build only "test", the key check only
  * "keycheck" */
@@ -79,6 +82,8 @@ typedef struct UpdManifest {
     UpdFile file;     /* its file (with has_game) */
     int npoints;      /* the app's own "point" lines, in the file's order: what the new version changes */
     char point[UPD_POINTS_MAX][UPD_POINT_MAX + 1];
+    int nnotes;       /* the app's own "note" lines, in the file's order: the longer list of the same */
+    char note[UPD_NOTES_MAX][UPD_NOTE_MAX + 1];
 } UpdManifest;
 
 /* What the check found, for the log, the Settings line and the decisions. */
@@ -152,6 +157,24 @@ UpdReadErr upd_read(const char *buf, size_t len, const UpdKeys *keys, int channe
  * crypto_ed25519_check), so that update_core.c needs no third-party code and a test can name the one function. */
 int upd_sig_check(const uint8_t pub[32], const uint8_t sig[64], const uint8_t *msg, size_t len);
 
+/* ---- the check's two tries (update.c's worker) ----
+ * One try is the whole way: is the console online, the network's start, the request, the network's end. When the network
+ * ends the first one (UPD_R_NO_ANSWER: no name, no connection, an answer cut off), a second follows after a pause of
+ * UPD_AGAIN_MS, if UPD_AGAIN_LEFT_MS of the check's whole time are left after it. A whole answer from any server (busy, a
+ * sign-in page, a wrong signature), a console that is not online and a step that could not start: no second try.
+ * The second waits longer for its connection. Why: on a New 3DS XL a start's lookup of the host's name took over 5 s. It
+ * found the address, but curl counts the lookup into the connection's limit, so the check ended there; the next start's
+ * came through at once. */
+#define UPD_DEADLINE_MS 30000u   /* the worker's whole time, both tries together */
+#define UPD_AGAIN_MS 2000u
+#define UPD_AGAIN_LEFT_MS 5000u
+/* 1: a second try follows. tries: how many there were; r: how the last one ended; answers: the whole HTTP answers it got
+ * (the first address may have answered before the second one was cut off); ms: the check's time so far. */
+int upd_check_again(int tries, UpdResult r, int answers, uint32_t ms);
+/* The limits of try n (1 or 2) in ms, the connection's (with the lookup before it) and the whole request's, never past
+ * the left ms of the check's time. */
+void upd_check_limits(int n, uint32_t left, long *connect_ms, long *whole_ms);
+
 /* A read manifest against this copy: UPD_R_STALE when its seq is below the highest kept (has_kept_seq), else
  * UPD_R_NEWER when it has a line for this flavour with a version above installed, else UPD_R_CURRENT. */
 UpdResult upd_judge(const UpdManifest *m, const UpdVersion *installed, int has_kept_seq, int32_t kept_seq);
@@ -198,6 +221,8 @@ typedef enum UpdText {
     UPD_T_PAGE_P2,
     UPD_T_PAGE_P3,
     UPD_T_PAGE_OK,
+    UPD_T_NOTES_ROW,   /* the page's row that opens the longer list, when the notice brings one */
+    UPD_T_NOTES_TITLE, /* that list's title */
     UPD_T_NOTE,       /* the status pill, for an answer that came after the slot */
     UPD_T_MENU_LINE,  /* the Menu's first page while a newer version is known */
     UPD_T_ROW,        /* the Settings row's name */
@@ -211,7 +236,7 @@ typedef enum UpdText {
 typedef struct UpdTextArgs {
     UpdVersion newer;     /* %v */
     UpdVersion installed; /* %i */
-    int flavour;          /* %g "Sonic Adventure", %t "v0.5.0" (of newer); never UPD_FL_3D, the notice's retired line */
+    int flavour;          /* %g "Sonic Adventure", %t "v0.5.1" (of newer); never UPD_FL_3D, the notice's retired line */
     unsigned err;         /* %x, with UPD_R_ERROR */
     uint64_t total;       /* %m: bytes, shown as megabytes with one decimal (the update's file) */
     uint64_t done;        /* %d: bytes so far, as %m */

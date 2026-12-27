@@ -1,7 +1,8 @@
 #pragma once
 /* Small routines of the game answered with less work (game_native.h g_routines; docs/design/natives.md, "Small routines"):
- * the same words written, the same registers, instruction count, store count and idle detector as the game's own code. A
- * call the conditions do not cover is left untouched and runs as before.
+ * the same words written, the same registers, instruction count, store count and idle detector as the game's own code (but for
+ * the detector behind rt_words: its next question starts it anew, whatever it holds). A call the conditions do not cover is
+ * left untouched and runs as before.
  *
  *   rt_tree       0x8C056678, the search for a joint in a skeleton (game_native.c gn_tree)
  *   rt_path_...   0x8C089738, the place on a path at a given distance (gn_path)
@@ -62,7 +63,7 @@ typedef struct RtSpan { void *p; u32 n; } RtSpan;
 extern int g_rt_check;
 void rt_env(void); /* reads SA_ROUTINES and SA_ROUTINES_CHECK, once */
 void rt_note(int bit, u32 n); /* one attempt: answered with n instructions, 0 = declined */
-#define RT_SPANS 10
+#define RT_SPANS 13
 void rt_ref(int bit, const Sh4 *c, u32 pc, s32 left, s32 cost, const RtSpan *spans, int n);
 void rt_cmp(int bit, const Sh4 *c, u32 pc, s32 left);
 #define RT_REF(bit, c, pc, left, cost, ...) do { \

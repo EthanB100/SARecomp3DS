@@ -315,7 +315,7 @@ static int try_movie(u32 frame, int closed, int room) {
     if (!room) { S.wait_why = "log"; return 0; }
     if (st == 0) { S.wait_why = "starting"; return 0; }
     if (!guard_ok(frame, closed)) return 1;
-    if (S.fence) S.fence(1); /* every queued picture lands; inline decoding until the movie has gone */
+    if (S.fence) S.fence(1); /* every queued picture lands; each later one is waited for until the movie has gone */
     S.fenced = 1;
     out("skip: frame %u movie", (unsigned)frame);
     poke(frame, SK_MV_STATE, 4, 4, "movie_skip:stop");

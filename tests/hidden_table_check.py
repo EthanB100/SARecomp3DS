@@ -1,7 +1,11 @@
 """The table of the drawing work that a step which is not drawn leaves out (source/recomp/hidden_table.inc).
 
 Without the game: the operations have the numbers that hidden_table.h and tools/recomp/hiddentab.py give them, and the
-calls that the runner's shadow watches (hidcheck.c) are the judged ones of tools/recomp/sh4live.py.
+calls that the runner's shadow watches (hidcheck.c) are the judged ones of tools/recomp/sh4live.py. The table's form has
+the number that both name, and the compiler (SA_CC, from tests/run.sh) refuses a table of another form. When the table
+cannot be made tools/make_set.sh says so and goes on, and tries again the next time; it makes the table again when the
+tool, a module that the tool reads or hidden_table.h has changed. ./build.sh --release stops when the table, or another
+generated file that a release needs, is missing.
 The table is made from the game (tools/make_set.sh) and never committed; when this checkout has none the last line says
 so, and nothing more is checked. Its form: the rows lie in the order of their places, and the ones of a place follow each
 other; every operation is a known one with its numbers in range, uses a temporary value only after it was made, and
@@ -12,8 +16,10 @@ With the disc (SA_GDI) and the snapshot folder (SA_CONTENT, tools/local.env) hid
 must be the one that is there, with its registers followed through every program of the disc. Without them the last line
 says that this was not done.
 usage: python -I tests/hidden_table_check.py [ROOT]     exit code: 1 if anything failed. About a minute with the disc."""
+import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -82,12 +88,157 @@ WATCHED = sorted(re.findall(r"0x(0C[0-9A-F]{6})u", re.search(
 if JUDGED != WATCHED or not JUDGED:
     bad("the shadow does not watch the judged calls: %s" % " ".join(sorted(set(JUDGED) ^ set(WATCHED))))
 
+# ---- the number of the table's form
+# What each number stands for: a hash of the header's words from the first record on, and of how the tool packs an
+# operation. A new number gets a new line here; a change that leaves the form as it was (a word in a comment) puts the new
+# hash into the last line.
+FORMS = {1: "a383a2e0e63b1ead"}
+ABI = int(re.search(r"^#define HID_TABLE_ABI (\d+)$", HEADER, re.M)[1])
+if ABI != int(re.search(r"^TABLE_ABI = (\d+)", PY, re.M)[1]):
+    bad("the header and the tool give the table's form different numbers")
+form = " ".join((HEADER[HEADER.index("typedef struct HidRow"):] + re.search(r"self\.ops\.append\((.*)\)", PY)[1]).split())
+form = hashlib.sha256(form.encode()).hexdigest()[:16]
+if FORMS.get(ABI) != form or ABI != max(FORMS):
+    bad("the table's form is not the one that number %d stands for (now %s): when what a table means has changed, raise "
+        "HID_TABLE_ABI in hidden_table.h and TABLE_ABI in hiddentab.py; then FORMS in tests/hidden_table_check.py" % (ABI, form))
+
+
+def refused(number, table):
+    """does the compiler refuse this table with this number in the header?"""
+    d = os.path.join(ROOT, "build", "tests", "hidden_form")
+    shutil.rmtree(d, ignore_errors=True)
+    for p, text in (("core/natives/hidden_table.h", re.sub(r"(?m)^(#define HID_TABLE_ABI )\d+$", r"\g<1>%d" % number, HEADER)),
+                    ("core/natives/hidden_table.c", rd("source", "core", "natives", "hidden_table.c")),
+                    ("recomp/hidden_table.inc", table)):
+        os.makedirs(os.path.dirname(os.path.join(d, p)), exist_ok=True)
+        with open(os.path.join(d, p), "w") as f:
+            f.write(text)
+    p = subprocess.run([CC, "-E", "-I", d, "-I", os.path.join(ROOT, "source"), os.path.join(d, "core/natives/hidden_table.c")],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    shutil.rmtree(d, ignore_errors=True)
+    if p.returncode and "has another form" not in p.stderr:
+        bad("the compiler does not get to the table's number: " + (p.stderr.strip().splitlines() or ["no words"])[0])
+    return p.returncode != 0
+
+
+CC = os.environ.get("SA_CC") or shutil.which("clang")
+if CC:
+    for number, table, want in ((ABI, "#define HID_MADE_ABI %d\n" % ABI, False), (ABI, "#define HID_MADE_ABI %d\n" % (ABI + 1), True),
+                                (ABI + 1, "#define HID_MADE_ABI %d\n" % ABI, True), (1, "", False), (2, "", True)):
+        if refused(number, table) != want:
+            bad("the compiler %s a table %s with a header of form %d" % (
+                "takes" if want else "refuses", "of form " + table.split()[-1] if table else "without a number", number))
+
+# ---- what the scripts do without the table
+def modules(first):
+    """the tool and the modules of tools/ that it reads, but for the one that only reads the settings"""
+    seen, todo = [], [first]
+    while todo:
+        f = todo.pop()
+        if f in seen:
+            continue
+        seen.append(f)
+        for m in re.findall(r"(?m)^ *import (\w+)|^ *from (\w+) import", rd(*f.split("/"))):
+            todo += [p for p in ("tools/%s/%s.py" % (x, m[0] or m[1]) for x in ("recomp", "disc")) if os.path.exists(os.path.join(ROOT, p))]
+    if len(seen) < 6:
+        bad("the modules that %s reads are not found: only %s" % (first, " ".join(seen)))
+    return seen
+
+
+def scripts():
+    sh, bash = shutil.which("sh"), shutil.which("bash")
+    if not sh or not bash:
+        return "the scripts not tried (no shell)"
+    d = os.path.join(ROOT, "build", "tests", "hidden_scripts")
+    shutil.rmtree(d, ignore_errors=True)
+
+    def put(p, text=""):
+        os.makedirs(os.path.dirname(os.path.join(d, p)), exist_ok=True)
+        with open(os.path.join(d, p), "w", newline="\n") as f:
+            f.write(text)
+
+    def run(shell, *a, **env):
+        e = {k: v for k, v in os.environ.items() if not k.startswith(("SA_", "EXTRA_CFLAGS"))}
+        p = subprocess.run([shell, *a], cwd=d, env=dict(e, SA_LOCAL_ENV="none.env", **env), stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True)
+        return p.returncode, p.stdout
+
+    # build.sh as far as its build slot, in a folder that has nothing else (SA_BUILD_SLOT_ONLY: it takes one and ends)
+    need = ["source/recomp_fast/recomp_table.c", "source/recomp_fast/recomp_whole.c", "build/nolink_fast.txt",
+            "build/linkorder_fast.ld", "source/recomp/arm7_static.inc", "source/recomp/hidden_table.inc", "build/blockorder"]
+    put("build.sh", rd("build.sh"))
+    put("tools/localenv.sh", rd("tools", "localenv.sh"))
+
+    def release():
+        rc, said = run(sh, "build.sh", "--release", SA_BUILD_SLOT_ONLY="1", SA_BUILD_SLOTS="1", SA_BUILD_SLOTS_DIR="slots")
+        shutil.rmtree(os.path.join(d, "slots"), ignore_errors=True)
+        m = re.search(r"without generated files that a release needs:(.*) \(docs/BUILDING\.md\)", said)
+        return rc, [x for x in m[1].split() if "/" in x] if m else [], said.strip().splitlines()[-1:] or ["no words"]
+
+    rc, missing, said = release()
+    if not rc or not set(need) <= set(missing):
+        bad("build.sh --release without any generated file: exit %d, %s" % (rc, said[0]))
+    for f in dict.fromkeys(missing + need):  # (a name without a dot is a folder)
+        if "." in os.path.basename(f):
+            put(f, "#define SH4GEN_ABI 515\n#define SH4GEN_LINKS 1\n#define SH4GEN_CLINKS 1\n")
+        else:
+            os.makedirs(os.path.join(d, f), exist_ok=True)
+    rc, missing, said = release()
+    if rc or missing or not said[0].startswith("build slot: "):
+        bad("build.sh --release with every generated file does not build: exit %d, %s" % (rc, said[0]))
+    for f in need:
+        os.rename(os.path.join(d, f), os.path.join(d, "away"))
+        rc, missing, said = release()
+        if not rc or missing != [f]:
+            bad("build.sh --release without %s: exit %d, %s" % (f, rc, said[0]))
+        os.rename(os.path.join(d, "away"), os.path.join(d, f))
+
+    # make_set.sh's step alone, with a tool that fails and then one that does not
+    step = re.search(r"^step_hidden\(\) \{\n.*?^\}\n", rd("tools", "make_set.sh"), re.M | re.S)
+    scan = re.search(r"^SCAN=\(.*?\)\n", rd("tools", "make_set.sh"), re.M | re.S)
+    if not step or not scan:
+        bad("tools/make_set.sh has no step_hidden or no SCAN")
+        return "the scripts not all tried"
+    put("step.sh", '''set -u
+say() { echo "$*"; }; die() { echo "$*"; exit 1; }; mins() { echo 0; }; redo() { return 1; }; sig() { printf '%s\\n' "$@"; }
+made() { printf '%s\\n' "$@"; }
+''' + scan[0] + '''fresh() { [ -f "$W/$1.sig" ] && [ "$(cat "$W/$1.sig")" = "$2" ]; }
+SA_GDI=disc CONTENT=content G=disc C=content W=work PY=./tool
+''' + step[0] + "step_hidden\necho goes on\n")
+    put("work/none")
+    table, sig = (os.path.join(d, *x) for x in (("source", "recomp", "hidden_table.inc"), ("work", "hidden.sig")))
+    os.remove(table)
+    put("tool", "#!/bin/sh\necho 'no such disc'\nexit 1\n")
+    os.chmod(os.path.join(d, "tool"), 0o755)
+    rc, said = run(bash, "step.sh")
+    if rc or "WARNING" not in said or "no such disc" not in said or not said.endswith("goes on\n") or os.path.exists(sig):
+        bad("make_set.sh with a table that cannot be made: exit %d, %s" % (rc, " / ".join(said.strip().splitlines()[-2:])))
+    put("tool", "#!/bin/sh\necho made > source/recomp/hidden_table.inc\n")
+    for want in ("done in", "up to date"):
+        rc, said = run(bash, "step.sh")
+        if rc or want not in said or not os.path.exists(table):
+            bad("make_set.sh's table: exit %d, not '%s': %s" % (rc, want, " / ".join(said.strip().splitlines()[-2:])))
+    if os.path.exists(sig):
+        with open(sig) as f:
+            asked = f.read().split()
+        for f in ["source/core/natives/hidden_table.h", "source/core/sh4_optable.h"] + modules("tools/recomp/hiddentab.py"):
+            if f not in asked:
+                bad("make_set.sh does not make the table again when %s has changed" % f)
+    shutil.rmtree(d, ignore_errors=True)
+    return "the scripts without the table"
+
+
+tried = scripts()
+
 # ---- the table
 if not os.path.exists(TABLE):
-    print("%s hidden_table: the tool's %d numbers and %d judged calls; SKIP (no source/recomp/hidden_table.inc: "
-          "tools/make_set.sh makes it from your disc)" % ("FAIL" if fails else "OK", len(tool), len(JUDGED)))
+    print("%s hidden_table: the tool's %d numbers and %d judged calls, %s; SKIP (no source/recomp/hidden_table.inc: "
+          "tools/make_set.sh makes it from your disc)" % ("FAIL" if fails else "OK", len(tool), len(JUDGED), tried))
     sys.exit(1 if fails else 0)
 C = rd("source", "recomp", "hidden_table.inc")
+made = re.search(r"(?m)^#define HID_MADE_ABI (\d+)$", C)
+if (int(made[1]) if made else 1) != ABI:
+    bad("the table has another form (%s) than the header (%d): tools/recomp/hiddentab.py make" % (made[1] if made else 1, ABI))
 
 
 def array(name):
@@ -243,8 +394,8 @@ for x in sorted(set(re.findall(r"0x8C[0-9A-F]{6}", re.sub(r"/\*.*?\*/", "", RULE
     a = int(x, 16) & 0x1FFFFFFF         # the program's code ends in front of 8C660000; the library's words lie behind it
     if a < 0x0C660000 and not any(lo & 0x1FFFFFFF <= a < (lo & 0x1FFFFFFF) + n for lo, n, _ in MAIN):
         bad("%s, which hidden.c describes, is in no range of code" % x)
-said = "%d places, %d rows, %d operations, %d ranges of code" % (len({(r[0], r[3]) for r in ROWS}), len(ROWS), len(OPS),
-                                                                len(CODE) + len(MAIN))
+said = "%s; %d places, %d rows, %d operations, %d ranges of code" % (
+    tried, len({(r[0], r[3]) for r in ROWS}), len(ROWS), len(OPS), len(CODE) + len(MAIN))
 
 # ---- made again from the game
 sys.path[0:0] = [os.path.join(ROOT, "tools")]

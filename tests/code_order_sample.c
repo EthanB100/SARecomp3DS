@@ -166,6 +166,104 @@ out: \
 POOL(s_pool0, E1) POOL(s_pool1, E1 E1) POOL(s_pool2, E1 E1 E1) POOL(s_pool3, E1 E1 E1 E1) POOL(s_pool4, E1 E1 E1 E1 E1) POOL(s_pool5, E1 E1 E1 E1 E1 E1)
 typedef float (*Pool)(float, u32, u32 *);
 static const Pool g_pool[6] = {s_pool0, s_pool1, s_pool2, s_pool3, s_pool4, s_pool5};
+/* constants of two words (their address by adr, then ldrd) in busy and rare places, near and far, shared and alone */
+KEEP u64 s_dbl(u32 a, u32 b, u64 *p) {
+    u64 h = a;
+    if (UNLIKELY(a == 7)) { p[0] = 0x0123456789ABCDEFull; note(1); }
+    if (a & 1) { p[1] = 0x1122334455667788ull; p[2] ^= b; }
+    for (u32 i = 0; i < (b & 7); i++) {
+        if (UNLIKELY((a >> i & 7) == 3)) { p[3 + (i & 3)] = 0xFEDCBA9876543210ull; continue; }
+        if (a >> i & 1) p[7 + (i & 3)] = 0x0F1E2D3C4B5A6978ull; else p[11] = 0x1122334455667788ull;
+        h += p[i];
+        if (UNLIKELY(h == 0x99ull)) { p[12] = 0xA0B1C2D3E4F50617ull; return 0x0123456789ABCDEFull; }
+    }
+    if (UNLIKELY(b & 0x40000000u)) { p[13] = 0x0123456789ABCDEFull; g_d[3] = 1.0 / 3.0; h ^= 0x5555AAAA3333CCCCull; }
+    return h ^ 0x7777111122224444ull;
+}
+/* the same beyond the reach of an adr (1 KB) from one use to the next, with a loop whose end jumps over the constants */
+KEEP u64 s_two(u32 r, u32 n, u64 *p) {
+    u32 k = (u32)p[1];
+    p[0] = 0x0123456789ABCDEFull;
+    if (UNLIKELY(r == 0x01020408u)) { p[4] = 0xFEDCBA9876543210ull; note(3); goto out; }
+    do {
+        E64 E64 E64 E8 E8 E8
+        p[2] = 0x1122334455667788ull; if (r & 2) p[3] = 0x0123456789ABCDEFull; if (UNLIKELY(r == 77)) { p[5] = 0xA0B1C2D3E4F50617ull; note(r); }
+        E64 E8 E8 E8 E1
+    } while (__builtin_expect(n-- != 0, 1));
+out:
+    p[6] = 0xFEDCBA9876543210ull;
+    E64 E64 E64 E64 E64
+    p[7] = 0x0123456789ABCDEFull ^ 1; if (r & 1) p[8] = 0x1122334455667788ull;
+    return r;
+}
+/* and behind a switch (there the compiler loads the two words one by one) */
+KEEP u32 s_dsw(u32 op, u32 b, u64 *p) {
+    u32 r = b, k = op;
+    switch (op) {
+    case 0: p[0] = 0x0123456789ABCDEFull; break;
+    case 1: p[1] = 0x1122334455667788ull; /* fall through */
+    case 2: p[2] = 0xFEDCBA9876543210ull; E64 break;
+    case 4: if (UNLIKELY(b == 5)) { p[3] = 0xA0B1C2D3E4F50617ull; return 9; } p[4] = 0x0F1E2D3C4B5A6978ull; break;
+    case 5: E64 E64 p[5] = 0x0123456789ABCDEFull; break;
+    case 7: return slow(b, 0x600D600Du);
+    case 8: p[6] = 0x0123456789ABCDEFull; E8 p[7] = 0x3132333435363738ull; break;
+    case 9: E64 E64 E64 E64 p[8] = 0x4142434445464748ull; break;
+    default: p[9] = 0x5152535455565758ull;
+    }
+    return r + 0x01010203u;
+}
+/* an asm statement at the very end of a block: the compiler closes it only in front of the next instruction, in the block behind. In the
+ * asm statement's old syntax the assembler refuses a conditional store of a byte */
+KEEP u32 s_asmend(u32 a, u32 b, u8 *p, u32 c) {
+    if (UNLIKELY(b & 1)) { note(a); __asm__ goto("tst %0, #4\n\tbne %l[out]" : : "r"(a) : "cc" : out); }
+    if (a & 2) p[3] = (u8)b;
+    if (a & 8) { c += p[5]; if (a & 32) p[4] = (u8)c; }
+    if (b & 32) { note(c); if (b & 64) p[7] = (u8)a; }
+out:
+    if (a & 16) p[6] = (u8)c;
+    return c ^ 0x01020304u;
+}
+/* its text ends with a jump to its own last label: the way goes on behind it */
+KEEP u32 s_asmtab(u32 a, u32 b, u32 c) {
+    if (UNLIKELY(b & 1)) { note(a); __asm__ goto("tst\t%0, #4\n\tbne\t%l[out]\n\tb\t2f\n2:" : : "r"(a) : "cc" : out); }
+    if (a & 8) c += b;
+    if (b & 32) note(c);
+out:
+    if (a & 16) c ^= 0x00FACE00u;
+    return c * 5;
+}
+/* written by hand in the compiler's form, because it has another way itself: a constant of two words loaded with a condition */
+u32 s_hand(u32 a, u32 b);
+__asm__("\t.syntax unified\n\t.section\t.text.s_hand,\"ax\",%progbits\n\t.align\t2\n\t.global\ts_hand\n\t.type\ts_hand, %function\ns_hand:\n"
+        "@ BLOCK 2, count:1000 (estimated locally) seq:0\n\ttst\tr0, #1\n\tmov\tr2, r1\n\tmov\tr3, r1\n\tldrdne\tr2, .LHAND0\n"
+        "\tadd\tr0, r2, r3, ror #5\n\ttst\tr1, #2\n\tbne\t.LHAND1\n"
+        "@ BLOCK 3, count:100 (estimated locally) seq:1\n\teor\tr0, r0, #64\n"
+        "@ BLOCK 4, count:1000 (estimated locally) seq:2\n.LHAND1:\n\ttst\tr1, #1\n\tbxeq\tlr\n"
+        "@ BLOCK 5, count:500 (estimated locally) seq:3\n\tadd\tr0, r0, #36864\n\tbx\tlr\n"
+        ".LHAND2:\n\t.align\t3\n.LHAND0:\n\t.word\t287454020\n\t.word\t1432778632\n\t.size\ts_hand, .-s_hand\n");
+/* its constant is a variable's address less 0x10000. In this small program that number points into the code, and it is the variable's all
+ * the same */
+static u8 g_tab[256];
+KEEP u32 s_off(u32 a, u32 b) {
+    u8 *p = (u8 *)((u32)g_tab - 0x10000u);
+    if (UNLIKELY(b & 1)) note(a);
+    p[a] += (u8)b;
+    if (b & 2) p[a ^ 1] ^= 0x5A;
+    return p[a ^ 3] + b;
+}
+/* nobody calls it, so the linker leaves it out of the program; the table of its switch stays */
+KEEP u32 s_nobody(u32 op, u32 a) {
+    switch (op) {
+    case 0: return slow(a, 0x0A0B0C0Du);
+    case 1: a ^= 0x00C0C0C0u; break;
+    case 2: a = a * 7 + 0x01234567u; break;
+    case 3: note(a); break;
+    case 5: if (UNLIKELY(a == 0x55667788u)) { note(op); return 3; } a >>= 3; break;
+    case 6: a = ~a; break;
+    default: a += 0x02030405u;
+    }
+    return a ^ a >> 5;
+}
 /* the build label (hwlog.c's crash texts): the compiler writes its first letter into the code */
 #ifndef LABEL
 #define LABEL "1a2b3c4d 2026-01-01T00:00Z"
@@ -183,9 +281,11 @@ int main(void) {
     u32 p[8] = {1, 2, 3, 0x01020304u, 5, 6, 7, 8}, r = 0;
     for (u32 i = 0; i < 40; i++) {
         r += s_paths(r, i, p) + s_switch(i % 14, r, i) + s_long(r, p) + s_far(i, r, p) + s_index(i, r, p) + s_calls(r & 0x7FFFFFFF, i) + s_goto(r, i & 7);
-        r += s_label(text, 39, i) + s_back(k_steps + (i & 7), r);
+        r += s_label(text, 39, i) + s_back(k_steps + (i & 7), r) + s_asmend(r, i, (u8 *)p, r >> 7) + s_asmtab(r, i, r >> 9) + s_hand(r, i) + s_off(0x10000u + i, r);
         static u32 q[3] = {1, 0x89ABCDEFu, 3};
         r += (u32)(s32)g_pool[i % 6](0.5f, i, q) ^ q[2];
+        static u64 w[16];
+        r += (u32)s_dbl(r, i, w) + (u32)s_two(r, i & 3, w) + s_dsw(i % 11, r, w);
         r ^= (u32)s_wide((const u8 *)p, 32, r) + (u32)(s32)s_float((float)(r & 0xFFFF), 1.5f, i & 15);
     }
     return (int)r;

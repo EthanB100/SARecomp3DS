@@ -61,7 +61,7 @@ class Program:
 
     def __init__(self, text):
         self.const, self.arrays, self.alias, self.outs, self.code = {}, {}, {}, {}, []
-        inside = False
+        inside, regs = False, []
         for no, line in enumerate(text.split("\n"), 1):
             s = line.split(";")[0].strip()
             if not s:
@@ -70,8 +70,12 @@ class Program:
                 self.const[m[1]] = [f24(float(x)) for x in m[2].split(",")]
             elif m := re.fullmatch(r"\.fvec (\w+)(?:\[(\d+)\])?", s):
                 self.arrays[m[1]] = int(m[2] or 1)
-            elif m := re.fullmatch(r"\.out (\w+) (\w+)", s):
-                self.outs[m[1]] = m[2]
+            elif m := re.fullmatch(r"\.out +(\w+|-) +(\w+)(?: +o(\d)\.([xyzw]+))?", s):  # oN.mask: a part of the Nth register
+                if m[1] != "-":
+                    regs.append(m[1])
+                name = m[1] if m[3] is None else regs[int(m[3])]
+                assert m[1] in ("-", name), "line %d: %s is not register %s" % (no, m[1], m[3])
+                self.outs[m[2]] = name, ["xyzw".index(c) for c in (m[4] or "xyzw")]
             elif m := re.fullmatch(r"\.alias (\w+)\s+(\w+)", s):
                 self.alias[m[1]] = m[2]
             elif s == ".proc main":
@@ -84,7 +88,7 @@ class Program:
                 self.code.append((no, op, self.dest(a[0]), [self.source(x) for x in a[1:]]))
             elif s != ".end":
                 raise SystemExit("line %d is not understood: %s" % (no, s))
-        assert self.code and set(self.outs.values()) >= {"position", "texcoord1"}, "no program found"
+        assert self.code and set(self.outs) >= {"position", "texcoord1"}, "no program found"
 
     def dest(self, s):
         name, _, mask = s.partition(".")
@@ -149,7 +153,7 @@ class Program:
             d = reg.setdefault(name, [NAN] * 4)
             for k in mask:
                 d[k] = r[k]
-        return {sem: reg[name] for name, sem in self.outs.items()}
+        return {sem: [reg[name][k] for k in part] for sem, (name, part) in self.outs.items()}
 
 
 def to32(v):

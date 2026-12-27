@@ -188,11 +188,24 @@ void dc_cold_end(void);
  * first dc_run_frame; returns 0 for another value or once a field has run.
  * The first field logs "video: mode N ..." (replays read it back). */
 int  dc_set_video_mode(int hz);
+/* Sound Output of the game's own Options, 0 stereo (default) or 1 mono. The game keeps it in the console's flash
+ * (flash_settings.h), which lasts only as long as the app runs; the platform keeps the choice and gives it back here
+ * before the first dc_run_frame (after dc_boot or before it; 0 once a field has run): the game's page then shows it, and
+ * the sound chip starts in it (aica_start_mono). dc_sound_output: the choice now, changed by the game's page. */
+int  dc_set_sound_output(int mono);
+int  dc_sound_output(void);
+/* hle.c: the program wrote into the flash partition that holds the choice */
+void dc_flash_settings_written(void);
 /* Runs one field (one vblank): the SPG registers set its length, about
  * 1/50 s (PAL 576i) or 1/59.94 s (NTSC 480i) of emulated time; see
  * DcStats.field_cycles. */
 void dc_run_frame(void);
 void dc_set_input(const DcInput *in);
+/* The controller bus's list (maple.h): 1 (the default): an entry without a question, as the fillers the game puts between
+ * a memory card command and the controller's question, is one word, as on the bus. 0: two words, as every version until
+ * 0.5.0 read it: the game then lost the controller while it used the card. A recording made so goes the same way only so:
+ * its log has no "maple: busword on" line, and its replay sets 0 before the first field (core/game/replog.h). */
+extern int g_busword;
 /* Host only: the controller state the game's last Maple GET_CONDITION returned (logs only: the step hash). */
 void dc_pad_polled(DcInput *in);
 /* Host only, the fast engine's gameplay check (platform/host/stepx.c, docs/FASTCHECK.md): g_maple_pad_hook (NULL by

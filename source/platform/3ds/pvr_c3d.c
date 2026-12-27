@@ -27,7 +27,7 @@
  * flight may sample is never rewritten or freed in place: it gets a new
  * C3D_Tex and the old one is freed after the next C3D_FrameBegin.
  *
- * Not handled yet: modifier volumes, vertex fog, user tile clips, render-to-texture.
+ * Not handled yet: user tile clips. The game never uses modifier volumes, vertex fog or render-to-texture.
  *
  * The GPU vertex path: the vertex shader (pvr_gpu.v.pica) does the per-vertex
  * work (clip position, colours, offset brightness, table fog), reading the TA's
@@ -79,6 +79,7 @@
 #include "core/natives/offscreen.h" /* g_offscreen, g_nj_out: the rjob: lines */
 #include "core/game/pvr_hud.h"
 #include "core/game/pvr_hud_top.h"
+#include "core/video/pvr_mipmake.h"
 #include "core/video/pvr_picflat.h"
 #include "core/video/pvr_yuv_need.h"
 #include "core/game/bottom_info.h"
@@ -88,7 +89,11 @@
 #include "core/video/render_job.h"
 #include "core/video/pvr_s3d.h"
 #include "core/video/ta_cull.h"
+#include "core/video/ta_strip_idx.h" /* its first half; the loop where IDX_BATCH is named */
+#include "core/video/pvr_layers.h"
+#include "core/video/pvr_backdrop.h"
 #include "core/video/pvr_s3d_cut.h"
+#include "core/video/pvr_s3d_menu.h"
 #include "core/video/pvr_s3d_look.h"
 #include "core/video/pvr_s3d_post.h"
 #include "core/video/pvr_s3d_focus.h"
@@ -129,6 +134,9 @@ u32 g_c3d_flush_fails;
 #define PVR_SHBIN_SIZE pvr_gpu_shbin_size
 /* the 3D pair's program: pvr_gpu.v.pica plus the shift (pvr_gpu3d.v.pica), bound only for the two eyes of a pair */
 #include "pvr_gpu3d_shbin.h"
+/* the same two with the offset colour's own red, green and blue (config colofs), for the top screen's picture alone */
+#include "pvr_gpu_rgb_shbin.h"
+#include "pvr_gpu3d_rgb_shbin.h"
 #include "s3d_pair.h"
 #include "s3d_guard.h"
 #include "s3d_plan.h" /* the start's decision "3D possible", the display modes */
@@ -188,6 +196,8 @@ typedef struct Tex {
     u32 gen;
     u32 pa3;                    /* physical address of the texels >> 3 (raw binds) */
     u16 ycols, yrows;           /* movie pictures: the texel columns and image rows decoded (pvr_yuv_need) */
+    PvrMade made;               /* config mipmake: the levels made for a texture without its own (tex_make). tex.maxLevel
+                                 * stays 0: only a batch that asks for them (Batch.mk) is drawn with them */
     C3D_Tex tex;
 } Tex;
 
@@ -205,6 +215,7 @@ typedef struct Batch {
                        every other polygon's (config texsharp: 0 by default) */
     u8 src;         /* stripidx, a frame drawn by index only (ta_idx_loop; stale in any other): 1 the indices count vertices
                        of the TA's strip arena (base 0), 0 of its vertex array */
+    u8 mk;          /* config mipmake: drawn with the texture's made levels once it has them (poly_made) */
     int ofs;        /* offset colour enabled (textured polygon with the Offset bit) */
     Tex *tex;
     u32 base;                 /* indices count vertices from triangle `base` on */
@@ -282,6 +293,10 @@ static shaderProgram_s g_prog;
 static DVLB_s *g_dvlb3d;
 static shaderProgram_s g_prog3d;
 static int g_unif_eye;
+/* Config colofs: the two again for the top screen's pictures whose offset colours keep their red, green and blue: [0] for
+ * one eye, [1] for a pair (only while 3D is armed). Everything else uses the two above. */
+static DVLB_s *g_dvlb_rgb[2];
+static shaderProgram_s g_prog_rgb[2];
 /* Per-frame GPU buffers in linear memory, double-buffered: render() fills
  * g_gb[g_build], present() draws it and flips g_build, so a render never
  * writes the set the GPU may still be reading. */
@@ -378,6 +393,8 @@ static int g_ndefer;
 int g_c3d_frameend_flush;       /* config frameend_flush: C3D_FrameEnd(GX_CMDLIST_FLUSH) */
 static C3dStats g_st;
 static int g_ramp_ok;
+static int g_rgb_ok;        /* config colofs: its programs and ramps are there (ofs_rgb_make) */
+static int g_ofs_rgb;       /* the offset colours of the pictures drawn now: 1 in their own red, green and blue, 0 as a brightness */
 
 static int tex_in_flight(u32 used) { return g_gpu_busy && g_inflight_use && used >= g_inflight_use; }
 static int tex_defer_free(C3D_Tex *t) {
@@ -453,6 +470,12 @@ static u32 g_renders;
 /* Fallback framebuffer texture (VRAM display path). */
 static C3D_Tex g_fbtex;
 static C3D_Tex g_ramp;      /* 256x64: RGB = offset brightness along u, A = fog visibility along v */
+static C3D_Tex g_ramp_b;    /* config colofs, instead of g_ramp on unit 1: B along u, A = fog visibility along v */
+static C3D_Tex g_ramp_rg;   /* config colofs, on unit 2: R along u, G along v */
+/* The two ramps of colofs are small for the chip's texture cache: a texel is five steps of a part, and the chip's smooth
+ * filter makes the steps between. kr in the two *_rgb.v.pica holds 1 / (5 * OFS_RAMP) and half a texel. */
+#define OFS_RAMP 64u
+#define OFS_TEXEL(x) ((x) < 51u ? (x) * 5u : 255u)
 static int g_fbtex_ok;
 
 /* ---- screen mapping ---------------------------------------------------------
@@ -753,6 +776,61 @@ static int yuv_decode(Tex *slot, const PvrFrame *f, u32 tcw, u32 tsp, u32 cols, 
     return 1;
 }
 
+/* ---- made levels (config mipmake; core/video/pvr_mipmake.h; docs/design/rendering.md "Made levels") ----------------
+ * A texture without a mip chain of its own gets one, made here from the decoded picture, once the game has drawn it on
+ * something that is not flat and keeps it (pvr_made_due). The picture moves to new memory with room for the levels, so a
+ * texture that never needs them costs nothing. MADE_BUDGET: once a render has worked through so many texels of full
+ * pictures it starts no further texture (the one that crosses the line is finished). MADE_FREE: levels are made only
+ * where so much linear memory stays free after them (later textures may take it); where less would be left the textures
+ * no picture uses any more go first, at most once in MADE_EVICT renders. */
+#define MADE_BUDGET (64 * 1024)
+#define MADE_FREE (2u << 20)
+#define MADE_EVICT 600u
+static struct { u32 made, put_off, changed; u64 texels, ticks; } g_made; /* for the log; changed: contents that had levels */
+static int g_made_left;                    /* of MADE_BUDGET, set at each post */
+static int g_made_hide;                    /* config mipmake_ab: this picture is drawn as without them */
+
+static void tex_make(Tex *t, u32 n, u32 prev_used) {
+    static u32 evicted;
+    const u32 w = (u32)t->w, h = (u32)t->h, full = w * h, low = pvr_made_texels(w, h, n);
+    if (!n || t->tex.maxLevel || g_made_left <= 0) return; /* no budget left: at the next render */
+    const u64 t0 = svcGetSystemTick();
+    if (t->made.room < n) {
+        const u32 need = (full + low) * 2 + MADE_FREE;
+        if (linearSpaceFree() < need && g_use_counter - evicted > MADE_EVICT) {
+            evicted = g_use_counter;
+            tex_evict_old();
+        }
+        const int busy = tex_in_flight(prev_used);
+        C3D_Tex nt;
+        if (linearSpaceFree() < need || (busy && g_ndefer >= 16) || !tex_init(&nt, (int)w, (int)h, t->tex.fmt, (int)n)) {
+            pvr_made_put_off(&t->made);
+            g_made.put_off++;
+            return;
+        }
+        nt.maxLevel = 0;
+        memcpy(nt.data, t->tex.data, full * 2);
+        if (!busy) C3D_TexDelete(&t->tex);
+        else tex_defer_free(&t->tex); /* half the list is free (above) */
+        t->tex = nt;
+        t->pa3 = osConvertVirtToPhys(nt.data) >> 3;
+        t->made.room = (u8)n;
+    }
+    u16 *src = (u16 *)t->tex.data;
+    for (u32 lv = 1; lv <= n; lv++) {
+        const u32 sw = w >> (lv - 1), sh = h >> (lv - 1);
+        u16 *dst = src + sw * sh; /* the levels lie one behind the other */
+        pvr_made_down(dst, src, sw, sh, (t->tcw >> 27) & 7, lv);
+        src = dst;
+    }
+    c3d_flush(t->tex.data, (full + low) * 2);
+    t->made.n = (u8)n;
+    g_made_left -= (int)full;
+    g_made.made++;
+    g_made.texels += low;
+    g_made.ticks += svcGetSystemTick() - t0;
+}
+
 static Tex *get_tex_body(const PvrFrame *f, u32 tcw, u32 tsp, int scan) {
     u32 sz = tsp & 0x3F;
     u32 key_tcw = tcw;   /* the cache key: with TCW_TEXT for a text window's picture (text_cand) */
@@ -795,9 +873,12 @@ static Tex *get_tex_body(const PvrFrame *f, u32 tcw, u32 tsp, int scan) {
             if (yuv && (ycols > slot->ycols || yrows > slot->yrows))  /* the same picture drawn wider (as above) */
                 yuv_decode(slot, f, tcw, tsp, ycols > slot->ycols ? ycols : slot->ycols,
                            yrows > slot->yrows ? yrows : slot->yrows);
+            if (g_cfg.mipmake && pvr_made_due(&slot->made)) tex_make(slot, pvr_made_levels(tcw, tsp), prev_used);
             return slot;
         }
         /* same texture, new contents: re-decode below */
+        g_made.changed += slot->made.n != 0;
+        pvr_made_changed(&slot->made);
     }
     int fresh = !slot;
     if (!slot) {
@@ -839,6 +920,7 @@ static Tex *get_tex_body(const PvrFrame *f, u32 tcw, u32 tsp, int scan) {
         slot->valid = 1;
         slot->w = w;
         slot->h = h;
+        slot->made.room = 0;
     }
     if (!slot->hashed || slot->tcw != key_tcw || slot->tsp_size != sz) {
         tex_unlink(slot);
@@ -847,6 +929,7 @@ static Tex *get_tex_body(const PvrFrame *f, u32 tcw, u32 tsp, int scan) {
         tex_link(slot);
     }
     if (fresh) pvr_texv_fresh(&slot->v, f, tcw, tsp, g_vram_epoch); /* what this entry will hold */
+    if (fresh) slot->made = (PvrMade){.room = slot->made.room};
     slot->last_used = g_use_counter;
     slot->gen++;
     g_tex_decodes++;
@@ -1074,7 +1157,11 @@ static GPU_BLENDFACTOR blend_factor(u32 f, int is_src) {
  * target's size (Batch.flat_lod; core/video/pvr_picflat.h pvr_lod_word). flycast's GL renderer leaves punch-through polygons out
  * of mipmapping; SA draws no textured punch-through polygon in play3b (host SA_TEXSTATS "mipuse:"), so they are treated
  * as the others. */
-static inline u32 tex_lod(const Tex *t, u32 tsp, s32 flat_lod) { return pvr_lod_word(t->tex.maxLevel, tsp, flat_lod); }
+static inline u32 tex_lod(Tex *t, u32 tsp, s32 flat_lod, int mk) {
+    if (LIKELY(!mk)) return pvr_lod_word(t->tex.maxLevel, tsp, flat_lod);
+    t->made.want = 1; /* config mipmake: the lookups to come make the levels; the full picture alone until then */
+    return g_made_hide ? 0 : pvr_made_word(t->made.n, flat_lod);
+}
 
 /* the mip filter: the PVR's point and bilinear modes sample one level per pixel (NEAREST); its trilinear passes
  * (filter 2, 3) blend two (LINEAR) */
@@ -1097,7 +1184,7 @@ static void bind_tex(const Batch *b) {
     C3D_TexSetFilter(&b->tex->tex, flt, flt);
     C3D_TexSetFilterMipmap(&b->tex->tex, tex_mip_filter(tsp));
     /* the bias only (the texture's maxLevel stays: c3d_flush_tex sizes the flush by it) */
-    if (b->tex->tex.maxLevel) b->tex->tex.lodBias = (u16)(tex_lod(b->tex, tsp, b->flat_lod) & 0x1FFFu);
+    if (b->tex->tex.maxLevel) b->tex->tex.lodBias = (u16)(tex_lod(b->tex, tsp, b->flat_lod, 0) & 0x1FFFu);
     C3D_TexBind(0, &b->tex->tex);
 }
 
@@ -1402,7 +1489,7 @@ typedef struct RjTarget {          /* where a build writes: the renderer's buffe
     u8 *s3d_cls;                   /* RJ_MAX_POLYS: the stereo class of every polygon (written only when RjJob.s3d) */
     S3dWork *s3d_work;             /* the cut's working memory (NULL: no cut) */
     PvrVert *s3d_splitv;           /* the build set's split vertex buffer (S3D_SPLITV; the shadow's own; NULL: no cut) */
-    u8 *pic_memo;                  /* RJ_MAX_POLYS: poly_vtx's verdicts, cleared per build while mipflat or tcut acts */
+    u8 *pic_memo;                  /* RJ_MAX_POLYS: poly_vtx's verdicts, cleared per build while mipflat, tcut or mipmake acts */
     int flush;                     /* flush what was written (the shadow does not) */
 } RjTarget;
 
@@ -1411,6 +1498,7 @@ typedef struct RjResult {          /* what a build reports; the emulation thread
     int async;                     /* the build runs on the worker: the TA's vertex array is flushed through the GSP */
     u32 total, nbatches, nidx, drawn;
     int by_index;                  /* stripidx: the batches of the arena's strips (Batch.src) */
+    TaIdxAt idx_at;                /* stripidx: where the batch loop is, for poly_flat_idx */
     u32 hud_polys, hud_nb, hud_nv, hud_w, hud_h, hud_fade_b;
     u32 hud_under_nb;              /* the HUD buffer's batches up to the menu picture's last (g_hud_under_nb) */
     u32 hud_race;                  /* hud=bottom: the game's race display found in this render (PvrHudInfo.race) */
@@ -1421,6 +1509,7 @@ typedef struct RjResult {          /* what a build reports; the emulation thread
     float zmin, zscale, fog_dens;
     float xform[4], fogt[65][4];
     u32 order_crc;                 /* verify only */
+    u32 nlayers, layers[PVR_LAYERS_MAX]; /* config layers: opaque polygons drawn in the translucent part of the order */
     u32 hud_key, hud_key_tex;      /* the bottom HUD pass's content (hud_collect): all of it / textures and UVs only */
     u32 s3d_moved;                 /* stereo: the batches i >= 1 with indices whose class moves (not SCREEN); 0 when not
                                       classified, and then the frame is drawn with one eye */
@@ -1440,6 +1529,7 @@ typedef struct RjResult {          /* what a build reports; the emulation thread
      * to normal (pvr_pic_tsp) / as cut-outs, polygon starts whose header asked for a vertex rule, polygons whose
      * vertices were scanned (once each per render: pic_memo) */
     u32 pic_flat, pic_dadj, pic_cut, pic_tests, pic_scans;
+    u32 made;                     /* config mipmake: batches that ask for made levels */
     /* not part of the picture (the shadow's memcmp still compares them, except the ticks and flush counters it clears): */
     u32 hud_fit_mask;             /* hud=bottom: the kinds the guard moved inside the bottom screen (PvrHudInfo.fit_mask) */
     s32 hud_fit_level;
@@ -1474,6 +1564,8 @@ struct RjJob {
     int by_index;                  /* stripidx: this frame is drawn by index (ta_frame_by_index gave an arena at the post) */
     int verify;
     int text_filter;               /* g_cfg.text_filter at the post */
+    int backdrop;                  /* g_cfg.backdrop at the post */
+    int layers;                    /* g_cfg.layers at the post; 0 for a frame drawn by index (its opaque triangles are not there) */
     /* stereo 3D, set at the post (rj_render): classify the polygons (the strength was above 0), the game's menus
      * (pvr_hud_menus(), a RAM read), zn of the rule (pvr_s3d_zn_eff of the configured pop-out, the full strength and
      * Zc), additive near layers at infinity (config stereo_glow), FRONT moves: never in the game (no pop-out), so FRONT
@@ -1498,6 +1590,8 @@ struct RjJob {
     int flat_tsp;                  /* config mipflat with levels (mips 1), whatever the target (flat_lod is 0 on the
                                     * supersampled one): an item box's picture goes through pvr_pic_tsp */
     int tcut;                      /* g_cfg.tcut at the post */
+    int made;                      /* config mipmake, with mips 1: polygons ask for their texture's made levels (poly_made) */
+    s16 made_lod;                  /* ... with this bias on this frame's target (pvr_made_bias) */
     RjTarget tgt;
     RjResult res;
     u64 e_tex_ticks;               /* the emulation thread's lookup time of this frame (sampled, see TEX_TIMED) */
@@ -1565,6 +1659,7 @@ static int g_s3d_pair_shown;           /* the top screen shows a pair, or (at 80
 static int g_s3d_lcd;                  /* the strength was above 0 at the last top frame (the s3d: on and off lines) */
 static u32 g_s3d_lines;                /* s3d: on and off lines written (at most 40 a run) */
 static S3dDwell g_s3d_dwell;           /* the hold at the slider's bottom end, at 800 dots (s3d_plan.h s3d_dwell) */
+static S3dFull g_s3d_full = {PVR_S3D_S_MAX, PVR_S3D_S_MAX, 0}; /* the full strength in force: Stronger 3D (s3d_full_step) */
 static int g_s3d_first_pair;           /* the run's first pair was drawn (its log line and flush come before it) */
 static int g_s3d_prev_pair;            /* the frame submitted last was a pair: the next GPU sample is its */
 static float g_s3d_prev_px;
@@ -1666,6 +1761,7 @@ static int text_quad(const PvrFrame *f, u32 pi, TextDbg *d) {
 #define PIC_FLAT 0x01u   /* every vertex at one depth (1/w, core/video/pvr_picflat.h): screen-parallel, what the
                           * game draws in 2D */
 #define PIC_OPAQUE 0x02u /* every vertex alpha 0xFF */
+#define PIC_MADE 0x08u   /* poly_made's answer (made_again), translucent polygons only */
 
 /* The vertex verdicts `need` (PIC_FLAT, PIC_OPAQUE) of polygon pi; its triangles are contiguous (tri_poly is
  * non-decreasing). Each verdict is the polygon's own, so it is scanned once per build however often the sorted order
@@ -1711,6 +1807,16 @@ static __attribute__((noinline)) u32 poly_vtx(const RjJob *j, RjResult *r, u32 p
     return vals;
 }
 
+/* poly_vtx's PIC_FLAT for an opaque polygon of a frame drawn by index. No rule asks more of one, so the memo has no other
+ * verdict of it; it is needed where a polygon lies in the arena and in verts and is reached twice. */
+static __attribute__((noinline)) u32 poly_flat_idx(const RjJob *j, RjResult *r, u32 pi, u32 tr) {
+    u8 *m = pi < RJ_MAX_POLYS ? &j->tgt.pic_memo[pi] : NULL;
+    if (m && *m) return *m & PIC_FLAT;
+    const u32 v = ta_idx_flat(j->f, &r->idx_at, pi, tr) ? PIC_FLAT : 0;
+    if (m) *m = (u8)(PIC_FLAT << 4 | v);
+    return v;
+}
+
 /* The header part of the cut-out rule (config tcut): a translucent, textured polygon blended SRC_ALPHA /
  * INV_SRC_ALPHA, with an ARGB1555 texture (1-bit alpha: TCW pixel format 0) whose alpha is used (TSP bit 19 clear),
  * shading not decal-alpha: the crossed leaf cards of the Mystic Ruins trees. The game's text pictures are left out:
@@ -1752,6 +1858,26 @@ static __attribute__((noinline)) void poly_pic(const RjJob *j, RjResult *r, cons
     if (want_cut == 1 || (want_cut == 2 && (v & PIC_OPAQUE))) *cut = 1;
 }
 
+/* Config mipmake: polygon pi asks for its texture's made levels: a texture that can have some (pvr_made_levels), drawn so
+ * that they give the picture's own light (pvr_made_fits: not added to the scene whatever its alpha says), on anything but a
+ * flat picture (one depth: the HUD, text, sprites that face the screen stay as sharp as they are). In a frame drawn by index
+ * verts has no corners of opaque polygons, the arena has them (poly_flat_idx): the same polygons ask either way. */
+static __attribute__((noinline)) int poly_made(const RjJob *j, RjResult *r, const PvrPoly *pp, u32 pi, u32 tr) {
+    if (!((pp->isp >> 25) & 1) || !pvr_made_levels(pp->tcw, pp->tsp) || !pvr_made_fits(pp->list, pp->tcw, pp->tsp)) return 0;
+    if (r->by_index && pp->list == PVR_LIST_OPAQUE) return !poly_flat_idx(j, r, pi, tr);
+    return !(poly_vtx(j, r, pi, tr, PIC_FLAT) & PIC_FLAT);
+}
+/* poly_made's answer, worked out once a picture for a translucent polygon: the sorted order comes back to one many times (the
+ * title page: 2,900 times to 17 polygons, a millisecond of the emulator's clock), and the answer is the polygon's own. In
+ * pic_memo beside poly_vtx's verdicts, which keeps these two bits as it finds them. */
+static inline int made_again(const RjJob *j, RjResult *r, const PvrPoly *pp, u32 pi, u32 tr) {
+    u8 *const m = pp->list == PVR_LIST_TRANS && pi < RJ_MAX_POLYS ? &j->tgt.pic_memo[pi] : NULL;
+    if (m && (*m & PIC_MADE << 4)) return (*m & PIC_MADE) != 0;
+    const int mk = poly_made(j, r, pp, pi, tr);
+    if (m) *m |= (u8)(PIC_MADE << 4 | (mk ? PIC_MADE : 0));
+    return mk;
+}
+
 /* A polygon starts: the batch it joins (b if the render state is the same,
  * e.g. the next ring or sorted translucent triangles), or a new one starting
  * at index n rounded up to 4 (8-byte aligned index data; the caller moves
@@ -1759,14 +1885,22 @@ static __attribute__((noinline)) void poly_pic(const RjJob *j, RjResult *r, cons
 static __attribute__((noinline)) Batch *poly_batch(const RjJob *j, RjResult *r, u32 pi, u32 tr, Batch *b, u32 n,
                                                    u32 base, TexMemo *tm) {
     const PvrPoly *pp = &j->f->polys[pi];
+    PvrPoly lp;
+    if (UNLIKELY(r->nlayers) && pvr_layers_moved(r->layers, r->nlayers, pi)) { /* config layers: as a translucent one */
+        lp = *pp;
+        lp.list = PVR_LIST_TRANS;
+        pp = &lp;
+    }
     /* the stereo class (0 when the frame is not classified: no batch is split, the table is as without stereo) */
     const u8 cls = !j->s3d ? (u8)PVR_S3D_SCREEN : pi < RJ_MAX_POLYS ? j->tgt.s3d_cls[pi] : (u8)PVR_S3D_WORLD;
     s16 flat = j->sharp_lod; /* what no flat picture's rule changes: 0 without texsharp */
     u8 cut = 0;
     u32 tsp = pp->tsp; /* the batch's word: compared and stored, so every path that draws the batch has it */
     if (j->flat_lod | j->flat_tsp | j->tcut) poly_pic(j, r, pp, pi, tr, &flat, &tsp, &cut);
+    const u8 mk = j->made && made_again(j, r, pp, pi, tr); /* never a texture the rule above gives a bias */
+    if (mk) flat = j->made_lod;
     if (b && pp->isp == b->isp && tsp == b->tsp && pp->tcw == b->tcw && pp->list == b->list && b->cut == cut &&
-        b->flat_lod == flat && cls == b->s3d)
+        b->flat_lod == flat && b->mk == mk && cls == b->s3d)
         return b;
     if (r->nbatches >= MAX_BATCHES) return NULL;
     if (b) b->count = n - b->first;
@@ -1782,7 +1916,9 @@ static __attribute__((noinline)) Batch *poly_batch(const RjJob *j, RjResult *r, 
     b->s3dv = 0;
     b->cut = cut;
     b->flat_lod = flat;
-    r->pic_flat += flat != j->sharp_lod;
+    b->mk = mk;
+    r->made += mk;
+    r->pic_flat += !mk && flat != j->sharp_lod;
     r->pic_dadj += tsp != pp->tsp;
     r->pic_cut += cut;
     b->ofs = ((pp->isp >> 24) & 1) && ((pp->isp >> 25) & 1);
@@ -2061,7 +2197,7 @@ static void hud_collect(const RjJob *j, RjResult *r, const u8 *fl, const PvrHudI
             HKF(hk, r->hud_name_y);
             HKF(hk, r->hud_name_s);
         }
-        if (nv) {
+        if (nv && j->hud == 2) { /* (elsewhere nothing here shows them: no redraw for a second or a ring) */
             HK(hk, j->snap.vars[0]);
             HK(hk, j->snap.vars[1]);
         }
@@ -2073,10 +2209,10 @@ static void hud_collect(const RjJob *j, RjResult *r, const u8 *fl, const PvrHudI
     if (nv && t->flush) rj_flush(r, out, nv * sizeof(PvrVert), 1);
 }
 
-/* hud_classify classifies the frame: the HUD leaves the top picture, the game's menu picture is wanted, or the bottom
- * screen goes dark with the top one. */
+/* hud_classify classifies the frame: the HUD leaves the top picture, the game's menu picture is wanted, the bottom
+ * screen goes dark with the top one, or it has a sprite of its own (the progress bar's icon). */
 static int hud_wanted(const RjJob *j) {
-    return j->hud || j->snap.menus || j->dim;
+    return j->hud || j->snap.menus || j->dim || j->snap.nextra;
 }
 
 /* Classify the frame's polygons; NULL = nothing leaves the top picture.
@@ -2101,9 +2237,10 @@ static const u8 *hud_classify(const RjJob *j, RjResult *r) {
         memcpy(r->hud_fit_box, j->tgt.hud_info->fit_box, sizeof r->hud_fit_box);
     }
     const u32 dark = j->dim ? pvr_hud_dark(&r->hud_dark, r->hud_polys > 0, j->tgt.hud_info->black, &j->snap) : 0;
-    /* also without HUD polygons: the extra sprites (field rings), the darkness; over the HUD the game's own fades do it */
+    /* also without HUD polygons: the extra sprites (field rings, the bar's icon), the darkness; over the HUD the game's own
+     * fades do it */
     const u32 count = j->hud == 2 ? r->hud_polys : 0;
-    if (j->hud == 2 || j->tgt.hud_info->under || j->tgt.hud_info->nsynth || dark)
+    if (j->hud == 2 || j->tgt.hud_info->under || j->tgt.hud_info->nsynth || dark || j->snap.nextra)
         hud_collect(j, r, j->tgt.hud_flags, j->tgt.hud_info, count, count ? 0 : dark);
     return j->hud && r->hud_polys ? j->tgt.hud_flags : NULL;
 }
@@ -2223,7 +2360,7 @@ static void s3d_build_focus(const RjJob *j, const RjTarget *t, RjResult *r, u32 
 /* stripidx (ta.h): the batch loop of a frame drawn by index, shared with the PC's check of the job (rjcheck.c) */
 #define IDX_BATCH Batch
 #define IDX_PARAMS const RjJob *j, RjResult *r, TexMemo *tm
-#define IDX_POLY(pi, tr, b, n, base) poly_batch(j, r, pi, tr, b, n, base, tm)
+#define IDX_POLY(pi, tr, b, n, base, at) (r->idx_at = (at), poly_batch(j, r, pi, tr, b, n, base, tm))
 #define IDX_WINDOW(b, tr, n, base) window_move(j, r, b, tr, n, base)
 #define IDX_WIN_TRIS WIN_TRIS
 #include "core/video/ta_strip_idx.h"
@@ -2257,6 +2394,13 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
     }
     render_job_step(RJ_STEP_UNIFORMS);
     rj_uniforms(j, r);
+    if (j->layers) { /* config layers: the order and its counts are this job's to change (ta.h ta_frame_order) */
+        PvrFrame *const fo = (PvrFrame *)f;
+        u32 cnt[3] = {f->n_opaque, f->n_punch, f->n_trans};
+        r->nlayers = pvr_layers_order(f, r->zscale, (u32 *)f->order, cnt, r->layers);
+        fo->n_opaque = cnt[0];
+        fo->n_trans = cnt[2];
+    }
     GpuBufs *gb = t->gb;
     u16 *ib = gb->idx;
     u32 n = 0;
@@ -2264,16 +2408,17 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
 
     /* Background plane as a full-frame quad (batch 0, depth test ALWAYS). */
     {
-        u32 c = f->has_bg ? f->bg[0].col : 0xFF000000u;
+        u32 c[4]; /* the colours of the picture's corners (config backdrop) */
+        pvr_backdrop_corners(f, (float)j->frame_w, (float)j->frame_h, j->backdrop, c);
         float z = u2f(PVR_REG(f, 0x005F8088u));
-        static const float qx[6] = {0, 1, 0, 0, 1, 1}, qy[6] = {0, 0, 1, 1, 0, 1};
+        static const u8 q[6] = {0, 1, 2, 2, 1, 3}; /* bit 0: right, bit 1: below */
         for (int k = 0; k < 6; k++) {
             PvrVert *o = &gb->bg[k];
-            o->x = qx[k] * (float)j->frame_w;
-            o->y = qy[k] * (float)j->frame_h;
+            o->x = (float)(q[k] & 1 ? j->frame_w : 0);
+            o->y = (float)(q[k] & 2 ? j->frame_h : 0);
             o->z = z > 0 ? z : 1e-6f;
             o->u = o->v = 0.0f;
-            o->col = c | 0xFF000000u;
+            o->col = c[q[k]];
             o->ofs = 0;
         }
         Batch *b = &t->batches[r->nbatches++];
@@ -2296,7 +2441,7 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
     u32 cur_poly = 0xFFFFFFFFu, base = 0;
     Batch *b = NULL;
     TexMemo tm = {NULL, 0, 0, 0};
-    if (j->flat_lod | j->flat_tsp | j->tcut) { /* poly_vtx's verdicts start unknown */
+    if (j->flat_lod | j->flat_tsp | j->tcut | j->made) { /* poly_vtx's verdicts start unknown */
         u32 np = pvr_frame_npolys(f);
         memset(j->tgt.pic_memo, 0, np < RJ_MAX_POLYS ? np : RJ_MAX_POLYS);
     }
@@ -2312,8 +2457,9 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
     }
     /* Stereo: one class per polygon from its first triangle (tri_poly is non-decreasing), only when the frame was
      * posted with stereo wanted (core/video/pvr_s3d.h; the vertices are decoded by now, ta_defer's too); the
-     * rule (pvr_s3d_class_ex: the 3D rule's own menus flag, the sun, the Sky Chase cursor). Then, in a pair build
-     * only: the focus (stereo_focus) and the cut's two passes before the batch loop (s3d_build_cut). */
+     * rule (pvr_s3d_class_ex: the 3D rule's own menus flag, the sun, the Sky Chase cursor); in the game's menus the
+     * layers of the page after it (pvr_s3d_menu_classes). Then, in a pair build only: the focus (stereo_focus) and the
+     * cut's two passes before the batch loop (s3d_build_cut). */
     int cutting = 0;
     r->s3d_zc = j->s3d_zc;
     r->s3d_fst = j->s3d_fst;
@@ -2332,6 +2478,10 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
                 int c = pvr_s3d_class_ex(&f->verts[tr * 3], f->polys[pi].isp, f->polys[pi].tsp, &ci);
                 t->s3d_cls[pi] = (u8)(c == PVR_S3D_FRONT && !j->s3d_front ? PVR_S3D_SCREEN : c);
             }
+        }
+        if (j->s3d_menus) {
+            PvrS3dMenu menu;
+            pvr_s3d_menu_classes(&menu, f->verts, tri_poly, f->ntris, f->polys, np, (float)j->frame_w, (float)j->frame_h, t->s3d_cls);
         }
         if (j->s3d_focus && t->s3d_work) {
             S3X_ADD(focus);
@@ -2576,7 +2726,7 @@ static void rj_shadow_run(RjJob *j) {
 static int batch_eq(const Batch *a, const Batch *b) {
     return a->first == b->first && a->count == b->count && a->isp == b->isp && a->tsp == b->tsp && a->tcw == b->tcw &&
            a->list == b->list && a->cut == b->cut && a->flat_lod == b->flat_lod && a->s3d == b->s3d && a->s3dv == b->s3dv &&
-           a->ofs == b->ofs &&
+           a->ofs == b->ofs && a->mk == b->mk &&
            a->tex == b->tex && a->base == b->base && a->depth == b->depth && a->alpha == b->alpha &&
            a->blend == b->blend && a->texenv == b->texenv;
 }
@@ -2681,6 +2831,12 @@ static void rj_apply(RjJob *j) {
 #if HWTEST
     if (j->verify && g_rj_shadow) rj_verify_compare(j);
 #endif
+    if (UNLIKELY(r->nlayers)) {
+        static int said;
+        if (!said++)
+            dc_log("c3d: layers: the first picture with opaque pieces among the translucent ones: %lu, render %lu\n",
+                   (unsigned long)r->nlayers, (unsigned long)j->f->frame_id);
+    }
     g_nbatches = r->nbatches;
     g_nverts = r->nidx;
     g_s3d_job = j->s3d;
@@ -2973,9 +3129,68 @@ void pvr_c3d_sharp_line(u64 frame) {
     full = g_sharp_full;
     less = g_sharp_less;
 }
+/* The same second's line for config mipmake, when it did something: the textures that got levels, and with mipmake_ab
+ * (hardware test) the chip's time with and without them. */
+#if HWTEST
+static struct { u32 pics, n[2]; float ms[2]; u8 sub; } g_made_ab; /* sub: the picture on the chip, 1 with, 2 without them, 0 neither */
+static void made_ab_sample(float d) {
+    if (!g_made_ab.sub) return;
+    g_made_ab.n[g_made_ab.sub - 1]++;
+    g_made_ab.ms[g_made_ab.sub - 1] += d;
+}
+#endif
+/* Config colofs_ab (hardware test), as mipmake_ab: the chip's time for the pictures with the offset colours in their own red,
+ * green and blue (sub 1) and as a brightness (2); 0: neither. */
+#if HWTEST
+static struct { u32 pics, n[2]; float ms[2]; u8 sub; } g_ofs_ab;
+static void ofs_ab_sample(float d) {
+    if (!g_ofs_ab.sub) return;
+    g_ofs_ab.n[g_ofs_ab.sub - 1]++;
+    g_ofs_ab.ms[g_ofs_ab.sub - 1] += d;
+}
+#endif
+void pvr_c3d_ofs_line(u64 frame) {
+#if HWTEST
+    if (g_ofs_ab.n[0] | g_ofs_ab.n[1])
+        hwlog_printf("c3d: frame %llu colofs_ab: with %lu pictures gpu %.2f ms, without %lu gpu %.2f ms\n", (unsigned long long)frame,
+                     (unsigned long)g_ofs_ab.n[0], (double)(g_ofs_ab.n[0] ? g_ofs_ab.ms[0] / (float)g_ofs_ab.n[0] : 0.0f),
+                     (unsigned long)g_ofs_ab.n[1], (double)(g_ofs_ab.n[1] ? g_ofs_ab.ms[1] / (float)g_ofs_ab.n[1] : 0.0f));
+    g_ofs_ab.n[0] = g_ofs_ab.n[1] = 0;
+    g_ofs_ab.ms[0] = g_ofs_ab.ms[1] = 0.0f;
+#else
+    (void)frame;
+#endif
+}
+void pvr_c3d_made_line(u64 frame) {
+    static u32 l_made, l_off, l_changed;
+    static u64 l_ticks;
+    if (g_made.made != l_made || g_made.put_off != l_off || g_made.changed != l_changed)
+        hwlog_printf("c3d: frame %llu mipmake: levels made for %lu textures in %.2f ms, %lu put off (memory), %lu rewritten by the game\n",
+                     (unsigned long long)frame, (unsigned long)(g_made.made - l_made), (double)(g_made.ticks - l_ticks) / TICKS_PER_MS,
+                     (unsigned long)(g_made.put_off - l_off), (unsigned long)(g_made.changed - l_changed));
+    l_made = g_made.made;
+    l_off = g_made.put_off;
+    l_changed = g_made.changed;
+    l_ticks = g_made.ticks;
+#if HWTEST
+    if (g_made_ab.n[0] | g_made_ab.n[1])
+        hwlog_printf("c3d: frame %llu mipmake_ab: with %lu pictures gpu %.2f ms, without %lu gpu %.2f ms\n", (unsigned long long)frame,
+                     (unsigned long)g_made_ab.n[0], (double)(g_made_ab.n[0] ? g_made_ab.ms[0] / (float)g_made_ab.n[0] : 0.0f),
+                     (unsigned long)g_made_ab.n[1], (double)(g_made_ab.n[1] ? g_made_ab.ms[1] / (float)g_made_ab.n[1] : 0.0f));
+    g_made_ab.n[0] = g_made_ab.n[1] = 0;
+    g_made_ab.ms[0] = g_made_ab.ms[1] = 0.0f;
+#endif
+}
 static s16 pic_sharp_lod(u32 w, u32 h, S3dScale sc, int sharp) {
     if (!sharp || !g_cfg.mips || !w || !h) return 0;
     return (s16)pvr_sharp_bias(pvr_pic_flat_bias((float)w, (float)h, (float)(g_top_w * sc.sx), (float)(240 * sc.sy)), sharp);
+}
+
+/* Config mipmake: the level bias of the polygons drawn with made levels (pvr_mipmake.h pvr_made_bias), for the same target
+ * as the two above; set at each post for the job (RjJob.made_lod). */
+static s16 made_lod(u32 w, u32 h, S3dScale sc, int sharp) {
+    if (!g_cfg.mipmake || !g_cfg.mips || !w || !h) return 0;
+    return (s16)pvr_made_bias(g_cfg.mipmake, pvr_pic_flat_bias((float)w, (float)h, (float)(g_top_w * sc.sx), (float)(240 * sc.sy)), sharp);
 }
 
 /* ---- stereo 3D: the post (the emulation thread, at STARTRENDER: RAM reads allowed) -------------------------
@@ -2983,12 +3198,13 @@ static s16 pic_sharp_lod(u32 w, u32 h, S3dScale sc, int sharp) {
  * latch (its own context, stepped once per post), the 3D rule's menus flag (the game's menus and the Game Instruction
  * pages), wall seconds since the last post, the app's Menu closed since; then the job's stereo inputs: the class rule's
  * (P = 0 and Zc's zn, glow, the sun, the cursor), the look's Zc ("by scene", the game's only look; final) and P (0),
- * the cut's (stereo_split, the full strength PVR_S3D_S_MAX, stereo_split_eps), the focus's (stereo_focus). Nothing
+ * the cut's (stereo_split, the full strength s3d_full_px, stereo_split_eps), the focus's (stereo_focus). Nothing
  * here writes game memory. */
-static float s3d_full_px(void) { /* the full strength in px (the slider at its top, 15), or the forced one */
-    if (g_cfg.stereo_force > 0) return (float)(g_cfg.stereo_force < (int)PVR_S3D_S_MAX ? g_cfg.stereo_force : (int)PVR_S3D_S_MAX);
-    return PVR_S3D_S_MAX;
+static float s3d_full_px(void) { /* the full strength in px (the slider at its top: 15, or Stronger 3D's 21), or the forced one */
+    const float full = g_s3d_full.now;
+    return g_cfg.stereo_force > 0 && (float)g_cfg.stereo_force < full ? (float)g_cfg.stereo_force : full;
 }
+static float s3d_full_want(void) { return pvr_s3d_full(g_cfg.stereo_strong, g_cfg.stereo_strong_px); } /* the setting's */
 
 static void s3d_post(RjJob *j) {
     if (!g_s3d_armed) return;
@@ -3065,11 +3281,17 @@ static void s3d_post(RjJob *j) {
 
 /* The draw order's cull margin (ta.h g_ta_cull_xpad; the emulation thread, at every STARTRENDER, before the post):
  * the strength is sampled here once for the post (g_s3d_post_px), so that the frame the margin was given for is the
- * frame classified as a pair. stereo_cullpad 0, 3D not shown or a build that cannot classify: 0 (the order is the 2D
- * app's). w: the render area's width in frame pixels. */
+ * frame classified as a pair. Before it the full strength follows the setting Stronger 3D (s3d_plan.h s3d_full_step), and
+ * with it what the game leaves out beside the picture (natives/offscreen.h g_off_wide). stereo_cullpad 0, 3D not shown
+ * or a build that cannot classify: margin 0 (the order is the 2D app's). w: the render area's width in frame pixels. */
 static f32 s3d_cull_xpad(f32 w) {
     if (!g_s3d_armed) return 0.0f;
     S3X_ADD(cull);
+    const float full0 = g_s3d_full.now;
+    if (UNLIKELY(s3d_full_step(&g_s3d_full, s3d_full_want()) != full0))
+        hwlog_printf("s3d: frame %lu the slider's top is now %.0f px (was %.0f)\n", (unsigned long)g_hw_frame,
+                     (double)g_s3d_full.now, (double)full0);
+    g_off_wide = s3d_full_wide(&g_s3d_full, PVR_S3D_S_MAX);
     g_s3d_post_px = s3d_sample();
     g_s3d_post_have = 1;
     g_s3d_cull_w = w;
@@ -3129,6 +3351,7 @@ static void rj_render(const PvrFrame *f) {
     j->verify = 0;
     j->text_filter = g_cfg.text_filter;
     j->tcut = g_cfg.tcut;
+    j->backdrop = g_cfg.backdrop;
     j->e_tex_ticks = 0;
     j->ptex = NULL;
     j->npolys = 0;
@@ -3144,7 +3367,8 @@ static void rj_render(const PvrFrame *f) {
     const int below = g_hudv[0] && g_hudv[1] && bottom_c3d_live(), under = below && bottom_c3d_game_bg();
     /* the game's share of the HUD, now: the guest does not run, the bottom pass's progress is as the flip left it */
     if (j->hud || below || j->hud_top > 1.0f)
-        pvr_hud_snapshot(&j->snap, f->frame_id, j->hud == 2 && g_cfg.bottom_rings, j->hud == 2);
+        /* the progress bar's icon (bottom_info.h bottom_bar_marker) goes with the bar, wherever the HUD is */
+        pvr_hud_snapshot(&j->snap, f->frame_id, j->hud == 2 && g_cfg.bottom_rings, below && bottom_c3d_progress_on());
     j->snap.menus = under && j->snap.menus;
     j->dim = below && j->snap.in_level;
     j->under_dim = g_cfg.bottom_dim >= 10 && g_cfg.bottom_dim <= 100 ? g_cfg.bottom_dim : 100;
@@ -3174,13 +3398,19 @@ static void rj_render(const PvrFrame *f) {
     j->sharp_lod = pic_sharp_lod(j->frame_w, j->frame_h, s3d_scale(g_ssaa, g_top800, j->s3d), g_sharp.now); /* everything else's */
     g_sharp_less += g_sharp.now < SHARP_WANT;
     j->flat_tsp = g_cfg.mipflat && g_cfg.mips; /* on every target: a leftover level setting blurs it on each */
+    j->made = g_cfg.mipmake && g_cfg.mips;
+    j->made_lod = made_lod(j->frame_w, j->frame_h, s3d_scale(g_ssaa, g_top800, j->s3d), j->sharp_lod);
+    g_made_left = MADE_BUDGET;
     /* stripidx (ta.h): drawn by index when the TA kept this picture's strips for it and nothing here needs the vertices
      * of whole opaque triangles: not in a picture built for 3D (its classes, focus and cut read every one) nor one whose
-     * menu picture goes to the bottom screen too (pvr_hud.c looks for it among them), nor in a run of the A/B knobs. One
-     * rule a picture; the TA is told it for the next capture, and what it kept in vain ta_frame_order makes triangles of */
-    g_ta_index_ok = PVR_RAW_CMDS && g_ta_job_deferred && !j->s3d && !j->snap.menus && !g_cfg.gpu_ab;
+     * menu picture goes to the bottom screen too (pvr_hud.c looks for it among them), nor one of the menus with config
+     * layers (pvr_layers.h moves some of them), nor in a run of the A/B knobs. One rule a picture; the TA is told it for
+     * the next capture, and what it kept in vain ta_frame_order makes triangles of */
+    g_ta_index_ok = PVR_RAW_CMDS && g_ta_job_deferred && !j->s3d && !j->snap.menus && !g_cfg.gpu_ab &&
+                    !(g_ta_stripidx && g_cfg.layers && pvr_hud_menus());
     g_frame_strips = g_ta_index_ok ? (const u32 *)ta_frame_by_index(f) : NULL;
     j->by_index = g_frame_strips != NULL;
+    j->layers = g_cfg.layers && !j->by_index;
     int async = g_rj_async;
     if (async && !rj_lookup_all(j)) { /* no memory for the per-polygon array: this frame is built here */
         g_rjc.no_array++;
@@ -3525,9 +3755,10 @@ const char *pvr_c3d_ab_state(void) { return "ab:n/a"; } /* no knob table in this
  * 0 when unavailable or during an A/B run, and in a level that is never shown in 3D (Sky Chase: s3d_flat_here); with
  * the test key top_switch=N on and off by itself every N renders, at the full strength; the forced strength
  * (stereo_force, the test builds: in an emulator always, on a console while the slider reads above 0.1); 0 with stereo
- * off; else the slider's own strength (pvr_s3d_slider_px: 0 at the bottom, 4.5 px just above it to 15 px at the top),
- * filtered (pvr_s3d_filter: a dead band of 0.2 px, on from 0.5 px, off below 0.4 px). At 800 dots the screen changes its mode where the slider leaves its bottom end, so there the strength comes
- * back only half a second after it last went (s3d_plan.h s3d_dwell). The emulation thread's. */
+ * off; else the slider's own strength (pvr_s3d_slider_px: 0 at the bottom, 4.5 px just above it to 15 px at the top;
+ * with Stronger 3D on 6.3 to 21), filtered (pvr_s3d_filter: a dead band of 0.2 px, on from 0.5 px, off below 0.4 px).
+ * At 800 dots the screen changes its mode where the slider leaves its bottom end, so there the strength comes back only
+ * half a second after it last went (s3d_plan.h s3d_dwell). The emulation thread's. */
 static float s3d_held(float px) {
     if (!g_top800) return px;
     if (s3d_dwell(&g_s3d_dwell, px > 0.0f, (unsigned)(u64)(svcGetSystemTick() / TICKS_PER_MS))) return px;
@@ -3549,15 +3780,15 @@ static float s3d_sample(void) {
 #if PVR_GPU_AB
     if (g_ab.on) return 0.0f; /* its knob owns the left output and its windows assume one eye */
 #endif
-    if (s3d_flat_here()) return s3d_held(pvr_s3d_filter(&g_s3d_filter, 0.0f)); /* Sky Chase: as with the slider down */
+    if (s3d_flat_here()) return s3d_held(pvr_s3d_filter(&g_s3d_filter, 0.0f, g_s3d_full.now)); /* Sky Chase: as with the slider down */
     if (g_cfg.top_switch > 0) return (g_renders / (u32)g_cfg.top_switch) & 1u ? s3d_full_px() : 0.0f;
     if (g_cfg.stereo_force > 0 && (g_is_emu || sl > 0.1f)) return s3d_held(s3d_full_px());
     float raw = 0.0f;
     if (g_cfg.stereo) {
-        /* the slider alone: never above s3d_full_px's PVR_S3D_S_MAX, the strength every picture is cut for */
-        raw = pvr_s3d_slider_px(sl, &g_s3d_slider_on);
+        /* the slider: never above the full strength, the one every picture is cut for */
+        raw = pvr_s3d_slider_px(sl, &g_s3d_slider_on, g_s3d_full.now);
     }
-    return s3d_held(pvr_s3d_filter(&g_s3d_filter, raw));
+    return s3d_held(pvr_s3d_filter(&g_s3d_filter, raw, g_s3d_full.now));
 }
 
 /* The s3d: lines of the strength: one when it comes on and one when it goes, at most 40 a run (the screen's mode has
@@ -3701,6 +3932,36 @@ static inline void cmd_tex0(const Tex *t, u32 param, u32 lod) {
     cmd_w(GPUREG_TEXUNIT_CONFIG, 0x4, 0x10000); /* clear the texture cache */
 }
 
+/* Config colofs (docs/design/rendering.md, "The offset colour"): the part of a batch's words that depends on g_ofs_rgb.
+ * At 0 they are the words of before: stage 1 adds the ramp's grey, stage 2 is the fog. At 1 stage 1 adds the blue of
+ * unit 1's ramp, stage 2 the red and the green of unit 2's, stage 3 is the fog, and unit 2 is on for the batches with an
+ * offset colour only. citro3d knows nothing of unit 2 and stage 3: cmd_ofs_open and cmd_ofs_close stand around every loop
+ * below, and leave both as citro3d has them (off, and handing on what stage 2 made). */
+#define UNITS_RGB(on) ((on) ? 7u : 3u) /* GPUREG_TEXUNIT_CONFIG's low byte: units 0 and 1, and 2 */
+static C3D_TexEnv g_env_rg[2]; /* stage 2 without and with an offset colour (ofs_rgb_make) */
+static inline void cmd_ofs_open(void) { /* 8 words */
+    if (!g_ofs_rgb) return;
+    const u32 v[5] = {g_ramp_rg.border, g_ramp_rg.dim, g_ramp_rg.param, g_ramp_rg.lodParam, osConvertVirtToPhys(g_ramp_rg.data) >> 3};
+    cmd_w5(GPUREG_TEXUNIT2_BORDER_COLOR, v);
+    cmd_w(GPUREG_TEXUNIT2_TYPE, 0xF, g_ramp_rg.fmt);
+}
+static inline void cmd_ofs(const TexEnvSet *te, u32 ofs) { /* 6 words, 14 at 1 */
+    cmd_w5(GPUREG_TEXENV1_SOURCE, &te->e[1]);
+    if (!g_ofs_rgb) return;
+    cmd_w5(GPUREG_TEXENV2_SOURCE, &g_env_rg[ofs]);
+    cmd_w(GPUREG_TEXUNIT_CONFIG, 0x1, UNITS_RGB(ofs));
+}
+static inline void cmd_fog(const TexEnvSet *te, u32 fog, u32 fogc) { /* 6 words */
+    C3D_TexEnv e2 = te->e[2];
+    if (fog) e2.color = fogc;
+    cmd_w5(g_ofs_rgb ? GPUREG_TEXENV3_SOURCE : GPUREG_TEXENV2_SOURCE, &e2);
+}
+static inline void cmd_ofs_close(void) { /* 8 words */
+    if (!g_ofs_rgb) return;
+    cmd_w(GPUREG_TEXUNIT_CONFIG, 0x1, UNITS_RGB(0));
+    cmd_w5(GPUREG_TEXENV3_SOURCE, &g_env_rg[0]);
+}
+
 /* config tnear: the translucent list a hair nearer than it is, by the depth map's scale and offset. The game lays pictures
  * such as Sky Deck's red arrows on a floor with a gap of a few millionths of their distance. The Dreamcast compares
  * depths as 32-bit floats and shows them whole; the vertex program here has 17 bits for a number and rounds the corners
@@ -3726,6 +3987,7 @@ static void draw_batches_raw(u32 voff, u32 ioff) {
     u32 fogc = 0xFF000000u | g_fog_color;
     int near = !g_cfg.tnear;
     cmd_open();
+    cmd_ofs_open();
     for (u32 i = 1; i < g_nbatches; i++) {
         const Batch *b = &g_batches[i];
         if (!b->count) continue;
@@ -3742,16 +4004,11 @@ static void draw_batches_raw(u32 voff, u32 ioff) {
         if (k0 != s.k0 || k1 != s.k1 || k2 != s.k2) {
             const TexEnvSet *te = texenv_get(key);
             if (k0 != s.k0) { cmd_w5(GPUREG_TEXENV0_SOURCE, &te->e[0]); s.k0 = k0; }
-            if (k1 != s.k1) { cmd_w5(GPUREG_TEXENV1_SOURCE, &te->e[1]); s.k1 = k1; }
-            if (k2 != s.k2) {
-                C3D_TexEnv e2 = te->e[2];
-                if (k2) e2.color = fogc;
-                cmd_w5(GPUREG_TEXENV2_SOURCE, &e2);
-                s.k2 = k2;
-            }
+            if (k1 != s.k1) { cmd_ofs(te, k1); s.k1 = k1; }
+            if (k2 != s.k2) { cmd_fog(te, k2, fogc); s.k2 = k2; }
         }
         if (b->tex) {
-            u32 p = tex_param(b->tex, b->tsp), lod = tex_lod(b->tex, b->tsp, b->flat_lod);
+            u32 p = tex_param(b->tex, b->tsp), lod = tex_lod(b->tex, b->tsp, b->flat_lod, b->mk);
             if (b->tex != s.tex || p != s.tparam || lod != s.tlod) { cmd_tex0(b->tex, p, lod); s.tex = b->tex; s.tparam = p; s.tlod = lod; }
         }
         if (b->base != s.base) {
@@ -3767,6 +4024,7 @@ static void draw_batches_raw(u32 voff, u32 ioff) {
             cmd_draw(ioff + b->first * 2, b->count);
         }
     }
+    cmd_ofs_close();
     cmd_close();
 }
 
@@ -3795,6 +4053,7 @@ static __attribute__((noinline)) void draw_batches_raw_idx(u32 voff, u32 aoff, u
     u32 fogc = 0xFF000000u | g_fog_color;
     int near = !g_cfg.tnear;
     cmd_open();
+    cmd_ofs_open();
     for (u32 i = 1; i < g_nbatches; i++) {
         const Batch *b = &g_batches[i];
         if (!b->count) continue;
@@ -3811,16 +4070,11 @@ static __attribute__((noinline)) void draw_batches_raw_idx(u32 voff, u32 aoff, u
         if (k0 != s.k0 || k1 != s.k1 || k2 != s.k2) {
             const TexEnvSet *te = texenv_get(key);
             if (k0 != s.k0) { cmd_w5(GPUREG_TEXENV0_SOURCE, &te->e[0]); s.k0 = k0; }
-            if (k1 != s.k1) { cmd_w5(GPUREG_TEXENV1_SOURCE, &te->e[1]); s.k1 = k1; }
-            if (k2 != s.k2) {
-                C3D_TexEnv e2 = te->e[2];
-                if (k2) e2.color = fogc;
-                cmd_w5(GPUREG_TEXENV2_SOURCE, &e2);
-                s.k2 = k2;
-            }
+            if (k1 != s.k1) { cmd_ofs(te, k1); s.k1 = k1; }
+            if (k2 != s.k2) { cmd_fog(te, k2, fogc); s.k2 = k2; }
         }
         if (b->tex) {
-            u32 p = tex_param(b->tex, b->tsp), lod = tex_lod(b->tex, b->tsp, b->flat_lod);
+            u32 p = tex_param(b->tex, b->tsp), lod = tex_lod(b->tex, b->tsp, b->flat_lod, b->mk);
             if (b->tex != s.tex || p != s.tparam || lod != s.tlod) { cmd_tex0(b->tex, p, lod); s.tex = b->tex; s.tparam = p; s.tlod = lod; }
         }
         if (b->src != s.src) {
@@ -3840,6 +4094,7 @@ static __attribute__((noinline)) void draw_batches_raw_idx(u32 voff, u32 aoff, u
             cmd_draw(ioff + b->first * 2, b->count);
         }
     }
+    cmd_ofs_close();
     cmd_close();
 }
 
@@ -3856,6 +4111,7 @@ static void draw_batches_raw_parents(u32 voff, u32 ioff) {
     u32 fogc = 0xFF000000u | g_fog_color;
     int near = !g_cfg.tnear;
     cmd_open();
+    cmd_ofs_open();
     for (u32 i = 1; i < g_nbatches; i++) {
         const Batch *b = &g_batches[i];
         if (!b->count || b->s3dv == S3DV_PIECES) continue;
@@ -3873,16 +4129,11 @@ static void draw_batches_raw_parents(u32 voff, u32 ioff) {
         if (k0 != s.k0 || k1 != s.k1 || k2 != s.k2) {
             const TexEnvSet *te = texenv_get(key);
             if (k0 != s.k0) { cmd_w5(GPUREG_TEXENV0_SOURCE, &te->e[0]); s.k0 = k0; }
-            if (k1 != s.k1) { cmd_w5(GPUREG_TEXENV1_SOURCE, &te->e[1]); s.k1 = k1; }
-            if (k2 != s.k2) {
-                C3D_TexEnv e2 = te->e[2];
-                if (k2) e2.color = fogc;
-                cmd_w5(GPUREG_TEXENV2_SOURCE, &e2);
-                s.k2 = k2;
-            }
+            if (k1 != s.k1) { cmd_ofs(te, k1); s.k1 = k1; }
+            if (k2 != s.k2) { cmd_fog(te, k2, fogc); s.k2 = k2; }
         }
         if (b->tex) {
-            u32 p = tex_param(b->tex, b->tsp), lod = tex_lod(b->tex, b->tsp, b->flat_lod);
+            u32 p = tex_param(b->tex, b->tsp), lod = tex_lod(b->tex, b->tsp, b->flat_lod, b->mk);
             if (b->tex != s.tex || p != s.tparam || lod != s.tlod) { cmd_tex0(b->tex, p, lod); s.tex = b->tex; s.tparam = p; s.tlod = lod; }
         }
         if (b->base != s.base) {
@@ -3898,7 +4149,18 @@ static void draw_batches_raw_parents(u32 voff, u32 ioff) {
             cmd_draw(ioff + b->first * 2, b->count);
         }
     }
+    cmd_ofs_close();
     cmd_close();
+}
+
+/* Stereo 3D: the picture's placement (the program's xform and kpos) with its width times wide about the picture's middle
+ * (screen column 200, where the shader's ndc_y is 0): a layer of the menus reaches the picture's sides in both eyes
+ * (core/video/pvr_s3d.h pvr_s3d_wide). wide 1 is the placement itself, to the bit. 16 words. */
+static void cmd_place_wide(float wide) {
+    const float x[4] = {g_xform[0] * wide, g_xform[1], g_xform[2], g_xform[3]};
+    const float k[4] = {1.0f, (1.0f - (float)g_top_x0 / 200.0f) * wide, 1e-6f, 1.0f / 765.0f};
+    cmd_unif(g_unif_xform, x);
+    cmd_unif(g_unif_kpos, k);
 }
 
 /* Stereo 3D: draw_batches_raw for an eye of a pair (g_s3d_eye -1 the left eye, +1 the right eye's own loop); draw_batches_raw
@@ -3906,7 +4168,10 @@ static void draw_batches_raw_parents(u32 voff, u32 ioff) {
  * (g_s3d_vec, the same for both eyes: the eye's sign is the uniform `eye`, set by citro3d in the eye's preamble)
  * whenever a batch's class differs from the last one written (unknown at the start), 104 words of room a batch and 8
  * for the closing zeros; the left eye up to g_s3d_left_lim (its share), the right eye's loop up to the batch index
- * where the left one stopped; then the GPU's `stereo` back to citro3d's zero, also after a stop. The words depend on
+ * where the left one stopped; then the GPU's `stereo` back to citro3d's zero, also after a stop. In a picture of the
+ * menus the placement too (cmd_place_wide), where a class is as wide as another number than the last one, and back at
+ * the end: 16 words more in a batch, which its 104 hold (a batch's most is 102, 94 without g_ofs_rgb), and 16 at the end.
+ * The offset colour's state is put back there too (cmd_ofs_close, 8 words). The words depend on
  * nothing the eye changes (the batches, the textures, voff and ioff, the vectors), so the right eye's are the left
  * eye's: g_s3e.s0..s1 records them for the copy (s3d_copy_left) and the compare (stereo_list 2). */
 static void draw_batches_raw_s3d(u32 voff, u32 ioff, u32 svoff) {
@@ -3916,15 +4181,18 @@ static void draw_batches_raw_s3d(u32 voff, u32 ioff, u32 svoff) {
     int near = !g_cfg.tnear;
     cmd_open();
     u32 *const s0 = g_cmd;
+    cmd_ofs_open();
     const int eye = g_s3d_eye;
     u32 *const lim = eye < 0 ? g_s3d_left_lim : g_cmd_end - 256 - 8;
+    const u32 room_end = (g_s3d_menus_job ? 8 + 16 : 8) + (g_ofs_rgb ? 8 : 0); /* cmd_ofs_close */
+    float wide = 0.0f; /* the vector's fourth number of the last class: 0 in every picture that is not of the menus */
     u32 cls = 0xFFFFFFFFu, i;
     for (i = 1; i < g_nbatches; i++) {
         const Batch *b = &g_batches[i];
         if (!b->count) continue;
         if (b->s3dv == S3DV_PARENTS) continue; /* the cut's triangles whole: their pieces are drawn instead */
         if (i >= g_s3d_stop) break; /* the right eye's loop: where the left one stopped */
-        if (g_cmd + (cut_soft(b) ? 104 + 34 : 104) + 8 > lim) { /* the eye's share is full */
+        if (g_cmd + (cut_soft(b) ? 104 + 34 : 104) + room_end > lim) { /* the eye's share is full */
             if (eye < 0) {
                 g_s3d_stop = i;
                 for (u32 k = i; k < g_nbatches; k++) g_st.dropped += g_batches[k].count / 3; /* one eye counts */
@@ -3933,7 +4201,12 @@ static void draw_batches_raw_s3d(u32 voff, u32 ioff, u32 svoff) {
         }
         if (b->s3d != cls) {
             cls = b->s3d;
-            cmd_unif(g_unif_stereo, g_s3d_vec[cls < PVR_S3D_NCLASS ? cls : PVR_S3D_SCREEN]);
+            const float *const vec = g_s3d_vec[cls < PVR_S3D_NCLASS ? cls : PVR_S3D_SCREEN];
+            cmd_unif(g_unif_stereo, vec);
+            if (UNLIKELY(vec[3] != wide)) {
+                wide = vec[3];
+                cmd_place_wide(pvr_s3d_wide(vec, (float)g_top_w));
+            }
         }
         if (b->list == PVR_LIST_TRANS && !near) { cmd_tnear(); near = 1; }
         if (b->depth != s.depth) { cmd_w(GPUREG_DEPTH_COLOR_MASK, 0xF, b->depth); s.depth = b->depth; }
@@ -3944,16 +4217,11 @@ static void draw_batches_raw_s3d(u32 voff, u32 ioff, u32 svoff) {
         if (k0 != s.k0 || k1 != s.k1 || k2 != s.k2) {
             const TexEnvSet *te = texenv_get(key);
             if (k0 != s.k0) { cmd_w5(GPUREG_TEXENV0_SOURCE, &te->e[0]); s.k0 = k0; }
-            if (k1 != s.k1) { cmd_w5(GPUREG_TEXENV1_SOURCE, &te->e[1]); s.k1 = k1; }
-            if (k2 != s.k2) {
-                C3D_TexEnv e2 = te->e[2];
-                if (k2) e2.color = fogc;
-                cmd_w5(GPUREG_TEXENV2_SOURCE, &e2);
-                s.k2 = k2;
-            }
+            if (k1 != s.k1) { cmd_ofs(te, k1); s.k1 = k1; }
+            if (k2 != s.k2) { cmd_fog(te, k2, fogc); s.k2 = k2; }
         }
         if (b->tex) {
-            u32 p = tex_param(b->tex, b->tsp), lod = tex_lod(b->tex, b->tsp, b->flat_lod);
+            u32 p = tex_param(b->tex, b->tsp), lod = tex_lod(b->tex, b->tsp, b->flat_lod, b->mk);
             if (b->tex != s.tex || p != s.tparam || lod != s.tlod) { cmd_tex0(b->tex, p, lod); s.tex = b->tex; s.tparam = p; s.tlod = lod; }
         }
         { /* the attribute offset itself is compared: a batch of the cut's pieces reads the split buffer (svoff) */
@@ -3975,7 +4243,9 @@ static void draw_batches_raw_s3d(u32 voff, u32 ioff, u32 svoff) {
     {
         static const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         cmd_unif(g_unif_stereo, zero); /* citro3d's copy is zero: every citro3d draw after this one is unshifted */
+        if (wide != 0.0f) cmd_place_wide(1.0f); /* and the placement citro3d has */
     }
+    cmd_ofs_close(); /* a part of the words the right eye copies */
     if (eye < 0) { /* S: what the right eye copies (or compares with) */
         g_s3e.s0 = s0;
         g_s3e.s1 = g_cmd;
@@ -4030,6 +4300,7 @@ static void draw_batches_raw_ab(u32 voff, u32 ioff) {
     u32 fogc = 0xFF000000u | g_fog_color, nth = 0;
     int near = !g_cfg.tnear;
     cmd_open();
+    cmd_ofs_open();
     if (knob == AB_RAMP_OFF) cmd_w(GPUREG_TEXUNIT_CONFIG, 0x1, 0x1); /* low byte: only texture unit 0 enabled */
     for (u32 i = 1; i < g_nbatches; i++) {
         const Batch *b = &g_batches[i];
@@ -4049,19 +4320,18 @@ static void draw_batches_raw_ab(u32 voff, u32 ioff) {
         if (k0 != s.k0 || k1 != s.k1 || k2 != s.k2) {
             const TexEnvSet *te = texenv_get(key);
             if (k0 != s.k0) { cmd_w5(GPUREG_TEXENV0_SOURCE, &te->e[0]); s.k0 = k0; }
-            if (k1 != s.k1) { cmd_w5(GPUREG_TEXENV1_SOURCE, &te->e[1]); s.k1 = k1; }
-            if (k2 != s.k2) {
-                C3D_TexEnv e2 = te->e[2];
-                if (k2) e2.color = fogc;
-                cmd_w5(GPUREG_TEXENV2_SOURCE, &e2);
-                s.k2 = k2;
+            if (k1 != s.k1) {
+                cmd_ofs(te, k1);
+                if (g_ofs_rgb && knob == AB_RAMP_OFF) cmd_w(GPUREG_TEXUNIT_CONFIG, 0x1, 0x1); /* cmd_ofs has turned unit 1 on */
+                s.k1 = k1;
             }
+            if (k2 != s.k2) { cmd_fog(te, k2, fogc); s.k2 = k2; }
         }
         if (b->tex) {
-            const Tex *tx = knob == AB_TEX8 ? &g_ab_t8 : b->tex;
+            Tex *tx = knob == AB_TEX8 ? &g_ab_t8 : b->tex;
             u32 tsp = knob == AB_NEAREST ? b->tsp & ~(3u << 13) : b->tsp;
             u32 p = tex_param(tx, tsp);
-            u32 lod = knob == AB_NOMIP ? 0 : tex_lod(tx, tsp, b->flat_lod); /* nomip: maxLevel 0 */
+            u32 lod = knob == AB_NOMIP ? 0 : tex_lod(tx, tsp, b->flat_lod, b->mk); /* nomip: maxLevel 0 */
             if (tx != s.tex || p != s.tparam || lod != s.tlod) {
                 u32 v[5] = {tx->tex.border, tx->tex.dim, p, lod, tx->pa3};
                 cmd_w5(GPUREG_TEXUNIT0_BORDER_COLOR, v);
@@ -4085,6 +4355,7 @@ static void draw_batches_raw_ab(u32 voff, u32 ioff) {
             cmd_draw(ioff + b->first * 2, b->count);
         }
     }
+    cmd_ofs_close();
     cmd_close();
 }
 #endif /* PVR_GPU_AB */
@@ -4136,6 +4407,12 @@ static void draw_batches_c3d(GpuBufs *gb) {
 }
 #endif
 
+#if HWTEST
+/* the early depth probe (earlydepth.h, below): its pictures are drawn by draw_frame_gpu with a list of its own */
+static int g_ed_on;
+static void ed_list(u32 voff, u32 ioff);
+#endif
+
 static void draw_frame_gpu(void) {
     GpuBufs *gb = g_gb[g_build];
     gpu_uniforms_upload();
@@ -4144,7 +4421,7 @@ static void draw_frame_gpu(void) {
     BufInfo_Add(bi, gb->bg, sizeof(PvrVert), 4, 0x3210);
     u32 base_pa = bi->base_paddr;
     if (g_ramp_ok) {
-        C3D_TexBind(1, &g_ramp);
+        C3D_TexBind(1, g_ofs_rgb ? &g_ramp_b : &g_ramp);
         C3D_TexBind(0, &g_ramp); /* keeps unit 0 enabled; batches bind their own textures */
     } else if (g_fbtex_ok) {
         C3D_TexBind(0, &g_fbtex); /* no ramp (texenv_key() leaves offset and fog off): any valid texture */
@@ -4159,6 +4436,12 @@ static void draw_frame_gpu(void) {
     C3D_DrawArrays(GPU_TRIANGLES, 0, 6);
     if (g_nbatches <= 1) return;
 #if PVR_RAW_CMDS
+#if HWTEST
+    if (UNLIKELY(g_ed_on)) {
+        ed_list(osConvertVirtToPhys(g_frame_verts) - base_pa, osConvertVirtToPhys(gb->idx) - base_pa);
+        return;
+    }
+#endif
 #if PVR_GPU_AB
     if (g_ab.knob == AB_EMPTY) return; /* the background quad alone */
     if (g_ab.knob != AB_BASE && g_ab.knob != AB_SSAA_OFF && g_ab.knob != AB_BOTTOM_OFF && g_ab.knob != AB_CLEAR_ALL &&
@@ -4188,6 +4471,14 @@ static void draw_frame_gpu(void) {
     (void)base_pa;
     draw_batches_c3d(gb);
 #endif
+}
+
+/* draw_frame_gpu for a picture with one eye: with g_ofs_rgb by its own program (a pair's: s3d_draw_pair), then the 2D
+ * program again for everything after it. */
+static void draw_frame_flat(void) {
+    if (g_ofs_rgb) C3D_BindProgram(&g_prog_rgb[0]);
+    draw_frame_gpu();
+    if (g_ofs_rgb) C3D_BindProgram(&g_prog);
 }
 
 /* Bottom pass (bottom_c3d_draw callback): the HUD batches of g_hud_draw
@@ -4325,6 +4616,7 @@ u32 g_c3d_cmdbuf_bytes, g_c3d_fbtex_bytes, g_c3d_vbo_bytes;
 /* the GPU wait (see gpu_frame_begin) */
 #define GPU_WAIT_LOG_MS 1000u
 #define GPU_WAIT_KICK_MS 2000u
+#define GPU_WAIT_STEP_MS 100u /* the most that one pause between two wakes counts (gpu_waited_ms) */
 static void gpu_queue_find(void);
 static gxCmdQueue_s *g_c3dq;     /* citro3d's GX queue, NULL if not found */
 static u32 *g_gpu_kick_buf;      /* 128 bytes of VRAM for the recovery's memory fill */
@@ -4514,6 +4806,57 @@ static const char *s3d_make(void) {
     return NULL;
 }
 
+/* Config colofs: what the offset colour in its own red, green and blue needs beside today's: the programs, with every
+ * uniform where today's have theirs (one copy in citro3d serves all four), the two ramps (16 KB of linear memory each)
+ * and stage 2's two states. NULL: all made; else why not, and the offset colours stay a brightness (ofs_rgb_free takes
+ * back what was made). */
+static void ofs_rgb_free(void) {
+    for (int k = 0; k < 2; k++) {
+        shaderProgramFree(&g_prog_rgb[k]); /* nothing where none was set up */
+        if (g_dvlb_rgb[k]) DVLB_Free(g_dvlb_rgb[k]);
+        g_dvlb_rgb[k] = NULL;
+    }
+    memset(g_prog_rgb, 0, sizeof g_prog_rgb);
+    if (g_ramp_b.data) C3D_TexDelete(&g_ramp_b);
+    if (g_ramp_rg.data) C3D_TexDelete(&g_ramp_rg);
+    memset(&g_ramp_b, 0, sizeof g_ramp_b);
+    memset(&g_ramp_rg, 0, sizeof g_ramp_rg);
+    g_rgb_ok = g_ofs_rgb = 0;
+}
+static const char *ofs_rgb_make(void) {
+    static const char *const k_name[7] = {"xform", "kpos", "fogp", "octv", "fogt", "stereo", "eye"};
+    const int at[7] = {g_unif_xform, g_unif_kpos, g_unif_fogp, g_unif_octv, g_unif_fogt, g_unif_stereo, g_unif_eye};
+    if (!PVR_RAW_CMDS) return "the loop through citro3d knows the brightness only";
+    if (!g_ramp_ok) return "there is no ramp";
+    for (int k = 0; k < 1 + g_s3d_armed; k++) {
+        g_dvlb_rgb[k] = k ? DVLB_ParseFile((u32 *)pvr_gpu3d_rgb_shbin, pvr_gpu3d_rgb_shbin_size)
+                          : DVLB_ParseFile((u32 *)pvr_gpu_rgb_shbin, pvr_gpu_rgb_shbin_size);
+        if (!g_dvlb_rgb[k] || g_dvlb_rgb[k]->numDVLE < 1) return "a program was not parsed";
+        shaderProgramInit(&g_prog_rgb[k]);
+        shaderProgramSetVsh(&g_prog_rgb[k], &g_dvlb_rgb[k]->DVLE[0]);
+        for (int u = 0; u < (k ? 7 : 5); u++)
+            if (shaderInstanceGetUniformLocation(g_prog_rgb[k].vertexShader, k_name[u]) != at[u])
+                return "a program's uniforms are not where the other one's are";
+    }
+    if (!C3D_TexInit(&g_ramp_b, OFS_RAMP, 64, GPU_RGBA8)) { g_ramp_b.data = NULL; return "no memory for a ramp"; }
+    if (!C3D_TexInit(&g_ramp_rg, OFS_RAMP, OFS_RAMP, GPU_RGBA8)) { g_ramp_rg.data = NULL; return "no memory for a ramp"; }
+    for (u32 y = 0; y < 64; y++) /* the fog's side is g_ramp's */
+        for (u32 x = 0; x < OFS_RAMP; x++) ((u32 *)g_ramp_b.data)[tile_offset(x, y, OFS_RAMP, 64)] = OFS_TEXEL(x) << 8 | (y * 255u / 63u);
+    for (u32 y = 0; y < OFS_RAMP; y++)
+        for (u32 x = 0; x < OFS_RAMP; x++)
+            ((u32 *)g_ramp_rg.data)[tile_offset(x, y, OFS_RAMP, OFS_RAMP)] = OFS_TEXEL(x) << 24 | OFS_TEXEL(y) << 16 | 0xFFu;
+    C3D_Tex *const t[2] = {&g_ramp_b, &g_ramp_rg};
+    for (int k = 0; k < 2; k++) {
+        c3d_flush_tex(t[k]);
+        C3D_TexSetFilter(t[k], GPU_LINEAR, GPU_LINEAR);
+        C3D_TexSetWrap(t[k], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+        C3D_TexEnvInit(&g_env_rg[k]); /* hands on what the stage before made */
+    }
+    C3D_TexEnvSrc(&g_env_rg[1], C3D_RGB, GPU_PREVIOUS, GPU_TEXTURE2, GPU_PRIMARY_COLOR);
+    C3D_TexEnvFunc(&g_env_rg[1], C3D_RGB, GPU_ADD);
+    return NULL;
+}
+
 /* this start's s3d_make failed (out of video memory): 3D is not made, and no help sentence speaks of the slider
  * (pvr_c3d_console_3d) */
 static int g_s3d_make_failed;
@@ -4637,7 +4980,11 @@ int pvr_c3d_init(void) {
     }
     g_c3d_vbo_bytes = 2u * GPUBUFS_BYTES;
     g_s3d_split_ok = split;
-    if (g_s3d_armed) g_ta_cull_xpad = s3d_cull_xpad; /* the draw order's margin in pair frames (stereo_cullpad) */
+    if (g_s3d_armed) {
+        g_ta_cull_xpad = s3d_cull_xpad; /* the draw order's margin in pair frames (stereo_cullpad) */
+        s3d_full_start(&g_s3d_full, s3d_full_want());
+        g_off_wide = s3d_full_wide(&g_s3d_full, PVR_S3D_S_MAX);
+    }
     if (g_target_r)
         dc_log("c3d: stereo: the cut %s (split buffers 2 x %lu bytes, working memory %lu bytes)\n",
                split ? "ready" : "unavailable (no memory)", (unsigned long)S3D_SPLIT_BYTES, (unsigned long)sizeof(S3dWork));
@@ -4692,6 +5039,11 @@ int pvr_c3d_init(void) {
         C3D_TexSetFilter(&g_ramp, GPU_LINEAR, GPU_LINEAR);
         C3D_TexSetWrap(&g_ramp, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
     } else dc_log("c3d: ramp texture (64 KB) failed: no offset colour or fog\n");
+    const char *const why = g_cfg.colofs ? ofs_rgb_make() : "colofs=0";
+    if (why) ofs_rgb_free();
+    g_rgb_ok = !why;
+    dc_log("c3d: colofs %d: offset colours %s%s, a measuring change every %d pictures\n", g_cfg.colofs,
+           why ? "as a brightness: " : "in their own red, green and blue", why ? why : "", g_cfg.colofs_ab);
     /* vbo: the index buffers (the vertices are the TA's arrays, also in
      * linear memory: mem: vertlin) */
     dc_log("c3d: path %s raw_cmds %d vbo 2 x %u verts (%luK each) cmdbuf %luK fbtex %luK%s ramp %d decode %uK"
@@ -4721,10 +5073,10 @@ int pvr_c3d_init(void) {
            (unsigned long)(vramSpaceFree() >> 10));
     dc_log("c3d: mips %d (%s)\n", g_cfg.mips,
            g_cfg.mips ? "the game's mip levels of 8x8 and up" : "top level only");
-    dc_log("c3d: mipflat %d (flat pictures' level bias %d/256 at 640x480), tcut %d (cut-out cards %s), tnear %d (%06lX %06lX)\n",
+    dc_log("c3d: mipflat %d (flat pictures' level bias %d/256 at 640x480), tcut %d (cut-out cards %s), tnear %d (%06lX %06lX) layers %d backdrop %d\n",
            g_cfg.mipflat, (int)pic_flat_lod(640, 480, s3d_scale(g_ssaa, g_top800, 0)), g_cfg.tcut,
            g_cfg.tcut == 2 ? "on, without the soft pass" : g_cfg.tcut ? "on" : "off", g_cfg.tnear,
-           (unsigned long)g_tnear_scale, (unsigned long)g_tnear_offset);
+           (unsigned long)g_tnear_scale, (unsigned long)g_tnear_offset, g_cfg.layers, g_cfg.backdrop);
     if (g_c3dq) gxq_watch(g_c3dq);
     g_early_mode = g_c3dq && g_cfg.present && !g_cfg.gpu_ab ? g_cfg.present_early : 0;
     g_ta_poly_hook = early_poly;
@@ -4733,6 +5085,9 @@ int pvr_c3d_init(void) {
            : g_early_mode == 2 ? "a held picture is drawn from the game's step wait on, shown at the game's flip"
                                : "a held picture is drawn from the game's next polygon on, shown at the game's flip");
     g_sharp.now = SHARP_WANT;
+    dc_log("c3d: mipmake %d (level bias %d/256 at 640x480, %d/256 in 3D), a measuring change every %d pictures\n", g_cfg.mipmake,
+           (int)made_lod(640, 480, s3d_scale(g_ssaa, g_top800, 0), 0), (int)made_lod(640, 480, s3d_scale(g_ssaa, g_top800, 1), 0),
+           g_cfg.mipmake_ab);
     dc_log("c3d: texsharp %d (every other polygon's level bias %d/256 at 640x480, %d/256 in 3D), drill %d\n", g_cfg.texsharp,
            (int)pic_sharp_lod(640, 480, s3d_scale(g_ssaa, g_top800, 0), SHARP_WANT),
            (int)pic_sharp_lod(640, 480, s3d_scale(g_ssaa, g_top800, 1), SHARP_WANT), g_cfg.texsharp_drill);
@@ -4761,6 +5116,10 @@ void pvr_c3d_exit(void) {
     pvr_c3d_stereo_withdraw(); /* a normal exit: a "trying" of the guard is taken back (or made "ok") */
     dc_log("c3d: mips %d: %lu mip-mapped decodes with %llu lower-level texels, %lu decodes in all\n", g_cfg.mips,
            (unsigned long)g_tex_mip_decodes, (unsigned long long)g_tex_mip_texels, (unsigned long)g_tex_decodes);
+    if (g_cfg.mipmake)
+        dc_log("c3d: mipmake %d: levels made %lu times (%llu texels, %.1f ms), %lu put off (memory), %lu rewritten by the game later\n",
+               g_cfg.mipmake, (unsigned long)g_made.made, (unsigned long long)g_made.texels, (double)g_made.ticks / TICKS_PER_MS,
+               (unsigned long)g_made.put_off, (unsigned long)g_made.changed);
     if (g_cfg.texsharp)
         dc_log("c3d: texsharp %d: %lu waits for the GPU, %lu pictures that left it under %.1f ms, %lu built with less\n", g_cfg.texsharp,
                (unsigned long)g_sharp_late, (unsigned long)g_sharp_full, (double)PVR_SHARP_FULL_LEFT, (unsigned long)g_sharp_less);
@@ -4769,6 +5128,7 @@ void pvr_c3d_exit(void) {
     g_ndefer = 0;
     if (g_fbtex_ok) C3D_TexDelete(&g_fbtex);
     if (g_ramp_ok) C3D_TexDelete(&g_ramp);
+    ofs_rgb_free();
     for (int i = 0; i < 2; i++) if (g_gb[i]) linearFree(g_gb[i]);
     for (int i = 0; i < 2; i++) if (g_hudv[i]) linearFree(g_hudv[i]);
     while (g_nvpool) vert_free(g_vpool[--g_nvpool]);
@@ -4878,6 +5238,7 @@ void pvr_c3d_stats(C3dStats *s, int reset) {
         valid++;
         u32 bpp = g_tex[i].tex.fmt == GPU_RGBA8 ? 4 : 2;
         kb += ((u32)g_tex[i].w * (u32)g_tex[i].h * bpp) >> 10;
+        if (g_tex[i].made.room) kb += (pvr_made_texels((u32)g_tex[i].w, (u32)g_tex[i].h, g_tex[i].made.room) * 2) >> 10;
     }
     g_st.tex_valid = valid;
     g_st.tex_kb = kb;
@@ -5270,6 +5631,10 @@ static float gpu_time_sample(void) {
     g_c3d_gpu_us_total += (u64)(d * 1000.0f + 0.5f);
     g_c3d_gpu_samples++;
     if (d > g_sharp_ms) g_sharp_ms = d;
+#if HWTEST
+    made_ab_sample(d);
+    ofs_ab_sample(d);
+#endif
 #if PVR_GPU_AB
     ab_sample(d);
 #endif
@@ -5286,7 +5651,10 @@ static float gpu_time_sample(void) {
  * gpu_frame_begin() is the same wait (a wake at every GSP interrupt, both screens' VBlanks included) with
  * a watch: after GPU_WAIT_LOG_MS one log line says which GX command never completed (and is on the card at
  * once); after GPU_WAIT_KICK_MS one recovery (gpu_kick_queue); then the wait goes on, and the watchdog's
- * hang report has the same facts. The slowest frame the New 3DS drew in that run took 83 ms of GPU time. */
+ * hang report has the same facts. The slowest frame the New 3DS drew in that run took 83 ms of GPU time.
+ * Both times are the app's own (gpu_waited_ms): Luma's menu stops the app's threads and GSP's, but neither the clock nor
+ * the GPU. By the clock, a menu open for two seconds in such a wait looked like a GPU that hangs: a recovery nobody
+ * needed, and in 3D the guard switched 3D off for good (tests/gpu_wait_check.c). */
 /* citro3d 1.7.1's context: its GX queue is the first member (C3Di_WaitAndClearQueue passes the context to
  * gxCmdQueueWait as the queue). Checked at init (C3D_Init makes it 32 entries), else not used. */
 extern u8 __C3D_Context[];
@@ -5412,6 +5780,15 @@ static void gpu_kick_queue(void) {
     hwlog_printf("gpu: recovery: queue stopped, memory fill submitted (rc %08lX)\n", (unsigned long)rc);
 }
 
+/* How long the wait has lasted in the app's own time. VBlank wakes it some 120 times a second, so a pause of more than
+ * GPU_WAIT_STEP_MS between two wakes means that the app itself was stopped, and counts as no more than that. */
+static u32 gpu_waited_ms(u64 *last, u64 *sum) {
+    const u64 now = svcGetSystemTick(), d = now - *last, most = (u64)GPU_WAIT_STEP_MS * TICKS_PER_MS;
+    *last = now;
+    *sum += d < most ? d : most;
+    return (u32)(*sum / TICKS_PER_MS);
+}
+
 /* C3D_FrameBegin(0), watched (see above). The hardware test marks it and C3D_FrameEnd (hw.h EW_C3D_FBEGIN,
  * EW_C3D_FEND) for the where: line's split of prs; the app's code is as before. */
 #if HWTEST
@@ -5433,8 +5810,8 @@ static void gpu_frame_begin(void) {
 #endif
     if (C3D_FrameBegin(C3D_FRAME_NONBLOCK)) return;
     u32 where = emu_where_set(EW_C3D_GPU_WAIT);
-    u64 t0 = svcGetSystemTick();
-    g_gpu_wait_t0 = t0;
+    u64 last = svcGetSystemTick(), sum = 0;
+    g_gpu_wait_t0 = last;
     int logged = 0, kicked = 0, regs = 0, idle = 0;
     u32 ms = 0;
     for (;;) {
@@ -5447,7 +5824,7 @@ static void gpu_frame_begin(void) {
         gspWaitForAnyEvent(); /* as gxCmdQueueWait itself */
         g_emu_wakes++;
         if (C3D_FrameBegin(C3D_FRAME_NONBLOCK)) break;
-        ms = (u32)((svcGetSystemTick() - t0) / TICKS_PER_MS);
+        ms = gpu_waited_ms(&last, &sum);
         if (!logged && ms >= GPU_WAIT_LOG_MS) {
             logged = 1;
             g_gpu_waits_long++;
@@ -5470,7 +5847,7 @@ static void gpu_frame_begin(void) {
         }
     }
     if (logged) {
-        ms = (u32)((svcGetSystemTick() - t0) / TICKS_PER_MS);
+        ms = gpu_waited_ms(&last, &sum);
         if (kicked) g_gpu_kicks_ok++;
         gpu_log_wait(kicked ? "frame begun after the recovery" : "frame begun", ms);
     }
@@ -5589,7 +5966,7 @@ static void s3d_draw_pair(float px, u32 share) {
     g_s3e.s0 = g_s3e.s1 = NULL;
     g_s3d_left_lim = gpuCmdBuf + gpuCmdBufOffset + share;
     g_s3d_stop = g_nbatches;
-    /* never above the full strength the job was cut for (PVR_S3D_S_MAX, or a forced test strength) */
+    /* never above the full strength the job was cut for (s3d_full_px at its post) */
     px = pvr_s3d_present_px(px, g_s3d_sfull_job);
     /* the job's Zc and P (the look's, or the focus's: final, so menus 0), the ones its classes and cut were made for;
      * P is 0 in the game (nothing in front of the screen), so the front plane's factor F does not matter */
@@ -5597,7 +5974,7 @@ static void s3d_draw_pair(float px, u32 share) {
     /* the left eye: the plain 240x400 target (s3d_left: its own eye target where there is one, which the present has
      * linked to the left output, top_left_link), so a pair sends the same words whatever the flat target is */
     C3D_RenderTarget *const left = s3d_left();
-    C3D_BindProgram(&g_prog3d);
+    C3D_BindProgram(g_ofs_rgb ? &g_prog_rgb[1] : &g_prog3d);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, g_unif_stereo, 0.0f, 0.0f, 0.0f, 0.0f); /* citro3d's copy: zero, always */
     for (int eye = 0; eye < 2; eye++) {
         C3D_RenderTarget *tg = eye ? g_target_r : left;
@@ -5750,7 +6127,7 @@ static int present_bottom_only(int capture) {
             C3D_FrameDrawOn(target);
             C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, g_top_x0 * w.sc.sx, 240 * w.sc.sy, (g_top_x0 + g_top_w) * w.sc.sx);
             g_build ^= 1; /* the present flipped it after drawing this frame: its buffers are the other set */
-            draw_frame_gpu();
+            draw_frame_flat();
             TOPCMD_END();
             g_build ^= 1;
             g_flight_verts = g_frame_verts; /* the GPU reads them again (gpu_idle cleared it) */
@@ -5784,6 +6161,10 @@ static int present_bottom_only(int capture) {
     }
     if (want || redrawn) { /* a redraw samples the frame's textures again: in flight as at its present */
         g_gpu_busy = 1;
+#if HWTEST
+        g_made_ab.sub = 0; /* nor to a side of mipmake_ab */
+        g_ofs_ab.sub = 0;  /* nor of colofs_ab */
+#endif
 #if PVR_GPU_AB
         memset(&g_ab.sub, 0, sizeof g_ab.sub); /* a bottom-only frame belongs to no window */
 #endif
@@ -6058,6 +6439,10 @@ static int pvr_c3d_present_inner(int force) {
 /* The top picture is drawn, a render's (fresh) or the framebuffer view (use_fb), and the bottom screen's with it; returns
  * 1 when it is shown too. early: the held render before its turn, in the frame that early_ready began: drawn, and kept
  * for early_show (returns 0). */
+#if HWTEST
+#include "earlydepth.h" /* config earlydepth, earlydepth_grab: the probe of the chip's early depth test */
+#endif
+
 static int present_draw(int use_fb, int fresh, int unpair_held, int early) {
     int hud = !use_fb && g_hud_nb[g_hud_build] > 0; /* HUD of the frame drawn now */
 
@@ -6124,6 +6509,11 @@ static int present_draw(int use_fb, int fresh, int unpair_held, int early) {
     C3D_RenderTarget *target = w.on_eye ? g_target_eye : g_target;
     S3dScale sc = w.sc;
     u32 clear_bits = PVR_CLEAR_BITS;
+    g_ofs_rgb = g_rgb_ok;
+#if HWTEST
+    g_made_hide = g_cfg.mipmake_ab && !use_fb && (g_made_ab.pics++ / (u32)g_cfg.mipmake_ab & 1u);
+    if (g_cfg.colofs_ab && !use_fb) g_ofs_rgb = g_rgb_ok && !(g_ofs_ab.pics++ / (u32)g_cfg.colofs_ab & 1u);
+#endif
 #if PVR_GPU_AB
     ab_begin_frame((u32)dc_stats()->frames, !use_fb && fresh);
     if (g_ab.knob == AB_SSAA_OFF && target == g_target) { /* the flat target without supersampling, plain transfer */
@@ -6164,8 +6554,11 @@ static int present_draw(int use_fb, int fresh, int unpair_held, int early) {
         g_inflight_use = 0; /* no cached texture in this frame */
         g_st.fb_frames++;
     } else {
-        draw_frame_gpu();
+        draw_frame_flat();
         g_inflight_use = g_render_use ? g_render_use : 1;
+#if HWTEST
+        if (UNLIKELY(g_cfg.earlydepth_ngrab)) ed_grab();
+#endif
     }
     }
     TOPCMD_END();
@@ -6191,6 +6584,10 @@ static int present_draw(int use_fb, int fresh, int unpair_held, int early) {
     g_s3d_prev_pair = pair;
     g_s3d_prev_px = px;
     if (!in3d) g_s3d_shown_verts = NULL; /* nothing in 3D on the top screen: nothing to take back */
+#if HWTEST
+    g_made_ab.sub = (u8)(!g_cfg.mipmake_ab || use_fb ? 0 : 1 + g_made_hide);
+    g_ofs_ab.sub = (u8)(!g_cfg.colofs_ab || !g_rgb_ok || use_fb ? 0 : 2 - g_ofs_rgb);
+#endif
 #if PVR_GPU_AB
     g_ab.sub = g_ab.cur; /* the frame on the GPU: its GPU time (the next C3D_FrameBegin) belongs to this window */
 #endif

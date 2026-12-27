@@ -92,6 +92,7 @@ static void whp_thread(void *arg) {
     while (g_whp_go == 0) svcSleepThread(1000000);
     while (g_whp_go == 1) {
         svcSleepThread(1000000);
+        g_core1_beat[C1_SAMPLER]++;
         if (g_hw_paused) continue; /* suspended by HOME or sleep: not a sample of anything */
 #if HWTEST
         const u32 ew0 = g_emu_where;

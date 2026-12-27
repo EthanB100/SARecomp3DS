@@ -85,6 +85,10 @@ extern void (*g_aica_wait_note)(u32 kind, u64 ticks);
  * the ARM7 (the 32-byte header is skipped). Returns 0 if it is not a driver. */
 int aica_load_driver(const u8 *data, u32 size);
 
+/* The player's kept choice of Sound Output (dc_hw.h dc_set_sound_output): with 1 the driver's start leaves the chip in
+ * mono, as the game's own order would have. Before the first aica_run / aica_rt_produce; aica_reset takes it back. */
+void aica_start_mono(int on);
+
 /* Mixed output, 44.1 kHz interleaved stereo. Returns frames copied. */
 u32 aica_pop_audio(s16 *out, u32 max_frames);
 /* 0 = skip mixing (channels still advance, so the game sees the same state).
@@ -102,11 +106,13 @@ typedef struct AicaStats {
     u64 quiet_samples;     /* of channel_samples: channels stepped quietly (they added nothing; aica_set_quiet) */
     u64 lazy_samples;      /* of quiet_samples: ADPCM channels the envelope silenced, stepped without decoding */
     u64 lazy_decoded;      /* nibbles their owed decoding took when it was paid (aica.c lz_pay) */
+    u64 runs;              /* mode 4: stretches the channels were mixed in (channel_samples / runs: their length) */
 } AicaStats;
 const AicaStats *aica_stats(void);
 /* The mixer's shortcuts for channels nobody can hear (docs/design/sound.md "Channels nobody can hear"): 0 off (every
  * channel takes the full step), 1 the quiet step, 2 also the ADPCM peek reused, 3 also the lazy step for ADPCM
- * channels the listener's envelope silenced (the default). Every mode gives the same output samples and chip state;
+ * channels the listener's envelope silenced, 4 also the real-time clock's runs (every channel many samples in one go:
+ * the default). Every mode gives the same output samples and chip state;
  * the switch is for A/B measurements. The host reads SA_AICA_QUIET at aica_reset. Call it on the thread that owns the
  * sound side, or with the worker stopped. */
 void aica_set_quiet(int mode);

@@ -5,7 +5,7 @@ European release, and makes it fast enough with:
 
 - an SH-4 interpreter, the reference for everything, with high-level emulation of the BIOS and the hardware;
 - a static recompiler that turns the game's code into C ahead of time;
-- hand-written native blocks for the hottest loops, exact to the bit and guarded by hashes of the code they replace;
+- native blocks, faster replacements for the hottest loops, exact to the bit and guarded by hashes of the code they replace;
 - an idle skip for the game's wait loops.
 
 Around them sit the game's own ARM7 sound driver on an emulated AICA, a renderer that captures the PowerVR2 display
@@ -118,7 +118,7 @@ or through `recomp_enter`.
 
 ## Native blocks and the idle skip
 
-Native blocks are hand-written C for the hottest guest code, under the same contract as a generated block: the lookup
+Native blocks are C that replaces the hottest guest code, under the same contract as a generated block: the lookup
 tries them first, and a native runs only while the hashes of all its code ranges match, so a changed overlay or a mod
 simply gets none. Each is cut into segments with fixed instruction counts so it can stop exactly at a slice boundary.
 Floats are computed with the same expressions in the guest's order ([design/natives.md](design/natives.md)). Three files
@@ -169,7 +169,8 @@ to the platform at STARTRENDER ([design/rendering.md](design/rendering.md)).
 - A picture is shown when the game points the display at it, as on a Dreamcast.
 - A NaN vertex position hangs a real 3DS GPU for good, so the shader clamps every position and the app watches its GPU
   waits.
-- Not done: shadows (modifier volumes), per-vertex offset colour, render to texture, bump maps.
+- Not done: bump maps. Not built, because the game never uses them: modifier volumes (its shadows are ordinary polygons,
+  and they are drawn), vertex fog, render to texture.
 
 The PC runner has a software renderer (`source/platform/host/pvr_soft.c`) with the full blend, depth and texture model.
 
@@ -207,12 +208,15 @@ never writes it.
 
 With `buttons=1`, the default, A and B are the Dreamcast's A (jump) and X and Y its B (action); in the game's menus B
 is back. START and the D-pad map one to one, the Circle Pad is the analog stick, L and R the triggers. SELECT, ZL and
-ZR never reach the game. Holding START+SELECT quits; in the app SELECT or ZL+ZR opens the Menu.
+ZR never reach the game. Holding START+SELECT quits, and so does the game's own way to the Dreamcast's menu
+(A+B+X+Y+START on the SEGA logo, in the opening movie and on the title screen; `hle_left`, `core/hw/hle.h`); in the
+app SELECT or ZL+ZR opens the Menu.
 
 The game reads the pad once per picture, which is two fields in play. So that no press is lost when emulation runs
 slowly, `padsample.c` collects every pad sample the system took since the last field, and the latch (`padlatch.h`)
-holds every press and release for at least two fields. Recordings store the Dreamcast's buttons per field, so button
-layout and speed never change how a recording replays.
+holds every press and release for at least two fields. The controller answers in every field, also while the game uses
+the memory card ([design/saves-vmu.md](design/saves-vmu.md), "The controller during a save"). Recordings store the
+Dreamcast's buttons per field, so button layout and speed never change how a recording replays.
 
 ## The bottom screen
 
@@ -313,7 +317,7 @@ Where the app could follow the Dreamcast, Sonic Adventure DX or its own taste, t
 
 | Topic | Choice |
 |---|---|
-| Rings and music | The Dreamcast's: rings carry into bosses and fields, and field music restarts at area doors |
+| Rings and music | The Dreamcast's: rings carry into bosses and fields, and field music restarts at area doors. With `boss_rings=1` the eleven bosses start with 0 rings |
 | Video mode | The game's 60 Hz mode; its 50 Hz mode with `video=50`. Never faster than real time |
 | Picture | Stretched over the whole top screen: 800 dots across with the 3D slider down (400 in an emulator), 3D with it up; supersampling off |
 | HUD | On the bottom screen, with the game's own graphics |

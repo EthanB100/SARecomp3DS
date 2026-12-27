@@ -21,8 +21,8 @@
 #include <stdlib.h>
 
 /* the stand-ins: every variable that the table names (a new row's switch needs one here) */
-int g_walkcf_on = 63, g_nj_draw = 3 | 16, g_nj_lt_ok = -1;
-int g_trifar_on = 1, g_onepass = 31, g_routines = 255, g_ta_stripjob = 1, g_mx_leaf = 255, g_nj_clip = 7, g_hidden_on = 1, g_ta_stripidx = 1,
+int g_walkcf_on = 63, g_nj_draw = 3 | 16;
+int g_trifar_on = 1, g_onepass = 63, g_routines = 255, g_ta_stripjob = 1, g_mx_leaf = 255, g_nj_clip = 7, g_hidden_on = 1, g_ta_stripidx = 1,
     g_offscreen = 7, g_whole_on = 1;
 const unsigned g_whole_row_count = 1; /* whole.h: a set that has whole functions */
 void (*g_pvr_render_hook)(const PvrFrame *frame);
@@ -344,7 +344,7 @@ int main(void) {
     g_pvr_render_hook = platform_hook;
     check(keymix_word() == 0 && keymix_mask() == 0 && g_pvr_render_hook == platform_hook, "off until it is started");
 
-    /* walkcf 5 (its second bit off), njdraw 3 and a bit that is no row, the lighting sample not there */
+    /* walkcf 5 (its second bit off), njdraw 3 and a bit that is no row, the lights' switch off (the sixth row) */
     g_walkcf_on = 5;
     check(keymix_start(KEYMIX_SWITCHES) == 4, "four rows of the six are on");
     check(g_lookups == 3, "the natives' own samples are made before the switches are read");
@@ -353,7 +353,7 @@ int main(void) {
     check(keymix_say(0, line, sizeof line) == (int)strlen(line), "the length of a line");
     check(!strcmp(line, "keymix: pattern 1 mask 1D rows 1 walkcf.1 4 walkcf.4 8 njdraw.1 10 njdraw.2"), line);
     keymix_say(1, line, sizeof line);
-    static const char k_left[] = "keymix: left out: walkcf.2 (off at the start), njdraw.4 (off at the start)";
+    static const char k_left[] = "keymix: left out: walkcf.2 (off at the start), routines.32768 (off at the start)";
     check(!strncmp(line, k_left, sizeof k_left - 1) && (ROWS > 6 || !line[sizeof k_left - 1]), line);
     check(keymix_say(2, line, sizeof line) == 0 && !line[0], "no row that changes the instruction count, no line");
     for (u32 i = 6; i < ROWS; i++) {

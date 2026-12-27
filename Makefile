@@ -106,7 +106,7 @@ LDFLAGS	+=	$(TOPDIR)/source/platform/3ds/image_limit.ld
 LINKORDER	?=	$(wildcard $(TOPDIR)/build/linkorder_fast.ld)
 TEXTORDER	:=	$(if $(strip $(LINKORDER)),$(LINKORDER),$(TOPDIR)/source/platform/3ds/textorder.ld)
 # The hand-written code's flags and layout (HANDOPT=1, the default; HANDOPT=0 on the make line builds as before;
-# B01 and B02 are the names docs/design/hand-written-layout.md gives them):
+# B01 and B02 are the names docs/design/own-code-layout.md gives them):
 # - B01: the files named in HAND_O2 below compile at -O2 (the C is the same; -O3's inlining and unrolling made them
 #   10-50% larger, and the console stalls 33% of its cycles on instruction fetch);
 # - B02: the hand-written functions the emulation thread runs most go first in .text: the block between the
@@ -115,7 +115,7 @@ TEXTORDER	:=	$(if $(strip $(LINKORDER)),$(LINKORDER),$(TOPDIR)/source/platform/3
 #   (textorder_eff.ld in the build directory), so a build with a game-derived list gets it too. The hot/cold
 #   split of tools/layout/coldsplit.py for hand-written files is available (HAND_SPLIT below) but off.
 # The Makefile does not track HANDOPT or HAND_SPLIT either: delete the hand-written objects when switching (build.sh
-# only knows EXTRA_CFLAGS). docs/design/hand-written-layout.md "Hand-written code: flags and layout".
+# only knows EXTRA_CFLAGS). docs/design/own-code-layout.md.
 HANDOPT	?=	1
 # The order of the code inside the functions, by counts (from build.sh; "The order of the code" below): 1 with the
 # folder build/blockorder.
@@ -292,7 +292,7 @@ recomp_whole_%.o: recomp_whole_%.c $(TOPDIR)/tools/layout/coldsplit.py
 
 # B02, the hot/cold split of hand-written files: AVAILABLE BUT OFF (HAND_SPLIT is empty). With
 # `./build.sh --hwtest -j2 HAND_SPLIT=ta.o,hle.o` the named objects get the generated code's split. Measured
-# against a host profile (tools/layout/blockprof.py, docs/design/hand-written-layout.md "Hand-written code: flags and layout"): GCC's static
+# against a host profile (tools/layout/blockprof.py, docs/design/own-code-layout.md): GCC's static
 # block counts say almost nothing about what the natives, ta.c and hle.c run, 60-97% of the instructions it moves
 # out sit in blocks that run on more than 5% of the function's calls, and 5-51% of the executed instructions of
 # those files would run in the cold section. What a profile finds cold in them is 5-13% of the code that runs.
@@ -360,9 +360,11 @@ $(OFILES_SOURCES): %.o: %.cs1.s $(TOPDIR)/tools/layout/coldsplit.py order.stamp
 	$(SILENTCMD)"$(SA_PYTHON)" -I $(TOPDIR)/tools/layout/coldsplit.py $*.cs1.s $*.cs2.s $(ORDER_SPLIT) --marks $(addprefix --order ,$(wildcard $(ORDERDIR)/$*.txt)) --stats coldsplit.txt
 	$(SILENTCMD)$(CC) $(CFLAGS) -g0 -Wa,--fatal-warnings -c $*.cs2.s -o $@
 	@rm -f $*.cs2.s
+# (under another name until it is whole: a compile that is stopped hard leaves half of its file, and make would use that)
 %.cs1.s: %.c
 	$(SILENTMSG) $(notdir $<)
-	$(SILENTCMD)$(CC) -MMD -MP -MT $@ -MF $(DEPSDIR)/$*.d $(_EXTRADEFS) $(CPPFLAGS) $(CFLAGS) -g0 -dA -S $< -o $@ $(ERROR_FILTER)
+	$(SILENTCMD)$(CC) -MMD -MP -MT $@ -MF $(DEPSDIR)/$*.d $(_EXTRADEFS) $(CPPFLAGS) $(CFLAGS) -g0 -dA -S $< -o $@.part $(ERROR_FILTER)
+	@mv -f $@.part $@
 # the generated code's and arm7.c's assembly from the store of kept objects, as their objects are without the order
 recomp_%.cs1.s: recomp_%.c
 	$(SILENTMSG) $(notdir $<)

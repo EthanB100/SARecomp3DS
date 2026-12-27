@@ -173,6 +173,17 @@ void warp_set_follower(int on);
  * once, at the next such moment ("option:tails_follows"); a 1 the game wrote itself is never touched. The word is
  * not part of the save. Logged as "warp: frame N tails follows on|off" (a command line). */
 void warp_set_tails(int follows);
+/* The boss rings setting (the play app's Settings row "Reset rings at bosses", settings key boss_rings; the host's
+ * SA_WARP_BOSS_RINGS and script command "bossrings 0|1"). warp_init's default is off, the game's own behaviour:
+ * nothing is read or written. The game puts the ring count (s16 SA_V_RINGS) to 0 as it loads an action stage,
+ * Twinkle Circuit or Sand Hill, and keeps it for a boss. On, the count is written 0 for a boss too, at the first
+ * boundary of the level start (game mode 4/5, level state 4, no player object yet, never in a title demo) when the
+ * level is a boss's (SA_LEVEL_BOSS_FIRST to SA_LEVEL_BOSS_LAST) and the count is still the one the player brought,
+ * logged as "poke: frame N w16 8C752B24 0000 old 0030 req 0 option:boss_rings". Once a level start, so rings the
+ * boss itself gives (Super Sonic's 50 against Perfect Chaos) and rings of the fight stay; an act change inside a
+ * boss is no level start; fields are not touched. Logged as "warp: frame N boss rings reset on|off" (a command
+ * line). */
+void warp_set_boss_rings(int on);
 
 /* The drive of a warp as another character ends a story movie of the opening it plays through (on: the play app and
  * the PC runner's live sessions; off, the default: a session that never set it, so a recording from before the rule
@@ -237,6 +248,7 @@ typedef struct WarpStatus {
     int upgrades;        /* the upgrades assist's mode: WARP_UPG_* */
     int follower;        /* the follower setting (warp_set_follower) */
     int tails_follows;   /* the tails setting (warp_set_tails): 1 the game's behaviour (default), 0 no Tails */
+    int boss_rings;      /* the boss rings setting (warp_set_boss_rings): 0 the game's behaviour (default), 1 reset */
     int warped;          /* a request has been made this session, or a warp as another character armed (set at the
                             end of that boundary; never cleared): WARP_UPG_WARPED writes from the next boundary on */
     int hung;            /* the game has been stuck in a level start or load for 4800 boundaries */
@@ -281,7 +293,7 @@ int warp_status_line(char *buf, int n);
 /* Host shadow check (SA_WARP_SHADOW): if `line` is a command line of a
  * session log (char chosen, armed, refused, cancelled by command, cancel
  * ignored, lives/extras/upgrades/bot mode/follower on|off, tails follows
- * on|off, upgrades after the first warp, end session), store its frame in
+ * on|off, boss rings reset on|off, upgrades after the first warp, end session), store its frame in
  * *frame and return 1; warp_feed_command then runs it on the machine. */
 int warp_command_line(const char *line, u32 *frame);
 void warp_feed_command(const char *line);
@@ -296,6 +308,7 @@ void warp_feed_command(const char *line);
  *   cancel          warp_cancel
  *   lives 0|1, extras 0|1, upgrades 0|1|2 (WARP_UPG_*), follower 0|1,
  *   tails 0|1 (warp_set_tails: 0 no Tails behind Sonic, 1 the game's behaviour)
+ *   bossrings 0|1   (warp_set_boss_rings: 1 the rings to 0 at a boss's start)
  *   btn MASK,N      hold Dreamcast buttons MASK (hex, DC_BTN_*: 8 = START,
  *                   4 = A) for the inputs of frames F..F+N-1 (tests: pause)
  *   skip            a press of the scene skip (core/game/sceneskip.h; the host's SA_SKIP=1): warp_script_skip

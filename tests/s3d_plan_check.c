@@ -19,6 +19,9 @@
  * 4. The hold at the slider's bottom end (s3d_dwell).
  * 5. 800 dots or 400 (s3d_top800): every model and an unread one, a console and an emulator, the game and the hardware
  *    test, with and without a line top800 in the config; and that the log's word names the rule that decided.
+ * 6. The full strength in force (s3d_full_step), Stronger 3D: over random switching, sending and showing, no picture is
+ *    shown above the strength it was cut for, none of a higher strength was sent with the narrow sides, and the setting's
+ *    strength is in force two pictures later at the latest.
  * Exit code: 1 if any check failed. */
 #include <stdio.h>
 #include <string.h>
@@ -654,12 +657,68 @@ static void check_dots(void) {
     }
 }
 
+/* ---- 6. the full strength in force ---------------------------------------------------------------------------------- */
+
+static int g_fulls, g_rises, g_falls;
+
+static void check_full(void) {
+    S3dFull f;
+    s3d_full_start(&f, 15.0f);
+    CHECK(f.now == 15.0f && !s3d_full_wide(&f, 15.0f), "the start with the setting Off");
+    for (int i = 0; i < 5; i++) CHECK(s3d_full_step(&f, 15.0f) == 15.0f && !s3d_full_wide(&f, 15.0f), "Off all the time: step %d", i);
+    CHECK(s3d_full_step(&f, 21.0f) == 15.0f && s3d_full_wide(&f, 15.0f), "On, the first STARTRENDER: the wide sides, the old strength");
+    CHECK(s3d_full_step(&f, 21.0f) == 15.0f && s3d_full_wide(&f, 15.0f), "On, the second");
+    CHECK(s3d_full_step(&f, 21.0f) == 21.0f && s3d_full_wide(&f, 15.0f), "On, the third: the new strength");
+    for (int i = 0; i < 5; i++) CHECK(s3d_full_step(&f, 21.0f) == 21.0f && s3d_full_wide(&f, 15.0f), "On all the time: step %d", i);
+    CHECK(s3d_full_step(&f, 15.0f) == 15.0f && !s3d_full_wide(&f, 15.0f), "Off again: at once");
+    s3d_full_step(&f, 21.0f), s3d_full_step(&f, 21.0f), s3d_full_step(&f, 15.0f); /* On, On, Off, On: the wait starts anew */
+    CHECK(!s3d_full_wide(&f, 15.0f) && s3d_full_step(&f, 21.0f) == 15.0f && s3d_full_step(&f, 21.0f) == 15.0f &&
+              s3d_full_step(&f, 21.0f) == 21.0f, "On, Off and On again before it counted");
+    s3d_full_start(&f, 21.0f);
+    CHECK(f.now == 21.0f && s3d_full_wide(&f, 15.0f), "the start with the setting On: at once");
+    /* the app's order (pvr_c3d.c): the game sends the picture that a STARTRENDER takes, half of it before the STARTRENDER in
+     * front of that one at the worst; the setting changes at any time (the Menu); a present shows the picture made last at
+     * the slider's strength now, held to the strength in force and to the picture's own */
+    static const float k_want[] = {15.0f, 21.0f, 24.0f, 18.0f};
+    for (int seed = 1; seed <= 200; seed++) {
+        g_rng = (unsigned)seed;
+        float want = k_want[rnd(4)];
+        s3d_full_start(&f, want);
+        int wide = s3d_full_wide(&f, 15.0f), sent = 1 + wide; /* the narrowest sides the next picture was sent with, 1 or 2 */
+        int sent2 = sent, same = 0;                           /* ... and those of the one after it */
+        float cut = f.now;                                    /* the strength the shown picture was cut for */
+        int cut_wide = wide;
+        for (int i = 0; i < 400; i++) {
+            if (rnd(9) == 0) want = k_want[rnd(4)], same = 0;
+            if (rnd(3)) { /* a STARTRENDER */
+                const float was = f.now;
+                s3d_full_step(&f, want);
+                same++;
+                g_fulls++;
+                g_rises += f.now > was;
+                g_falls += f.now < was;
+                wide = s3d_full_wide(&f, 15.0f);
+                cut = f.now, cut_wide = sent == 2;
+                CHECK(cut <= 15.0f || cut_wide, "seed %d step %d: a picture for %g px was sent with the narrow sides", seed, i, cut);
+                CHECK(same < 3 || f.now == want, "seed %d step %d: %g px wanted %d pictures ago, in force %g", seed, i, want, same, f.now);
+                sent = sent2 < 1 + wide ? sent2 : 1 + wide;
+                sent2 = 1 + wide;
+            } else {      /* a present, the slider at its top */
+                const float shown = f.now < cut ? f.now : cut;
+                CHECK(shown <= cut && (shown <= 15.0f || cut_wide), "seed %d step %d: shown at %g, cut for %g", seed, i, shown, cut);
+            }
+        }
+    }
+    CHECK(g_rises > 500 && g_falls > 500, "the runs never switched: %d up, %d down", g_rises, g_falls);
+}
+
 int main(void) {
     check_plan();
     check_show();
     check_screen();
     check_dwell();
     check_dots();
+    check_full();
     printf("%s: s3d_plan %d checks, %d combinations, %d arm\n", g_fail ? "FAIL" : "OK", g_checks, g_all, g_yes);
     return g_fail ? 1 : 0;
 }

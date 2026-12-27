@@ -41,6 +41,15 @@
  * hidden; none: off), and a replay runs in that state, for the same reason. In the other one some words of main RAM that
  * nothing reads are not the recording's either: the checkpoints then compare sound RAM alone.
  *
+ * The game's own Sound Output (core/hw/dc_hw.h dc_set_sound_output): the first "sound: output mono|stereo" line names the
+ * choice the session started with (have_sound, sound: 1 mono); a log without it was made before the choice was kept:
+ * stereo. A change in the session is the game's own doing, and a replay makes it again.
+ *
+ * The controller bus's list (core/hw/dc_hw.h g_busword): the first "maple: busword on|off" line (have_busword,
+ * busword; none: off, a recording from before the rule), and a replay reads the list in that state: in the other one
+ * the game gets the pad in fields in which the recorded one got none, from the first use of the memory card on. A key
+ * that names the other state holds; the checkpoints are compared in full, and those after such a field may differ.
+ *
  * The first game: line is kept. At the first boundary it is compared with
  * this run's (g_replog_game_now, set by gameid.c at boot): the snapshot and
  * file hashes, IP.BIN's product, version and area, the SONICAD hash and
@@ -80,6 +89,8 @@ typedef struct RepLog {
     int have_proven, proven; /* the first "fast: proven waits on|off" line (core fast.h): the rule's state */
     int have_trifar, trifar; /* the first "fast: trifar on|off" line (core natives/trifar_guest.h) */
     int have_hidden, hidden; /* the first "fast: hidden on|off" line (core natives/hidden.h) */
+    int have_sound, sound;   /* the first "sound: output mono|stereo" line (core dc_hw.h): 1 mono */
+    int have_busword, busword; /* the first "maple: busword on|off" line (core hw/dc_hw.h) */
     RepSkip *skip; /* the scene skips' records (sceneskip.h) */
     u32 nskip, cskip, iskip, skip_ok, skip_bad, movie_stops;
     u32 seq;
@@ -112,6 +123,8 @@ extern int g_replog_image_differs;
 
 void replog_init(RepLog *r);
 void replog_free(RepLog *r);
+/* "sound: output mono" 1, "sound: output stereo" 0, any other line -1 */
+int replog_sound_output(const char *line);
 /* One line of the log (as read by fgets). Returns REPLOG_* for a line it keeps. */
 int replog_line(RepLog *r, const char *line);
 /* After the last line: sorts each array by frame, keeping the log order within a frame. */
@@ -124,9 +137,9 @@ const RepHash *replog_hashes(RepLog *r, u32 frame, u32 *n);
 static inline int replog_hash_ok(const RepHash *h, u32 cpu, u32 ram, u32 aram, int without) {
     return (without >= 1 || h->h[0] == cpu) && (without >= 2 || h->h[1] == ram) && h->h[2] == aram;
 }
-/* The far triangles' state of a run, and that of the work of the step that is not drawn. key: 0 or 1 where a config
- * file or the environment names it, else -1; recorded:
- * the log's state, -1 without its line; dflt: the state of a run that is no replay and names nothing. */
+/* The far triangles' state of a run, that of the work of the step that is not drawn and that of the bus's list. key: 0
+ * or 1 where a config file or the environment names it, else -1; recorded: the log's state, -1 without its line; dflt:
+ * the state of a run that is no replay and names nothing. */
 static inline int replog_trifar_state(int key, int replaying, int recorded, int dflt) {
     return key >= 0 ? key != 0 : replaying ? recorded > 0 : dflt;
 }

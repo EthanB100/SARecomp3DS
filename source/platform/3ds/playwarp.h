@@ -24,10 +24,12 @@
  * poke and log callbacks; no lives refill; the upgrades from the first warp
  * on, when the save file is closed for the session; the tails setting:
  * tails_follows 1 the game's behaviour, 0 Tails sent home at every level
- * start, warp.h warp_set_tails; a replay passes -1: the machine keeps the
+ * start, warp.h warp_set_tails; the boss rings setting: boss_rings 0 the
+ * game's behaviour, 1 the ring count 0 at a boss's start, warp.h
+ * warp_set_boss_rings; a replay passes -1 for both: the machine keeps the
  * game's behaviour, the recording's poke: lines make its writes, and the log
- * says so instead of a tails follows line). */
-void data_session_start(int tails_follows);
+ * says so instead of the two settings' lines). */
+void data_session_start(int tails_follows, int boss_rings);
 /* The hardware test (no Menu): the machine with the tails setting only (its test key tails_follows=0), so a
  * replay of a recording without the setting runs with it, for the console's A/B. Nothing else is set; the
  * recording's own poke: lines are applied before data_boundary, so a word already set is not written again. */
@@ -48,6 +50,9 @@ void data_cmd_lives(u32 fr, int on);
 /* The Settings row "Tails follows Sonic" (live: the machine acts at the next level start; logged as
  * "warp: frame N tails follows on|off"). Nothing when the machine is not running or the value is unchanged. */
 void data_cmd_tails(u32 fr, int follows);
+/* The Settings row "Reset rings at bosses", the same way ("warp: frame N boss rings reset on|off"; the machine acts
+ * at the next boss's level start). */
+void data_cmd_boss_rings(u32 fr, int on);
 void data_menu_closed(u32 fr);
 /* The status pill's text for the current warp state ("" none) and its colour; a log that no longer
  * reaches the card ("LOG ERROR") comes first. */

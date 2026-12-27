@@ -2,8 +2,8 @@
  * hud_top_scale, cut out unchanged by tests/cut_functions.py into hud_once_frag.inc). Host only, no game data.
  *
  * One frame is classified at most once in a build: for the bottom screen (the HUD goes there or away, the game's menu
- * picture does, or in a level it goes dark with the top screen), else for the larger HUD on the top screen. At the title
- * and in a level with the HUD on top both want it. The three functions run with the
+ * picture does, in a level it goes dark with the top screen, or it has a sprite of its own to draw, such as the progress
+ * bar's icon), else for the larger HUD on the top screen. At the title and in a level with the HUD on top both want it. The three functions run with the
  * real classifier (core/game/pvr_hud.c) on pictures made here (HUD pieces in the corners, some reaching into the middle,
  * fades, whole and torn menu pictures) with every place of the HUD, in and outside the game's menus, at three sizes; a
  * model classifies the frame anew for each of the two uses, as earlier versions did. Compared: the flags, the info, the
@@ -119,7 +119,7 @@ int main(int argc, char **argv) {
     static u8 flags[RJ_MAX_POLYS], flags_m[RJ_MAX_POLYS];
     static PvrHudInfo info, info_m;
     static PvrFrame f;
-    u32 larger = 0, both = 0, collected = 0, once = 0, dimmed = 0;
+    u32 larger = 0, both = 0, collected = 0, once = 0, dimmed = 0, sprites = 0;
     for (int i = 0; i < pictures; i++) {
         make();
         memset(&f, 0, sizeof f);
@@ -132,6 +132,7 @@ int main(int argc, char **argv) {
         j.dim = !j.snap.menus && rnd(3); /* in a level: some while the game loads, fades or begins, most in play */
         j.snap.in_level = j.dim;
         j.snap.lstate = rnd(3) ? 0xF : rnd(2) ? 4 : 0x16;
+        j.snap.nextra = !j.snap.menus && !rnd(4) ? 1 + rnd(5) : 0; /* the field's rings, the progress bar's icon */
         j.hud_dark = rnd(2);
         j.hud = (int)rnd(3);
         j.hud_top = j.hud ? 1.0f : size[rnd(3)]; /* as the post sets it: larger only with the HUD on top */
@@ -146,16 +147,17 @@ int main(int argc, char **argv) {
         PvrFrame fm = f;
         fm.verts = g_model;
         u32 polys_m = 0, given_m = 0, st_m = j.hud_dark, dark_m = 0;
-        const int bottom = j.hud || j.snap.menus || j.dim, top = j.hud_top > 1.0f && f.ntris;
+        const int bottom = j.hud || j.snap.menus || j.dim || j.snap.nextra, top = j.hud_top > 1.0f && f.ntris;
         if (bottom) {
             polys_m = pvr_hud_classify_snap(&fm, flags_m, RJ_MAX_POLYS, &info_m, &j.snap);
             if (j.dim) dark_m = pvr_hud_dark(&st_m, polys_m > 0, info_m.black, &j.snap);
             const u32 below = j.hud == 2 ? polys_m : 0; /* over the HUD's polygons the game's own fades are copied */
-            if (j.hud == 2 || info_m.under || info_m.nsynth || dark_m)
+            if (j.hud == 2 || info_m.under || info_m.nsynth || dark_m || j.snap.nextra)
                 given_m = given(flags_m, &info_m, below, below ? 0 : dark_m);
         }
         if (!j.dim) st_m = 0;
         dimmed += j.dim && dark_m && !j.hud;
+        sprites += j.snap.nextra && !dark_m && j.hud != 2;
         if (top && pvr_hud_classify_snap(&fm, flags_m, RJ_MAX_POLYS, &info_m, &j.snap)) {
             PvrHudTop plan;
             pvr_hud_top_plan(g_model, g_tri, fm.ntris, flags_m, RJ_MAX_POLYS, 640.0f, 480.0f, j.hud_top, &plan);
@@ -183,10 +185,12 @@ int main(int argc, char **argv) {
         hud_top_scale(&j, &r);
         CHECK(!memcmp(g_mine, g_model, nv), "picture %d: the second build moved the HUD again", i);
     }
-    CHECK(larger > (u32)pictures / 20 && both > (u32)pictures / 100 && collected > (u32)pictures / 20 && dimmed > (u32)pictures / 100,
+    CHECK(larger > (u32)pictures / 20 && both > (u32)pictures / 100 && collected > (u32)pictures / 20 && dimmed > (u32)pictures / 100 &&
+          sprites > (u32)pictures / 100,
           "too few pictures reach the rules: %u with a larger HUD, %u of them for both uses, %u collected, %u dark below a HUD on "
-          "top", larger, both, collected, dimmed);
+          "top, %u with a sprite alone", larger, both, collected, dimmed, sprites);
     printf("hud_once_check: %d checks, %d failed (%d pictures: %u with a larger HUD, %u of them for both uses; %u that both uses "
-           "want, classified once; %u dark below a HUD on top)\n", g_checks, g_fail, pictures, larger, both, once, dimmed);
+           "want, classified once; %u dark below a HUD on top, %u with the bottom screen's own sprite alone)\n", g_checks, g_fail,
+           pictures, larger, both, once, dimmed, sprites);
     return g_fail ? 1 : 0;
 }

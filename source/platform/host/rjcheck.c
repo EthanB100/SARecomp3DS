@@ -65,6 +65,7 @@
  *                     default 1, as mipflat has it on every target. Both 0: mipflat=0 or mips=0
  * SA_RJ_SHARP_LOD=n   the level bias of every other polygon (config texsharp; RjJob.sharp_lod) in 1/256 level: default 0, as
  *                     texsharp; -64 .. -256 are its quarters of a level on those targets
+ * SA_RJ_MIPMAKE=0     config mipmake 0 (RjJob.made): no polygon asks for its texture's made levels; default 1, as the apps
  * SA_RJ_TCUT=0        config tcut 0 (no cut-out cards); default on, as the apps
  * SA_RJ_PICLIST=1     list the textures of the flat batches against their size on the screen, and where a leftover
  *                     level setting was set back (pic_note)
@@ -87,6 +88,9 @@
 #include "core/game/sa_vars.h"
 #include "core/game/scene.h"
 #include "core/video/ta.h"
+#include "core/video/ta_strip_idx.h" /* its first half; the loop where IDX_BATCH is named */
+#include "core/video/pvr_backdrop.h"
+#include "core/video/pvr_mipmake.h"
 #include "core/video/pvr_picflat.h"
 
 /* main.c: SA_PVRHASH's hash of a completed and ordered frame, and its FNV-1a */
@@ -115,6 +119,7 @@ typedef struct RjBatch {
     u32 isp, tsp, tcw;
     u8 list;
     u8 cut;
+    u8 mk;
     s16 flat_lod;
     int ofs;
     void *tex;
@@ -147,9 +152,10 @@ typedef struct RjOut {
     u32 nb, nidx, drawn;
     u16 *idx;                                 /* RJ_IDX_N */
     u8 *memo;                                 /* RJ_MAX_POLYS: poly_vtx's verdicts */
-    u32 pic_flat, pic_dadj, pic_cut, pic_tests, pic_scans; /* pvr_c3d.c RjResult.pic_* */
+    u32 pic_flat, pic_dadj, pic_cut, pic_tests, pic_scans, made; /* pvr_c3d.c RjResult.pic_*, .made */
     int by_index;                             /* stripidx: drawn by index, from ... */
     TaFrameStrips st;
+    TaIdxAt idx_at;                           /* where the batch loop is */
 } RjOut;
 
 typedef struct RjJob {
@@ -170,6 +176,8 @@ typedef struct RjJob {
 static int g_mode;                            /* 1 early, 2 late */
 static int g_flat_lod = -256, g_flat_tsp = 1, g_tcut; /* SA_RJ_FLAT_LOD, SA_RJ_FLAT_TSP, SA_RJ_TCUT */
 static int g_sharp_lod;                       /* SA_RJ_SHARP_LOD */
+static int g_made;                            /* SA_RJ_MIPMAKE */
+static u64 g_made_batches;                    /* the inline builds' batches that ask for made levels */
 static u64 g_pic_flat, g_pic_dadj, g_pic_cut, g_pic_tests, g_pic_scans, g_pic_renders, g_pic_changes; /* the inline builds' sums */
 static u64 g_pic_batches;                     /* the inline builds' batches (every list), for a mipflat on/off count */
 static int g_piclist;                         /* SA_RJ_PICLIST: the flat batches' textures (pic_note) */
@@ -540,6 +548,20 @@ static void poly_pic(RjOut *o, const PvrFrame *f, const PvrPoly *pp, u32 pi, u32
     if (want_cut == 1 || (want_cut == 2 && (v & PIC_OPAQUE))) *cut = 1;
 }
 
+/* pvr_c3d.c's made levels (config mipmake): which polygons ask for them */
+static u32 poly_flat_idx(RjOut *o, const PvrFrame *f, u32 pi, u32 tr) {
+    u8 *m = pi < RJ_MAX_POLYS ? &o->memo[pi] : NULL;
+    if (m && *m) return *m & PIC_FLAT;
+    const u32 v = ta_idx_flat(f, &o->idx_at, pi, tr) ? PIC_FLAT : 0;
+    if (m) *m = (u8)(PIC_FLAT << 4 | v);
+    return v;
+}
+static int poly_made(RjOut *o, const PvrFrame *f, const PvrPoly *pp, u32 pi, u32 tr) {
+    if (!((pp->isp >> 25) & 1) || !pvr_made_levels(pp->tcw, pp->tsp) || !pvr_made_fits(pp->list, pp->tcw, pp->tsp)) return 0;
+    if (o->by_index && pp->list == PVR_LIST_OPAQUE) return !poly_flat_idx(o, f, pi, tr);
+    return !(poly_vtx(o, f, pi, tr, PIC_FLAT) & PIC_FLAT);
+}
+
 /* SA_RJ_PICLIST=1: which textures the flat rule reaches. For the first polygon of every flat batch of the inline
  * builds: its texture (TCW, TSP size) against its size on the screen (the polygon's box in frame pixels), so that a
  * small or moving sprite the bias samples one level finer than before can be found. One row per texture at the end:
@@ -636,8 +658,10 @@ static RjBatch *poly_batch(RjOut *o, const PvrFrame *f, u32 pi, u32 tr, void *te
     u8 cut = 0;
     u32 tsp = pp->tsp;
     if (g_flat_lod | g_flat_tsp | g_tcut) poly_pic(o, f, pp, pi, tr, &flat, &tsp, &cut);
+    const u8 mk = g_made && poly_made(o, f, pp, pi, tr);
+    if (mk) flat = (s16)pvr_made_bias(g_made, -256, g_sharp_lod);
     if (b && pp->isp == b->isp && tsp == b->tsp && pp->tcw == b->tcw && pp->list == b->list && b->cut == cut &&
-        b->flat_lod == flat)
+        b->flat_lod == flat && b->mk == mk)
         return b;
     if (o->nb >= RJ_MAX_BATCHES) return NULL;
     if (b) b->count = n - b->first;
@@ -646,7 +670,9 @@ static RjBatch *poly_batch(RjOut *o, const PvrFrame *f, u32 pi, u32 tr, void *te
     b->tsp = tsp;
     b->cut = cut;
     b->flat_lod = flat;
-    o->pic_flat += flat != g_sharp_lod;
+    b->mk = mk;
+    o->made += mk;
+    o->pic_flat += !mk && flat != g_sharp_lod;
     o->pic_dadj += tsp != pp->tsp;
     o->pic_cut += cut;
     batch_state(b, o->pt_ref);
@@ -670,7 +696,7 @@ static RjBatch *window_move(RjOut *o, RjBatch *b, u32 t, u32 n, u32 *base) {
 /* the loop of a frame drawn by index: the renderer's own */
 #define IDX_BATCH RjBatch
 #define IDX_PARAMS const RjJob *j, RjOut *o
-#define IDX_POLY(pi, tr, b, n, base) poly_batch(o, j->f, pi, tr, j->ptex[pi], b, n, base)
+#define IDX_POLY(pi, tr, b, n, base, at) (o->idx_at = (at), poly_batch(o, j->f, pi, tr, j->ptex[pi], b, n, base))
 #define IDX_WINDOW(b, tr, n, base) window_move(o, b, tr, n, base)
 #define IDX_WIN_TRIS RJ_WIN_TRIS
 #include "core/video/ta_strip_idx.h"
@@ -713,16 +739,17 @@ static void build(const RjJob *j, RjOut *o, int legacy, int timed, int cat) {
     o->nb = 0;
     {
         RjBatch *b = &o->batches[o->nb++];
-        u32 c = f->has_bg ? f->bg[0].col : 0xFF000000u;
+        u32 c[4]; /* as the 3DS: the colours of the picture's corners */
+        pvr_backdrop_corners(f, (float)o->frame_w, (float)o->frame_h, 1, c);
         float z = u2f(PVR_REG(f, 0x005F8088u));
-        static const float qx[6] = {0, 1, 0, 0, 1, 1}, qy[6] = {0, 0, 1, 1, 0, 1};
+        static const u8 q[6] = {0, 1, 2, 2, 1, 3};
         for (int k = 0; k < 6; k++) {
             PvrVert *v = &o->bgq[k];
-            v->x = qx[k] * (float)o->frame_w;
-            v->y = qy[k] * (float)o->frame_h;
+            v->x = (float)(q[k] & 1 ? o->frame_w : 0);
+            v->y = (float)(q[k] & 2 ? o->frame_h : 0);
             v->z = z > 0 ? z : 1e-6f;
             v->u = v->v = 0.0f;
-            v->col = c | 0xFF000000u;
+            v->col = c[q[k]];
             v->ofs = 0;
         }
         memset(b, 0, sizeof(*b));
@@ -737,8 +764,8 @@ static void build(const RjJob *j, RjOut *o, int legacy, int timed, int cat) {
     u32 cur_poly = 0xFFFFFFFFu, base = 0, i;
     RjBatch *b = NULL;
     u16 *p = ib;
-    o->pic_flat = o->pic_dadj = o->pic_cut = o->pic_tests = o->pic_scans = 0;
-    if (g_flat_lod | g_flat_tsp | g_tcut) memset(o->memo, 0, o->npolys);
+    o->pic_flat = o->pic_dadj = o->pic_cut = o->pic_tests = o->pic_scans = o->made = 0;
+    if (g_flat_lod | g_flat_tsp | g_tcut | g_made) memset(o->memo, 0, o->npolys);
     u32 changes = 0, last_hud = 0xFFFFFFFFu;
     o->by_index = j->strips && ta_frame_strips(f, &o->st);
     if (o->by_index) {
@@ -796,6 +823,7 @@ loop_done:
     }
     if (timed) {
         g_pic_changes += changes;
+        g_made_batches += o->made;
         g_pic_batches += o->nb;
     }
 }
@@ -843,7 +871,7 @@ static u32 compare(const RjOut *a, const RjOut *b, int *first_part, long *first_
     DIFF(P_BG, memcmp(a->bgq, b->bgq, sizeof a->bgq), 0);
     DIFF(P_BATCH, a->nb != b->nb || a->drawn != b->drawn || !same_batches(a->batches, b->batches, a->nb) ||
                       a->pic_flat != b->pic_flat || a->pic_dadj != b->pic_dadj || a->pic_cut != b->pic_cut ||
-                      a->pic_tests != b->pic_tests || a->pic_scans != b->pic_scans,
+                      a->pic_tests != b->pic_tests || a->pic_scans != b->pic_scans || a->made != b->made,
          0);
     DIFF(P_IDX, a->nidx != b->nidx || memcmp(a->idx, b->idx, a->nidx * 2), 0);
 #undef DIFF
@@ -863,7 +891,7 @@ static void drawn_of(const PvrFrame *f, const RjOut *o, RjDrawn *d) {
         const RjBatch *const b = &o->batches[k];
         u32 h = 2166136261u;
         h = mix(mix(mix(mix(h, b->isp), b->tsp), b->tcw), b->list);
-        h = mix(mix(mix(mix(h, b->cut), (u32)b->flat_lod), (u32)b->ofs), (u32)(uintptr_t)b->tex);
+        h = mix(mix(mix(mix(h, b->cut | (u32)b->mk << 8), (u32)b->flat_lod), (u32)b->ofs), (u32)(uintptr_t)b->tex);
         h = mix(mix(mix(mix(h, b->depth), b->alpha), b->blend), b->texenv);
         const u32 *const w = o->by_index ? o->st.v : NULL;
         const PvrVert *const v = f->verts + (size_t)b->base * 3;
@@ -1068,14 +1096,22 @@ static void alone_line_in(const RjJob *j) {
         H(&o->zmin, 4); H(&o->zscale, 4); H(&o->fog_dens, 4);
         H(o->fog_vis, sizeof o->fog_vis); H(o->fog_step, sizeof o->fog_step);
         H(o->xform, sizeof o->xform); H(o->fogt, sizeof o->fogt);
-        H(o->flags, o->npolys); H(&o->hud_polys, 4); H(&info, sizeof info);
+        /* the flags of the polygons with a triangle inside: the others have none in the capture when what lies outside is not
+         * sent, and where the last ones are such, o->npolys ends before them */
+        for (u32 t = 0, next = 0; t < j->f->ntris; t++) {
+            const u32 p = j->f->tri_poly[t];
+            if (p < next || p >= o->npolys || pvr_tri_outside(&j->f->verts[3 * t])) continue;
+            H(&p, 4); H(&o->flags[p], 1);
+            next = p + 1;
+        }
+        H(&o->hud_polys, 4); H(&info, sizeof info);
         if (o->info.name) H(o->info.name, strlen(o->info.name));
         H(o->hudv, o->hud_nv * sizeof(PvrVert)); H(o->hudb, o->hud_nb * sizeof(RjBatch)); H(o->bgq, sizeof o->bgq);
     }
 #undef H
     const u32 c = pvr_frame_hash_in(j->f, &in, &drawn);
-    fprintf(g_alone, "job %u field %llu in %u drawn %u %08X capture %08X out %u drawn %u batches %u\n", j->frame_no,
-            (unsigned long long)j->field, in, n, d, c, j->f->ntris - in, o->drawn - n, o->nb);
+    fprintf(g_alone, "job %u field %llu in %u drawn %u %08X capture %08X out %u drawn %u batches %u polys %u\n", j->frame_no,
+            (unsigned long long)j->field, in, n, d, c, j->f->ntris - in, o->drawn - n, o->nb, o->npolys);
 }
 
 /* SA_RJ_ALONE's line: the capture as the job left it, and what the job built of it */
@@ -1339,6 +1375,7 @@ int rjcheck_open(void) {
     g_flat_lod = getenv("SA_RJ_FLAT_LOD") ? atoi(getenv("SA_RJ_FLAT_LOD")) : -256;
     g_flat_tsp = getenv("SA_RJ_FLAT_TSP") ? atoi(getenv("SA_RJ_FLAT_TSP")) != 0 : 1;
     g_sharp_lod = getenv("SA_RJ_SHARP_LOD") ? atoi(getenv("SA_RJ_SHARP_LOD")) : 0;
+    g_made = getenv("SA_RJ_MIPMAKE") ? atoi(getenv("SA_RJ_MIPMAKE")) : 1;
     g_tcut = getenv("SA_RJ_TCUT") ? atoi(getenv("SA_RJ_TCUT")) != 0 : 1;
     g_piclist = env_on("SA_RJ_PICLIST");
     const char *br = getenv("SA_RJ_BREAK");
@@ -1431,6 +1468,7 @@ void rjcheck_close(void) {
            (unsigned long long)g_pic_tests, (unsigned long long)g_pic_scans, (unsigned long long)g_pic_flat,
            (unsigned long long)g_pic_dadj, (unsigned long long)g_pic_cut, (unsigned long long)g_pic_renders,
            (unsigned long long)g_pic_batches);
+    if (g_made) printf("rjcheck: mipmake %d: %llu batches of the inline builds ask for made levels\n", g_made, (unsigned long long)g_made_batches);
     if (g_piclist) pic_list_print();
     printf("rjcheck: the game's HUD variables changed between consecutive renders: level %llu times, extra sprites %llu times; the race bar's "
            "life icon was in %llu renders\n", (unsigned long long)g_snap_level_changes, (unsigned long long)g_snap_extra_changes,

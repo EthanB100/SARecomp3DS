@@ -9,12 +9,14 @@ usage: python -I tools/test/whole_plants.py --run "CMD" --exe EXE [--build "CMD"
             (SA_WHOLE_ONLY={pc})
   --exe     the fast PC runner. The faults of the runtime (source/core/whole.c, whole.h: WHOLE_PLANT, r1 to r13) are in it, and
             SA_WHOLE_PLANT in the environment of --run turns one on
-  --build   the faults of the generator too (1 and up): makes {exe} from the generated set as it lies there, for example
-            "RECOMP_DIR=source/recomp_fast tools/run_host.sh --build-only"
-  --make    the faults of the lists too (l1 and up; needs --build): makes the generated set anew from the lists of --lists (default
-            tools/recomp), which are changed for each fault and put back: the step "whole" of docs/BUILDING.md
-  --set     the generated set (default source/recomp_fast): recomp_whole_NN.c in it is changed for each fault and put back. Let
-            nothing else build from it meanwhile
+  --build   the faults of the generator too (1 and up): makes the runner from the generated set. It runs in a copy of the
+            checkout's source and tools (WORK/planted-tree, about 100 MB, removed at the end), in which alone the faults are
+            planted, and must write --exe there (a path as seen from the checkout), for example --exe
+            build/host-fast/sarecomp-host.exe --build "RECOMP_DIR=source/recomp_fast tools/run_host.sh --build-only". Every run
+            is then one of the copy's runner. Nothing in the checkout changes, also when this tool is killed
+  --make    the faults of the lists too (l1 and up; needs --build): makes the generated set anew, in the copy, from the lists of
+            --lists (default tools/recomp), which are changed there for each fault: the step "whole" of docs/BUILDING.md
+  --set     the generated set (default source/recomp_fast): recomp_whole_NN.c in the copy of it is changed for each fault
   --tries   how many places a fault is planted in, one after the other, until the run meets one (default 3): a place that the
             session never reaches says nothing
   --timeout seconds a run may take (default 1800): a fault that hangs the game is found too
@@ -27,6 +29,7 @@ import argparse
 import glob
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -97,6 +100,32 @@ def functions(text):
     return out
 
 
+def copy_tree(a):
+    """the copy that the faults are planted in: the checkout's source and tools, without a generated set that --set is not"""
+    tree = a.work + '/planted-tree'
+
+    def here(p):
+        try:
+            return os.path.relpath(p).replace('\\', '/')
+        except ValueError:      # on another drive
+            return p
+    a.exe, a.set, a.lists = map(here, (a.exe, a.set, a.lists))
+    for what, p, top in (('--exe', a.exe, ''), ('--set', a.set, 'source/'), ('--lists', a.lists, 'tools/')):
+        if ':' in p or p.startswith('../') or not p.startswith(top):
+            sys.exit('whole_plants: %s %s: with --build it must lie in this checkout%s' % (what, p, top and ', under ' + top))
+    if here(a.work).startswith(('source/', 'tools/')):
+        sys.exit('whole_plants: --work %s: not under source or tools, which are copied into it' % a.work)
+    shutil.rmtree(tree, ignore_errors=True)
+
+    def leave_out(folder, names):
+        other = here(folder).startswith('source/recomp') and here(folder) != a.set
+        return [n for n in names if n == '__pycache__' or other and re.match(r'recomp_\w+\.c$', n)]
+    for top in ('source', 'tools'):
+        shutil.copytree(top, tree + '/' + top, ignore=leave_out)
+    a.set, a.lists = tree + '/' + a.set, tree + '/' + a.lists
+    return tree
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--build')
@@ -124,14 +153,25 @@ def main():
     if not a.run or not a.exe:
         ap.error('--run and --exe')
     os.makedirs(a.work, exist_ok=True)
+    try:
+        return plant(a)
+    finally:
+        shutil.rmtree(a.work + '/planted-tree', ignore_errors=True)
+
+
+def plant(a):
+    tree = copy_tree(a) if a.build else None
+    program = tree + '/' + a.exe if tree else a.exe
     first = [x for x in a.first.split(',') if x]
     only = {x for x in a.only.split(',') if x}
 
     def shell(cmd, out, plant=0, limit=None):
-        """the command's exit code; 'hangs' after limit seconds"""
+        """the command's exit code; 'hangs' after limit seconds. --build and --make run in the copy"""
+        inside = cmd in (a.build, a.make)
         env = dict(os.environ, SA_WHOLE_PLANT=str(plant))
         with open(out, 'wb') as f:
-            p = subprocess.Popen(['bash', '-c', cmd.replace('{exe}', a.exe)], stdout=f, stderr=subprocess.STDOUT, env=env)
+            p = subprocess.Popen([shutil.which('bash') or 'bash', '-c', cmd.replace('{exe}', a.exe if inside else program)], stdout=f,
+                                 stderr=subprocess.STDOUT, env=env, cwd=tree if inside else None)
             try:
                 return p.wait(limit)
             except subprocess.TimeoutExpired:
@@ -155,6 +195,9 @@ def main():
         said = '%s (%s)' % (m.group(1), kind) if m else 'it hangs' if rc == 'hangs' else 'exit %s' % rc
         return rc != 0, '%s, %d s' % (said, time.time() - t0), t
 
+    if tree and (shell(a.build, a.work + '/build-0.txt') or not os.path.isfile(program)):
+        print('whole_plants: FAIL: --build made no %s without a fault (%s/build-0.txt)' % (program, a.work))
+        return 1
     bad, said, t = judge('0')
     if bad or not re.search(r'whole-shadow: functions .* failed 0\b', t):
         print('whole_plants: FAIL: the unchanged runner is not clean: %s (%s/run-0.txt)' % (said, a.work))

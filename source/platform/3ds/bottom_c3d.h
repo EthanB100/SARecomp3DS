@@ -48,6 +48,7 @@ void bottom_c3d_frame(void);
 int bottom_c3d_bg_can_on(void);
 void bottom_c3d_set_bg(int on);
 void bottom_c3d_set_dim(int pct);      /* pictures' brightness, 10 to 100 percent */
+int bottom_c3d_progress_on(void);      /* the bar's tracker runs: only then is stage_progress() of now, and its icon wanted */
 int bottom_c3d_progress_can_on(void);  /* progress bar: its atlas was made at boot (bottom_progress=1) */
 void bottom_c3d_set_progress(int on);
 int bottom_c3d_names_can_on(void);     /* place names: the caption buffer was reserved at boot (bottom_names=1) */

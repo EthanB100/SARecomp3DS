@@ -17,6 +17,7 @@ whatever --mode says (one server for every case). Modes:
     stale       200, fixture-stale.txt (newer, but an older seq: refused as a replay once a later one was seen)
     unknown     200, fixture-unknown-lines.txt (lines of kinds the app does not know: ignored)
     points      200, fixture-points.txt (a newer version, 0.3.3, with what is new: bullet points on the page)
+    notes       200, fixture-notes.txt (a newer version, 0.3.4, with four points and the longest list: What's new)
     garbage     200, bytes that are no manifest
     html        200, an HTML page (what a captive portal or a login page of a hotel's Wi-Fi gives)
     404         404 with GitHub's body "404: Not Found"
@@ -55,17 +56,17 @@ Update now (a test build with SA_UPDATE_TEST_INSTALL): /download/<tag>/<file> an
                 could end), and the next Update now must come through; with update_rcvbuf=32768 in config.txt it must
                 come through by its second try, in the same Update now
 
-The fixtures name made-up versions, 0.3.0 (good) to 0.3.3 (points). The game's own is above them since 0.5.0: for
-"newer", "unknown" and "points" put update_test_version=0.3.0 into the test build's config.txt (docs/CONFIG.md), or
-they read as "up to date". That key turns update-test.txt off, so leave it out for "stale", which needs the seq kept
-there.
+The fixtures name made-up versions, 0.3.0 (good) to 0.3.4 (notes). The game's own is above them since 0.5.0: for
+"newer", "unknown", "points" and "notes" put update_test_version=0.3.0 into the test build's config.txt
+(docs/CONFIG.md), or they read as "up to date". That key turns update-test.txt off, so leave it out for "stale",
+which needs the seq kept there.
 
 Every request is printed with the time, the client's address, the path and what was answered, then its header lines
 indented (what the app sends: README "Privacy"). Standard library only.
 
 A test build keeps its answers in sdmc:/3ds/sarecomp/update-test.txt, never in the release app's update.txt. The
-fixtures' seq is 10 to 13 and the stale one's 2: after "newer" (seq 11), "unknown" (12) or "points" (13), "good"
-(10) reads as stale, not up to date. Run the modes in seq order, or delete update-test.txt between them.
+fixtures' seq is 10 to 14 and the stale one's 2: after "newer" (seq 11), "unknown" (12), "points" (13) or "notes" (14),
+"good" (10) reads as stale, not up to date. Run the modes in seq order, or delete update-test.txt between them.
 """
 import argparse
 import os
@@ -77,11 +78,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-MODES = ("good", "newer", "stale", "unknown", "points", "garbage", "html", "404", "403", "429", "redirect",
+MODES = ("good", "newer", "stale", "unknown", "points", "notes", "garbage", "html", "404", "403", "429", "redirect",
          "redirect-bad", "redirect3", "redirect4", "silent", "slow", "big", "cut", "503-long", "install")
 DL_MODES = ("good", "norange", "redirect", "loop", "cut", "short", "wrong", "stall", "slow", "416", "busy", "mute")
 FIXTURE = {"good": "fixture-current.txt", "newer": "fixture-newer.txt", "stale": "fixture-stale.txt",
-           "unknown": "fixture-unknown-lines.txt", "points": "fixture-points.txt"}
+           "unknown": "fixture-unknown-lines.txt", "points": "fixture-points.txt",
+           "notes": "fixture-notes.txt"}
 NAME = "manifest-v1.txt"
 MUTED = threading.Semaphore(1)  # dl-mode mute: whoever takes it gets no answer
 

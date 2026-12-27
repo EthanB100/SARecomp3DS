@@ -11,11 +11,14 @@
  *      the user agent "sarecomp3ds"; redirects by hand, only to the two allowed hosts, at most 3. HTTP 403, 429 or 5xx:
  *      BUSY; DNS, connect, TLS, the deadline: NO_ANSWER; any other answer: UNREADABLE.
  *   4. A 200's body (at most 4,096 bytes) is read and its signature checked (update_core.c upd_read).
- *   5. Everything it started is ended in reverse order; the result is published (release store) and the thread ends.
- * Its whole deadline is 30 s from its start (the transfer callback); only a DNS lookup inside soc:U can outlast it,
- * and then nothing waits for it. It never logs, draws, writes a file or touches the game. Its soc buffer is taken by
- * the main thread in update_start (one block at a fixed point of the start, not among dc_boot's allocations) and
- * freed by the worker.
+ *   5. Everything it started is ended in reverse order.
+ *   6. When the network ended that try (NO_ANSWER), steps 1 to 5 once more after a pause of 2 s (update_core.h, "the
+ *      check's two tries"; net_perform). Then the result is published (release store) and the thread ends: nobody is told of a first
+ *      try that failed, but the log has a line for each.
+ * Its whole deadline is 30 s from its start, both tries together (the transfer callback); only a DNS lookup inside soc:U
+ * can outlast it, and then nothing waits for it. It never logs, draws, writes a file or touches the game. Its soc buffer
+ * is taken by the main thread in update_start (one block at a fixed point of the start, not among dc_boot's allocations)
+ * and freed by the worker.
  *
  * The exit: a worker can still be running when the app ends (the Wi-Fi wait, a lookup, the handshake). libctru's own
  * __libctru_exit frees the application heap before it ends the process, and that heap holds the worker's stack and
@@ -85,7 +88,6 @@ static const char k_protocols[] = "https";
 
 #define UPD_FLAVOUR UPD_FL_NORMAL
 
-#define UPD_DEADLINE_MS 30000u    /* the worker's whole life, read by the transfer callback */
 #define UPD_WIFI_MS 10000u        /* how long it waits for the console to be online */
 #define UPD_SOC_SIZE 0x40000u     /* soc's buffer, 256 KiB */
 #define UPD_MAX_REDIRECTS 3
@@ -93,9 +95,9 @@ static const char k_protocols[] = "https";
 #define UPD_DROP_MAX 262144u      /* an error page's body past UPD_BODY_MAX is counted and dropped up to this */
 
 /* the worker's phases (g_phase), named in the log line "not done at the page (phase dns, 2710 ms)" */
-enum { UPH_NONE, UPH_WIFI, UPH_START, UPH_DNS, UPH_CONNECT, UPH_RECEIVE, UPH_CHECK, UPH_DONE };
+enum { UPH_NONE, UPH_WIFI, UPH_START, UPH_DNS, UPH_CONNECT, UPH_RECEIVE, UPH_CHECK, UPH_PAUSE, UPH_DONE };
 static const char *phase_name(int p) {
-    static const char *const n[] = {"none", "wifi", "start", "dns", "connect", "receive", "check", "done"};
+    static const char *const n[] = {"none", "wifi", "start", "dns", "connect", "receive", "check", "pause", "done"};
     return (unsigned)p <= UPH_DONE ? n[p] : "?";
 }
 
@@ -106,6 +108,21 @@ enum { WHY_READ, WHY_HTTP, WHY_REDIRECT, WHY_HOPS, WHY_BIG, WHY_HDR };
 #define UPD_ERR_THREAD 0xF0000001u
 #define UPD_ERR_MEMORY 0xF0000002u
 #define UPD_ERR_CURL 0xF0000003u
+
+/* One try of the check, for its line in the log (log_tries): how it ended, and what its last request got as far as. */
+typedef struct UpdTry {
+    int res;         /* its UpdResult (CURRENT: a manifest was read) */
+    u32 from, ms;    /* ms from the check's start to the try's; its whole time */
+    u32 err;         /* with ERROR */
+    int answers;     /* its whole HTTP answers */
+    int source;      /* 0: it made no request; the rest is the last one's */
+    u32 asked, end;  /* ms from the check's start to the request; the request's whole time */
+    int name, tcp, tls, first; /* ms from the request's start to the name found, connected, the handshake done, the
+                      * answer's first byte; -1: it never got there */
+    int brief, waits, woke; /* net_perform's */
+    long http;
+    int curl, phase;
+} UpdTry;
 
 /* What the worker publishes (written by it before the release store of g_done, read by the main thread after an
  * acquire load; never touched by both at once). res: OFFLINE, NO_ANSWER, BUSY, UNREADABLE or ERROR; or CURRENT for
@@ -121,6 +138,8 @@ typedef struct UpdOut {
     int phase;       /* where a network failure happened */
     u32 err;         /* with ERROR */
     u32 ms;          /* from the worker's start to its result */
+    int tries;       /* 1 or 2 */
+    UpdTry t[2];
 } UpdOut;
 
 static UpdOut g_out;
@@ -132,6 +151,94 @@ static u32 *g_sbuf;         /* soc's buffer: taken by update_start, handed to th
 
 static u32 ms_since(u64 t0) { return (u32)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000)); }
 static void set_phase(int p) { __atomic_store_n(&g_phase, p, __ATOMIC_RELAXED); }
+
+/* ---- one request, and the wait for its connection (both workers) ----
+ * curl_easy_perform waits for its socket up to 1000 ms at a time and looks again when the socket reports something or the
+ * time is over. On a New 3DS XL both connections of the only download with such a log stood 1000 and 1001 ms after the
+ * name was found: exactly that limit, so the console's poll does not seem to report a finished connection, and curl sees
+ * it only when its own wait is over. So the same transfer is driven here, as curl_easy_perform does it, but until the
+ * connection stands with waits of update_wait ms (20) at most: that second becomes some 20 ms, for one small call to the
+ * socket service every 20 ms, on the worker's core and priority, and no longer than the connection's limit. From then on
+ * the waits are curl's own 1000 ms again: what arrives does wake them.
+ * curl_easy_perform itself, as in 0.5.0, makes the check's second try, so that no console depends on the short waits; it
+ * makes the download after a check that only its second try brought through, and everything with update_wait=0 in
+ * config.txt. */
+static int g_net_own; /* 1: only a second try came through. Written by the check's worker, read by the download's, which
+                       * starts only after that one has ended */
+
+typedef struct NetWait {
+    u64 t0;          /* the request's start */
+    int brief;       /* the longest wait until the connection stands, in ms; 0: curl_easy_perform */
+    int up;          /* the connection stands (its handshake begins) or the answer has begun */
+    int tcp_ms;      /* when it stood; -1: never, or a request without a handshake */
+    int waits, woke; /* the waits until then, and how many of them the socket ended (the others ran out) */
+} NetWait;
+
+static void net_begin(NetWait *w, int brief) {
+    memset(w, 0, sizeof *w);
+    w->tcp_ms = -1;
+    w->brief = brief > 0 ? brief : 0;
+    w->t0 = svcGetSystemTick();
+}
+
+/* curl calls this between the connection and the handshake. Its own time of the connection stays unset when the
+ * handshake never ends, and the log has to tell the two apart. */
+static CURLcode net_on_tls(CURL *c, void *conf, void *u) {
+    NetWait *w = u;
+    (void)c;
+    (void)conf;
+    w->tcp_ms = (int)ms_since(w->t0);
+    w->up = 1;
+    return CURLE_OK;
+}
+
+static CURLcode net_perform(CURL *c, NetWait *w) {
+    if (!w->brief) return curl_easy_perform(c);
+    CURLM *m = curl_multi_init();
+    if (!m) return CURLE_OUT_OF_MEMORY;
+    CURLcode rc = CURLE_OUT_OF_MEMORY;
+    if (curl_multi_add_handle(m, c) == CURLM_OK) {
+        for (;;) {
+            int running = 0, n = 0;
+            CURLMcode e = curl_multi_perform(m, &running);
+            if (e == CURLM_OK && !running) { /* the transfer has ended */
+                const CURLMsg *g = curl_multi_info_read(m, &n);
+                rc = g ? g->data.result : CURLE_BAD_FUNCTION_ARGUMENT;
+                break;
+            }
+            const int up = w->up;
+            if (e == CURLM_OK) e = curl_multi_poll(m, NULL, 0, up ? 1000 : w->brief, &n);
+            if (!up) {
+                w->waits++;
+                w->woke += n > 0;
+            }
+            if (e != CURLM_OK) { /* as curl_easy_perform answers it */
+                rc = e == CURLM_OUT_OF_MEMORY ? CURLE_OUT_OF_MEMORY : CURLE_BAD_FUNCTION_ARGUMENT;
+                break;
+            }
+        }
+        curl_multi_remove_handle(m, c);
+    }
+    curl_multi_cleanup(m);
+    return rc;
+}
+
+/* one of curl's times of the request in ms, -1 = it never got there */
+static int net_curl_ms(CURL *c, CURLINFO what) {
+    curl_off_t us = 0;
+    return curl_easy_getinfo(c, what, &us) == CURLE_OK && us > 0 ? (int)(us / 1000) : -1;
+}
+/* the log's "12", or "-" for a step a request never reached */
+static const char *ms_text(int ms, char out[12]) {
+    if (ms < 0) snprintf(out, 12, "-");
+    else snprintf(out, 12, "%d", ms);
+    return out;
+}
+/* when the connection stood: curl's time, or net_on_tls's when the handshake never ended */
+static int net_tcp_ms(CURL *c, const NetWait *w) {
+    const int t = net_curl_ms(c, CURLINFO_CONNECT_TIME_T);
+    return t < 0 ? w->tcp_ms : t;
+}
 
 /* ---- the worker ---- */
 
@@ -145,6 +252,7 @@ typedef struct Body {
     CURL *h;         /* the transfer, for its status inside on_write */
 } Body;
 static Body g_body; /* the worker's only: one request at a time */
+static NetWait g_wait; /* and its connection's wait */
 
 /* The body: up to UPD_BODY_MAX bytes. Past it, a 200 aborts (more than a manifest may be: "too long"); any other
  * answer (an error page, often longer) is counted and dropped, so that its HTTP status decides what it was (busy, a
@@ -172,6 +280,7 @@ static size_t on_header(char *p, size_t s, size_t n, void *u) {
     size_t k = s * n;
     (void)p;
     set_phase(UPH_RECEIVE);
+    g_wait.up = 1;
     if (k > UPD_HDR_MAX - b->hdr) { /* header lines past any real answer's: abort (CURLE_WRITE_ERROR) */
         b->hdr_over = 1;
         return 0;
@@ -202,15 +311,20 @@ static int allowed(const char *url) {
     return url && (!strncmp(url, k_allow1, strlen(k_allow1)) || !strncmp(url, k_allow2, strlen(k_allow2)));
 }
 
-/* One GET of url into g_body. CURLE_OK: *http holds the status and, for a redirect, loc the target (empty when the
- * answer named none). */
-static CURLcode get_once(const char *url, long *http, char *loc, size_t cap) {
+/* One GET of url into g_body, in try n, noted in t for the log. CURLE_OK: *http holds the status and, for a redirect,
+ * loc the target (empty when the answer named none). */
+static CURLcode get_once(const char *url, int n, UpdTry *t, long *http, char *loc, size_t cap) {
+    long connect_ms, whole_ms;
     *http = 0;
     loc[0] = 0;
     memset(&g_body, 0, sizeof g_body);
     u32 used = ms_since(g_t0);
+    t->asked = used;
+    t->end = 0;
+    t->name = t->tcp = t->tls = t->first = -1;
+    t->brief = t->waits = t->woke = 0;
     if (used >= UPD_DEADLINE_MS) return CURLE_OPERATION_TIMEDOUT;
-    long left = (long)(UPD_DEADLINE_MS - used);
+    upd_check_limits(n, UPD_DEADLINE_MS - used, &connect_ms, &whole_ms);
     CURL *c = curl_easy_init();
     if (!c) return CURLE_OUT_OF_MEMORY;
     g_body.h = c;
@@ -219,8 +333,8 @@ static CURLcode get_once(const char *url, long *http, char *loc, size_t cap) {
     curl_easy_setopt(c, CURLOPT_USERAGENT, "sarecomp3ds");
     curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, k_protocols);
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 5000L < left ? 5000L : left);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, 10000L < left ? 10000L : left);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, connect_ms);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, whole_ms);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(c, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
     curl_easy_setopt(c, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
@@ -234,9 +348,20 @@ static CURLcode get_once(const char *url, long *http, char *loc, size_t cap) {
     curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
     curl_easy_setopt(c, CURLOPT_HEADERDATA, &g_body);
     curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION, on_sockopt);
+    curl_easy_setopt(c, CURLOPT_SSL_CTX_FUNCTION, net_on_tls);
+    curl_easy_setopt(c, CURLOPT_SSL_CTX_DATA, &g_wait);
     curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, on_xfer);
     curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
-    CURLcode rc = curl_easy_perform(c);
+    net_begin(&g_wait, n > 1 ? 0 : g_cfg.update_wait);
+    CURLcode rc = net_perform(c, &g_wait);
+    t->end = ms_since(g_wait.t0);
+    t->name = net_curl_ms(c, CURLINFO_NAMELOOKUP_TIME_T);
+    t->tcp = net_tcp_ms(c, &g_wait);
+    t->tls = net_curl_ms(c, CURLINFO_APPCONNECT_TIME_T);
+    t->first = net_curl_ms(c, CURLINFO_STARTTRANSFER_TIME_T);
+    t->brief = g_wait.brief;
+    t->waits = g_wait.waits;
+    t->woke = g_wait.woke;
     if (rc == CURLE_OK && g_body.over) { /* an error page past the limit: its bytes were dropped, none is kept */
         g_body.n = 0;
     }
@@ -279,12 +404,13 @@ static int ask_source(int source, const char *url0, UpdOut *o) {
     o->curl = 0;
     for (int hops = 0;; hops++) {
         long http = 0;
-        CURLcode rc = get_once(url, &http, loc, sizeof loc);
+        CURLcode rc = get_once(url, o->tries, &o->t[o->tries - 1], &http, loc, sizeof loc);
         if (rc != CURLE_OK) {
             net_fail(o, rc);
             return -1;
         }
         o->http = http;
+        o->t[o->tries - 1].answers++;
         if (http == 200) return 1;
         if (http == 301 || http == 302 || http == 307 || http == 308) {
             o->res = UPD_R_UNREADABLE;
@@ -308,17 +434,18 @@ static int ask_source(int source, const char *url0, UpdOut *o) {
     }
 }
 
-static void update_fn(void *arg) {
-    UpdOut o;
-    memset(&o, 0, sizeof o);
-    o.res = UPD_R_ERROR;
+/* One try: steps 1 to 5 (the top of this file), with soc on the caller's block. */
+static void check_once(UpdOut *o, u32 *sbuf) {
     int ac = 0, ssl = 0, soc = 0, cg = 0;
-    u32 *sbuf = arg; /* update_start's block, 0x1000-aligned; freed below whatever happens */
     Result r;
 
+    o->res = UPD_R_ERROR;
+    o->err = 0;
+    o->source = o->curl = 0;
+    o->http = 0;
     set_phase(UPH_WIFI);
     if (R_FAILED(r = acInit())) {
-        o.err = (u32)r;
+        o->err = (u32)r;
         goto out;
     }
     ac = 1;
@@ -329,8 +456,8 @@ static void update_fn(void *arg) {
     for (u32 waited = 0;; waited += 250) {
         u32 ws = 0;
         if (R_SUCCEEDED(ACU_GetWifiStatus(&ws)) && ws) break;
-        if (waited >= UPD_WIFI_MS) {
-            o.res = UPD_R_OFFLINE;
+        if (waited >= UPD_WIFI_MS || ms_since(g_t0) >= UPD_DEADLINE_MS) {
+            o->res = UPD_R_OFFLINE;
             goto out;
         }
         svcSleepThread(250000000LL);
@@ -338,39 +465,68 @@ static void update_fn(void *arg) {
 
     set_phase(UPH_START);
     if (R_FAILED(r = sslcInit(0))) { /* before any TLS work: the entropy (see the top of this file) */
-        o.err = (u32)r;
+        o->err = (u32)r;
         goto out;
     }
     ssl = 1;
     if (R_FAILED(r = socInit(sbuf, UPD_SOC_SIZE))) {
-        o.err = (u32)r;
+        o->err = (u32)r;
         goto out;
     }
     soc = 1;
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
-        o.err = UPD_ERR_CURL;
+        o->err = UPD_ERR_CURL;
         goto out;
     }
     cg = 1;
 
-    int got = ask_source(1, k_url1, &o);
-    if (got == 0 && k_url2[0]) got = ask_source(2, k_url2, &o); /* only after an HTTP answer that was not 200 */
+    int got = ask_source(1, k_url1, o);
+    if (got == 0 && k_url2[0]) got = ask_source(2, k_url2, o); /* only after an HTTP answer that was not 200 */
     if (got == 1) {
         set_phase(UPH_CHECK);
-        o.rerr = upd_read(g_body.b, g_body.n, &g_keys, UPD_CHANNEL, upd_flavour_name(UPD_FLAVOUR), &o.m);
-        if (o.rerr == UPD_READ_OK) o.res = UPD_R_CURRENT; /* read: the main thread judges it */
+        o->rerr = upd_read(g_body.b, g_body.n, &g_keys, UPD_CHANNEL, upd_flavour_name(UPD_FLAVOUR), &o->m);
+        if (o->rerr == UPD_READ_OK) o->res = UPD_R_CURRENT; /* read: the main thread judges it */
         else {
-            o.res = UPD_R_UNREADABLE;
-            o.why = WHY_READ;
+            o->res = UPD_R_UNREADABLE;
+            o->why = WHY_READ;
         }
     }
 
 out:
     if (cg) curl_global_cleanup();
     if (soc) socExit();
-    if (sbuf) free(sbuf);
     if (ssl) sslcExit();
     if (ac) acExit();
+}
+
+static void update_fn(void *arg) {
+    UpdOut o;
+    memset(&o, 0, sizeof o);
+    u32 *sbuf = arg; /* update_start's block, 0x1000-aligned; freed below whatever happens */
+    for (;;) {
+        UpdTry *t = &o.t[o.tries++];
+        t->from = ms_since(g_t0);
+        check_once(&o, sbuf);
+        t->res = o.res;
+        t->err = o.err;
+        t->source = o.source;
+        t->http = o.http;
+        t->curl = o.curl;
+        t->phase = o.phase;
+        t->ms = ms_since(g_t0) - t->from;
+        if (!upd_check_again(o.tries, (UpdResult)o.res, t->answers, ms_since(g_t0))) break;
+        set_phase(UPH_PAUSE);
+        svcSleepThread(UPD_AGAIN_MS * 1000000LL);
+    }
+    if (o.tries > 1 && o.res == UPD_R_CURRENT) g_net_own = 1;
+    if (o.tries > 1 && o.res == UPD_R_ERROR) { /* the network did not open again: the check ended as its first try did */
+        o.res = o.t[0].res;
+        o.source = o.t[0].source;
+        o.http = o.t[0].http;
+        o.curl = o.t[0].curl;
+        o.phase = o.t[0].phase;
+    }
+    free(sbuf);
     o.ms = ms_since(g_t0);
     set_phase(UPH_DONE);
     g_out = o;
@@ -547,6 +703,29 @@ static const char *why_text(const UpdOut *o, char *buf, size_t n) {
     return "?";
 }
 
+/* A line for each try of the check that has just ended. "waits": how often net_perform looked whether the connection
+ * stands, and how many of those waits the socket itself ended: with 0 of them the console's poll does not report it. */
+static void log_tries(const UpdOut *o) {
+    for (int i = 0; i < o->tries; i++) {
+        const UpdTry *t = &o->t[i];
+        char a[4][12], w[72];
+        const char *how = t->res == UPD_R_CURRENT ? "answered" : upd_result_name((UpdResult)t->res);
+        if (!t->source) {
+            hwlog_printf("update: try %d from %lu ms: %s after %lu ms (error %08lX), no request\n", i + 1,
+                         (unsigned long)t->from, how, (unsigned long)t->ms, (unsigned long)t->err);
+            continue;
+        }
+        if (t->brief) snprintf(w, sizeof w, "%d waits of %d ms, the socket ended %d", t->waits, t->brief, t->woke);
+        else snprintf(w, sizeof w, "curl's own waits");
+        hwlog_printf("update: try %d from %lu ms: %s after %lu ms; source %d asked at %lu ms: name %s, connected %s (%s), "
+                     "handshake %s, first byte %s, end %lu ms; http %ld, curl %d%s%s\n",
+                     i + 1, (unsigned long)t->from, how, (unsigned long)t->ms, t->source, (unsigned long)t->asked,
+                     ms_text(t->name, a[0]), ms_text(t->tcp, a[1]), w,
+                     ms_text(t->tls, a[2]), ms_text(t->first, a[3]), (unsigned long)t->end,
+                     t->http, t->curl, t->curl ? ", phase " : "", t->curl ? phase_name(t->phase) : "");
+    }
+}
+
 static int announced_before(const UpdVersion *v) {
     return g_st.has_announced && upd_version_cmp(v, &g_st.announced) <= 0;
 }
@@ -559,6 +738,7 @@ static int take(char *line, size_t n) {
     g_seen = 1;
     const UpdOut *o = &g_out;
     char w[32], v[12], i[12];
+    log_tries(o);
     upd_version_str(&g_installed, i);
     switch (o->res) {
     case UPD_R_CURRENT: /* a manifest was read */
@@ -657,7 +837,8 @@ static void fail_note(void) {
 }
 
 /* The page "A new version is out" for pv: its texts, and Update now when this start's own answer can be installed (a kept
- * one has no checked file here). warpmenu_update_page's answer and row (*ok); -1 when a text does not fit. */
+ * one has no checked file here), nor points or notes. warpmenu_update_page's answer and row (*ok); -1 when a text does not
+ * fit. */
 static int show_page(u32 frame, const UpdVersion *pv, int *ok) {
     const int inst = update_install_offered() && !upd_version_cmp(pv, &g_fresh);
     static char t[6][UPD_TEXT_MAX];
@@ -674,7 +855,8 @@ static int show_page(u32 frame, const UpdVersion *pv, int *ok) {
     }
     /* what is new: this start's answer's points for this game, under paragraph 1, one line each with a bullet; they
      * take paragraph 3's place (docs/design/update-notes.md: the page's room). A kept answer has none. */
-    if (fit && g_seen && g_res == UPD_R_NEWER && !upd_version_cmp(pv, &g_fresh) && g_out.m.npoints > 0) {
+    const int own = fit && g_seen && g_res == UPD_R_NEWER && !upd_version_cmp(pv, &g_fresh);
+    if (own && g_out.m.npoints > 0) {
         size_t o = strlen(t[1]);
         for (int i = 0; i < g_out.m.npoints && o < sizeof t[1]; i++) {
             int k = snprintf(t[1] + o, sizeof t[1] - o, "\n%s %s", warpmenu_bullet(), g_out.m.point[i]);
@@ -686,7 +868,14 @@ static int show_page(u32 frame, const UpdVersion *pv, int *ok) {
         }
         t[3][0] = 0;
     }
-    return fit ? warpmenu_update_page(frame, t[0], t[1], t[2], t[3], t[4], inst ? t[5] : NULL, ok) : -1;
+    /* the longer list, from the same answer: one more row, What's new, opens it */
+    static char nr[64], nt[64];
+    const char *text[UPD_NOTES_MAX];
+    WarpMenuNotes notes = {nr, nt, text, 0};
+    if (own && upd_text(UPD_T_NOTES_ROW, &a, nr, sizeof nr) >= 0 && upd_text(UPD_T_NOTES_TITLE, &a, nt, sizeof nt) >= 0)
+        for (; notes.n < g_out.m.nnotes; notes.n++) text[notes.n] = g_out.m.note[notes.n];
+    return fit ? warpmenu_update_page(frame, t[0], t[1], t[2], t[3], t[4], inst ? t[5] : NULL, notes.n ? &notes : NULL, ok)
+               : -1;
 }
 
 /* What follows the rule's answer, at the slot and later: the page (pv; NULL: none is due), the log's line of this start's
@@ -1105,6 +1294,7 @@ typedef struct IxReq {
                              * no socket was made) */
     int name, tcp, tls, first; /* ms from its start to the name found, connected, the handshake done, the answer's
                              * first byte; -1: it never got there */
+    int brief, waits, woke; /* net_perform's */
     u32 ms, from, bytes;    /* its whole time; the byte it asked from; the bytes written to the part */
     int http, curl, oserr;
 } IxReq;
@@ -1167,8 +1357,9 @@ typedef struct Dl {
     u32 dropped;       /* bytes of an answer that is not the file */
     u64 wrote;         /* bytes written to the part by this answer (the log's download speed) */
     int sd_fail, over;
-    int rcv_was, rcv_now, tcp_ms; /* for the log (IxReq): SO_RCVBUF, and when the connection stood */
-    u64 t0, heard;     /* the request's start; when the last of its answer came (t0 before the first) */
+    int rcv_was, rcv_now; /* for the log (IxReq): SO_RCVBUF */
+    NetWait w;         /* the request's start, and the wait for its connection */
+    u64 heard;         /* when the last of its answer came (w.t0 before the first) */
     CURL *h;
 } Dl;
 static Dl g_dl;
@@ -1190,6 +1381,7 @@ static size_t ix_on_header(char *p, size_t s, size_t n, void *u) {
     Dl *d = u;
     size_t k = s * n;
     d->heard = svcGetSystemTick();
+    d->w.up = 1;
     if (k >= 5 && !memcmp(p, "HTTP/", 5)) { /* a new answer (after a 100 Continue or in a redirect chain) */
         d->has_len = d->has_range = 0;
         d->len = d->ra = d->rb = d->rt = 0;
@@ -1306,16 +1498,6 @@ static int ix_on_sockopt(void *u, curl_socket_t fd, curlsocktype purpose) {
     return CURL_SOCKOPT_OK;
 }
 
-/* curl calls this between the connection and the handshake. Its own time of the connection stays unset when the
- * handshake never ends, and the log has to tell the two apart. */
-static CURLcode ix_on_tls(CURL *c, void *conf, void *u) {
-    (void)c;
-    (void)conf;
-    (void)u;
-    g_dl.tcp_ms = (int)ms_since(g_dl.t0);
-    return CURLE_OK;
-}
-
 /* the host of an address, for the log: what follows "://" up to '/', ':', '?' or '#', printable ASCII only, at most
  * cap - 1 characters ("(none)" for no address) */
 static void ix_host_of(const char *url, char *out, size_t cap) {
@@ -1330,15 +1512,9 @@ static void ix_host_of(const char *url, char *out, size_t cap) {
     else out[n] = 0;
 }
 
-/* one of curl's times of the request in ms, -1 = it never got there */
-static int ix_curl_ms(CURL *c, CURLINFO what) {
-    curl_off_t us = 0;
-    return curl_easy_getinfo(c, what, &us) == CURLE_OK && us > 0 ? (int)(us / 1000) : -1;
-}
-
 /* the request has ended: what the next try's rule asks, and the log's record */
 static void ix_note_request(CURL *c, const char *url, CURLcode rc, long http) {
-    const u32 ms = ms_since(g_dl.t0);
+    const u32 ms = ms_since(g_dl.w.t0);
     const int n = g_ix_reqs; /* only the worker writes it */
     g_ix_end.no_name = rc == CURLE_COULDNT_RESOLVE_HOST;
     g_ix_end.quiet_ms = ms_since(g_dl.heard);
@@ -1350,11 +1526,13 @@ static void ix_note_request(CURL *c, const char *url, CURLcode rc, long http) {
     q->asked = g_ix_try == UPD_TRY_BUFFER ? g_cfg.update_rcvbuf : 0;
     q->was = g_dl.rcv_was;
     q->now = g_dl.rcv_now;
-    q->name = ix_curl_ms(c, CURLINFO_NAMELOOKUP_TIME_T);
-    q->tcp = ix_curl_ms(c, CURLINFO_CONNECT_TIME_T);
-    if (q->tcp < 0) q->tcp = g_dl.tcp_ms;
-    q->tls = ix_curl_ms(c, CURLINFO_APPCONNECT_TIME_T);
-    q->first = ix_curl_ms(c, CURLINFO_STARTTRANSFER_TIME_T);
+    q->name = net_curl_ms(c, CURLINFO_NAMELOOKUP_TIME_T);
+    q->tcp = net_tcp_ms(c, &g_dl.w);
+    q->tls = net_curl_ms(c, CURLINFO_APPCONNECT_TIME_T);
+    q->first = net_curl_ms(c, CURLINFO_STARTTRANSFER_TIME_T);
+    q->brief = g_dl.w.brief;
+    q->waits = g_dl.w.waits;
+    q->woke = g_dl.w.woke;
     q->ms = ms;
     q->from = (u32)g_dl.offset;
     q->bytes = (u32)g_dl.wrote;
@@ -1376,7 +1554,7 @@ static CURLcode ix_get_once(const char *url, u64 offset, const char *part, char 
     g_dl.vbuf = vbuf;
     g_dl.offset = offset;
     g_dl.take = -1;
-    g_dl.rcv_was = g_dl.rcv_now = g_dl.tcp_ms = -1;
+    g_dl.rcv_was = g_dl.rcv_now = -1;
     CURL *c = curl_easy_init();
     if (!c) return CURLE_OUT_OF_MEMORY;
     g_dl.h = c;
@@ -1406,10 +1584,12 @@ static CURLcode ix_get_once(const char *url, u64 offset, const char *part, char 
     curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, ix_on_xfer);
     curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
     if (g_ix_try == UPD_TRY_BUFFER) curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION, ix_on_sockopt);
-    curl_easy_setopt(c, CURLOPT_SSL_CTX_FUNCTION, ix_on_tls);
-    g_dl.t0 = g_dl.heard = svcGetSystemTick();
-    CURLcode rc = curl_easy_perform(c);
-    ix_stage(IXS_DOWNLOAD, g_dl.t0, g_dl.wrote);
+    curl_easy_setopt(c, CURLOPT_SSL_CTX_FUNCTION, net_on_tls);
+    curl_easy_setopt(c, CURLOPT_SSL_CTX_DATA, &g_dl.w);
+    net_begin(&g_dl.w, g_net_own ? 0 : g_cfg.update_wait);
+    g_dl.heard = g_dl.w.t0;
+    CURLcode rc = net_perform(c, &g_dl.w);
+    ix_stage(IXS_DOWNLOAD, g_dl.w.t0, g_dl.wrote);
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, http);
     ix_note_request(c, url, rc, *http);
     if (rc == CURLE_OK && !g_dl.decided) ix_decide(&g_dl); /* an answer without a body (a redirect, a 416) */
@@ -1933,13 +2113,6 @@ static void ix_fail_now(int st) {
     g_ix_started = 1;
 }
 
-/* "12", or "-" for a step a request never reached */
-static const char *ix_ms_text(int ms, char out[12]) {
-    if (ms < 0) snprintf(out, 12, "-");
-    else snprintf(out, 12, "%d", ms);
-    return out;
-}
-
 static void ix_log_try(int n) {
     if (n <= g_ix_try_logged) return;
     g_ix_try_logged = n;
@@ -1956,18 +2129,20 @@ static void ix_log_requests(void) {
     if (n == g_ix_req_logged && tries <= g_ix_try_logged) return;
     for (; g_ix_req_logged < n; g_ix_req_logged++) {
         const IxReq *q = &g_ix_req[g_ix_req_logged];
-        char sock[72], oserr[24], a[4][12];
+        char sock[72], waits[40], oserr[24], a[4][12];
         ix_log_try(q->tries);
         if (q->asked)
             snprintf(sock, sizeof sock, "receive buffer %d, asked %d, now %d", q->was, q->asked, q->now);
         else snprintf(sock, sizeof sock, "plain socket");
+        waits[0] = 0; /* how often net_perform looked, and how many of these waits the socket itself ended */
+        if (q->brief) snprintf(waits, sizeof waits, " (%d waits, %d ended)", q->waits, q->woke);
         oserr[0] = 0;
         if (q->oserr) snprintf(oserr, sizeof oserr, ", errno %d", q->oserr);
         const u32 body = q->first >= 0 && q->ms > (u32)q->first ? q->ms - (u32)q->first : 0;
-        hwlog_printf("update: install request %d to %s from %lu (%s): name %s, connected %s, handshake %s, first byte "
+        hwlog_printf("update: install request %d to %s from %lu (%s): name %s, connected %s%s, handshake %s, first byte "
                      "%s, end %lu ms; http %d, %lu KB, %lu KB/s, curl %d%s\n",
-                     g_ix_req_logged + 1, q->host, (unsigned long)q->from, sock, ix_ms_text(q->name, a[0]),
-                     ix_ms_text(q->tcp, a[1]), ix_ms_text(q->tls, a[2]), ix_ms_text(q->first, a[3]),
+                     g_ix_req_logged + 1, q->host, (unsigned long)q->from, sock, ms_text(q->name, a[0]),
+                     ms_text(q->tcp, a[1]), waits, ms_text(q->tls, a[2]), ms_text(q->first, a[3]),
                      (unsigned long)q->ms, q->http, (unsigned long)(q->bytes >> 10),
                      (unsigned long)(body ? (u64)(q->bytes >> 10) * 1000 / body : 0), q->curl, oserr);
     }

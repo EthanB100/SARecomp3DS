@@ -92,6 +92,15 @@ static const Switched k_sw[] = {
     /* the level's pieces that can move, made into collision triangles: the loop, the walk with a model's sets and points, the pools
      * and lists, the matrix library */
     {0x8C02907Au, RTN_PIECES, {{0x8C02907Au, 0x172u}, {0x8C028666u, 0x556u}, {0x8C02CEF4u, 0x15Cu}, {0x8C638E0Cu, 0x19ACu}}},
+    /* the library's lights: the material set back; the matrices with the product, the point and the vector, the words' copy */
+    {0x8C63ABC0u, RTN_LIGHTS, {{0x8C63ABC0u, 0x94u}}},
+    {0x8C63AC54u, RTN_LIGHTS, {{0x8C63AC54u, 0x98u}, {0x8C6398BCu, 0x1D0u}, {0x8C638E0Cu, 0xC6u}, {0x8C604420u, 0x0Eu}}},
+    /* a corner's sums: the loop over the lights, the main light's routine, the power; the distances with the root; the materials with
+     * the power; the queue with the choice of each light's routine */
+    {0x8C63C04Eu, RTN_LIGHTS, {{0x8C63C04Eu, 0x56u}, {0x8C63BB14u, 0xDCu}, {0x8C63AEE4u, 0x6Eu}}},
+    {0x8C63C8ACu, RTN_LIGHTS, {{0x8C63C8ACu, 0x21Au}, {0x8C63A904u, 0x18u}}},
+    {0x8C63CAC6u, RTN_LIGHTS, {{0x8C63CAC6u, 0x132u}, {0x8C63AEE4u, 0x6Eu}}},
+    {0x8C63CD18u, RTN_LIGHTS, {{0x8C63CD18u, 0x4Cu}, {0x8C63C5FAu, 0x332u}}},
 };
 #define NSW (sizeof k_sw / sizeof k_sw[0])
 static const Switched *switched(u32 pc) {
@@ -146,6 +155,7 @@ static u32 code(void) {
     u32 bytes = 0;
     for (u32 i = 0; i < NSW; i++) {
         const Switched *const s = &k_sw[i];
+        g_changed = 0;                  /* (the last one's change may lie in this one's code) */
         if (!given(s->pc)) bad("%08X: not in the table", s->pc);
         for (u32 k = 0; k < 4 && s->code[k].bytes; k++) {
             bytes += s->code[k].bytes;

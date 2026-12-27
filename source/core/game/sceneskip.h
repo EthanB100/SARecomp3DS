@@ -8,7 +8,7 @@
  *
  *   a story movie: MOVIE.BIN's player state 0x8CECF044 from 1 (playing) to 4 (stop requested), the intro's own
  *     stop. The platform's stop fence (sceneskip_init's fence callback) runs first: every queued native picture
- *     lands, and the native decoder decodes inline until the movie is gone.
+ *     lands, and each later one is waited for in its call until the movie is gone.
  *   a story cutscene: what the game's dormant skip routine 0x8C049A12 writes: a restart frame of ten words below
  *     the scene thread's stack top and the thread's saved stack pointer, so that the thread resumes at the scene's
  *     end function 0x8C049744; for the scenes of the repair table one story flag byte more.
@@ -61,7 +61,7 @@
 #define SK_TASKS 0x8C79EF8Cu     /* the game's eight task lists: word l the first task of list l (task +0 the next,
                                     +16 its main routine) */
 #define SK_STARTTASK 0x8C0494CAu /* the main routine of a scene's start task: made by the scene's start routine
-                                    0x8C0499C0 with the event flag 0x8C1BDF1C set, it holds that flag at 1 for 16 game
+                                    0x8C0499C0 with the switch 0x8C1BDF1C (no drawing) set, it holds that at 1 for 16 game
                                     frames, then writes 0 and deletes itself (docs/design/scene-skip.md, "A press in a
                                     scene's start-up") */
 #define SK_TASKS_MAX 4096u       /* a walk of one list stops after this many tasks */
@@ -121,7 +121,7 @@ extern const u16 g_skip_movies_open;
 extern const struct SkipSig { u32 off, fnv; } g_skip_movie_sig[2]; /* MOVIE.BIN's bytes (16 at each offset) */
 
 /* log: every skip:/poke: line (no newline); fence(1): a movie stop is about to be written (live or replayed),
- * fence(0): the movie has gone (the native decoder's own mode again). Either may be NULL. live = 0: the module
+ * fence(0): the movie has gone (pictures are decoded ahead again). Either may be NULL. live = 0: the module
  * only watches (a replay: the log's records make the writes). */
 void sceneskip_init(void (*log)(const char *line), void (*fence)(int on), int live);
 /* The two switches, cutscenes and movies, applied at once (3DS apps: always 1, 1; PC runner: SA_SKIP_ROWS) */

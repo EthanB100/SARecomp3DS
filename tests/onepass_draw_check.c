@@ -262,7 +262,7 @@ static void points(Sh4 *c) {
             f32 w = 0.001f + (f32)sbelow(900) / 1000.0f, v[2] = {(f32)sbelow(480), (f32)sbelow(480)};
             if (near && s_one_in(3)) { behind++; w = s_one_in(2) ? 1.0f + (f32)sbelow(50) : -w; }
             if (e < 4 && i != odd) {
-                const f32 at = (f32[]){-32, 672, -32, 512}[e], far = 0.01f + (f32)sbelow(90000) / 100.0f;
+                const f32 at = (f32[]){-32, 672, -32, 512}[e], far = 0.01f + (f32)sbelow(s_one_in(4) ? 3000 : 90000) / 100.0f;
                 v[e >> 1] = (e & 1) == (w > 0) ? at + far : at - far;
             }
             for (u32 k = 0; k < 2; k++) wf(vp + 16 * i + 4 * k, v[k]);
@@ -274,10 +274,13 @@ static void points(Sh4 *c) {
     const u32 vo = dw_at(r32(g_vp));
     if (!g_offscreen || !g_ta_640 || !DW_VERT(vo) || (vo & 3u) || nv - 1u >= 0x1000u) return;
     u32 m = 15, lo = 0xFFFFFFFFu, hi = 0;
+    /* with the wide sides too, the first point must lie beyond a narrow one (behind the eye a wide side holds more) */
+    const u32 q[3] = {r32(vp), r32(vp + 4), r32(vp + 8)};
+    if (g_off_wide && !off_code((const OffU32 *)q)) m = 0;
     for (u32 i = 0; i < nv; i++) {
         const u32 w = r32(vp + 16 * i + 8);
         u32 p[3] = {r32(vp + 16 * i), r32(vp + 16 * i + 4), w};
-        m &= off_code((const OffU32 *)p);
+        m &= g_off_wide ? off_code_wide((const OffU32 *)p) : off_code((const OffU32 *)p);
         if (c->r[13] && w - 0x00800000u >= 0x3EFFFFFFu) continue;
         if (w < lo) lo = w;
         if (w > hi) hi = w;
@@ -374,7 +377,7 @@ static u32 any_at(void) {       /* an address the tests must not take, or one th
 }
 static Sh4 g_in;
 static u32 g_in_sq[16], g_in_q[2], g_in_ok, g_in_gen;
-static int g_in_glue, g_rm, g_fz, g_in_off, g_in_640;
+static int g_in_glue, g_rm, g_fz, g_in_off, g_in_wide, g_in_640;
 static u64 g_in_sx;
 static u32 g_line_at[8], g_nline;
 
@@ -549,6 +552,7 @@ static void forge(void) {
     /* the stages that may be called */
     g_in_glue = !one_in(30);
     g_in_off = one_in(3) ? (int)below(8) : 7;
+    g_in_wide = one_in(3);
     g_in_640 = !one_in(10);
     g_in_gen = one_in(12) ? rnd() : c->code_gen;
     g_in_ok = 0;
@@ -598,6 +602,7 @@ static void run_case(int which, int mask) {
     g_sx = g_in_sx;
     g_onepass = mask;
     g_offscreen = which ? g_in_off : 0;
+    g_off_wide = g_in_wide;
     g_ta_640 = g_in_640;
     g_nj_out.on = 0;
     g_out_bad = 0;

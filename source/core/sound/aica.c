@@ -56,15 +56,16 @@ typedef struct Chan {
 /* The quiet step (docs/design/sound.md "Channels nobody can hear"): 0 every channel takes the full step,
  * 1 a channel that adds nothing to this sample takes the quiet step (A), 2 also the ADPCM peek on locals,
  * its result reused by the advance (C), 3 also no decoding for envelope-silenced ADPCM channels, paid when it could
- * matter (B, the lazy step). Every mode gives the same output samples and the same chip state (aica_state_hash). Set
+ * matter (B, the lazy step), 4 also the runs of the real-time clock (each channel many samples in one go: "the runs"
+ * below, which has one exception). Every mode gives the same output samples and chip state (aica_state_hash). Set
  * with aica_set_quiet (host: SA_AICA_QUIET at aica_reset); AICA_DEBUG builds keep 0 (their logs read every channel's
  * output). */
 #ifdef AICA_DEBUG
 #define AICA_QUIET_DEFAULT 0
 #else
-#define AICA_QUIET_DEFAULT 3
+#define AICA_QUIET_DEFAULT 4
 #endif
-#define AICA_QUIET_MAX 3
+#define AICA_QUIET_MAX 4
 static int g_aica_quiet = AICA_QUIET_DEFAULT;
 /* test builds (tests/aica_quiet_check.c) plant faults through this; 0 everywhere else */
 #ifndef AICA_PLANT
@@ -243,16 +244,15 @@ static void peaks_sample(s32 l, s32 r) {
 #define DBG(...)
 #endif
 
-/* A stream ring block: new data found at this many entries (a sound bank the game reloads now and then has a few) */
-#define RING_LAPS 16
-
 #ifndef __3DS__
 #include <stdio.h>
 /* Host check of streamed sound (SA_STREAMCHECK=1; the real-time clock's ADX ring check): per 32-byte block of sound
  * RAM, the SH-4's stores into it and the channels entering it. A block that new data reached between 16 entries
  * a lap apart is a ring block (a stream the SH-4 refills); entering a ring block again without a store since the
  * last entry plays stale data (the stream ran dry). The age of a refilled block at its entry is the writer's lead.
- * Output only (no emulated state). */
+ * Output only (no emulated state). It counts over the whole run, so after 16 loads of one place that place's ordinary
+ * sounds count as rings too (the stream mute below had that fault): for runs of a few places only. */
+#define SB_LAPS 16
 int g_aica_stream_check;
 AicaStreamStats g_aica_stream;
 #define SB_SHIFT 5
@@ -274,12 +274,12 @@ static void stream_fetch(int c, u32 addr) {
     if (in) {
         if (g_sb_ws[b] > g_sb_is[b]) {
             if (g_sb_laps[b] < 0xFFFF) g_sb_laps[b]++;
-            if (g_sb_laps[b] >= RING_LAPS) {
+            if (g_sb_laps[b] >= SB_LAPS) {
                 u32 age = now - g_sb_wt[b];
                 g_aica_stream.entries++;
                 if (age < g_aica_stream.min_age) g_aica_stream.min_age = age;
             }
-        } else if (g_sb_laps[b] >= RING_LAPS) {
+        } else if (g_sb_laps[b] >= SB_LAPS) {
             g_aica_stream.stale++;
             g_aica_stream.stale_off = b << SB_SHIFT;
         }
@@ -291,10 +291,10 @@ void aica_stream_report(void (*out)(const char *line)) {
     char s[160];
     u32 n = 0;
     for (u32 b = 0; b < SB_N;) {
-        if (g_sb_laps[b] < RING_LAPS) { b++; continue; }
+        if (g_sb_laps[b] < SB_LAPS) { b++; continue; }
         u32 e = b;
         u32 lo = 0xFFFF;
-        while (e < SB_N && g_sb_laps[e] >= RING_LAPS) { if (g_sb_laps[e] < lo) lo = g_sb_laps[e]; e++; }
+        while (e < SB_N && g_sb_laps[e] >= SB_LAPS) { if (g_sb_laps[e] < lo) lo = g_sb_laps[e]; e++; }
         if (e - b >= 8 && n < 24) { /* rings of at least 256 bytes */
             snprintf(s, sizeof s, "streamcheck: ring block %06X-%06X (%u bytes, %.0f ms of PCM16 at 44.1 kHz), refilled laps >= %u",
                      b << SB_SHIFT, (e << SB_SHIFT) - 1, (e - b) << SB_SHIFT, (double)((e - b) << SB_SHIFT) / 2.0 / 44.1, lo);
@@ -316,23 +316,82 @@ void aica_stream_report(void (*out)(const char *line)) {
  * all. The channel would then play the ring's old data again (a repeated piece of up to 186 ms). Stopping the clock
  * instead does not work: the feeders (CRI's ADX server, the movie player) decode as much as the play position has
  * moved, so a stopped clock is never refilled (tried: the boot movie stalled). So the clock goes on and the stale
- * data is not heard: per 32-byte block of sound RAM, bit 0 = stored into since a channel last entered it, bit 1 =
- * entered, bits 2-7 = laps (entries that found new data; a ring block has RING_LAPS or more). A channel that enters
- * a ring block without new data since its last entry is muted (a 64-sample ramp) until it enters a block with new data.
- * Output only: the channel's position, envelope and every register stay as they are (the game sees nothing). */
-static u8 g_rg[ARAM_SIZE >> 5];
-static u32 g_rg_cur[64];          /* the block each channel is in, + 1 */
+ * data is not heard: a channel that enters a stream's block without new data since the block's last entry is muted (a
+ * 64-sample ramp) until it enters a block with new data. Output only: the channel's position, envelope and every
+ * register stay as they are (the game sees nothing).
+ *
+ * What a stream is: a loop into which new data comes lap after lap while one channel goes on playing it, without a new
+ * key-on in between. An ordinary sound is never that. A stage load fills all sounds anew, but each is keyed on again
+ * before it is heard again; a bank loaded over a loop that still sounds renews it once, or twice when the game clears it
+ * first, and then the loop repeats itself (only a loop filled anew in each of four laps would be taken for a stream).
+ * So: from its second lap after a key-on on, the blocks a channel finds renewed are counted; a whole lap without a
+ * renewed one (a sound repeating itself) sets the count back to 0; RING_LAPS laps of them (0.9 s of music) mark the
+ * loop's blocks as a ring; one lap is enough where the loop has the very shape of a known ring (format, loop start and
+ * end): speech, which often comes in lines of a second, once music has played. Muted is only a channel that plays this
+ * very loop (rg_key: address, format, loop start and end). The mark outlives the key-on: music that starts anew and the
+ * next line of speech are known from their first block. It goes when another sound plays in the block, and when the ring
+ * brought nothing new for RING_DRY laps (12 s of music), so that a wrong mark could not last.
+ * Up to 0.5.0 a block's renewals were counted over the whole session, key-ons or not. Some sounds lie at the same place in
+ * every stage (the player's own: Sonic's jump, spin, Spin Dash): after 16 loads in which they were played, of whatever stages,
+ * they counted as streams, each heard once after a load and then no more until the next one, for as long as the app ran.
+ * tests/stream_mute_check.c. */
+#define RING_LAPS 4u
+#define RING_DRY 64u
+#define RG_RINGS 64u              /* rings known at a time (0: none); one more takes the place of the oldest */
+typedef struct RgRing { u64 key; u32 len, dry; } RgRing; /* its loop (0: free), its blocks, entries since it was last renewed */
+static RgRing g_rg_ring[RG_RINGS];
+static u32 g_rg_next;             /* the ring given away last */
+static u8 g_rg[ARAM_SIZE >> 5];   /* per 32-byte block: bit 0 stored into since its last entry, bit 1 entered, bits 2-7 its ring */
+static u32 g_rg_cur[64];          /* the block each channel is in, + 1 (0: none since its key-on) */
+static u32 g_rg_fed[64], g_rg_fed0[64]; /* the renewed blocks counted: now, and at the last lap's end */
+static u8 g_rg_lap[64];           /* the channel has gone back to its loop's start since its key-on */
 static u8 g_rg_mute[64], g_rg_gain[64];
 static inline u32 rg_addr(u32 fmt, u32 sa, u32 pos) {
     return (fmt == 0 ? sa + pos * 2 : fmt == 1 ? sa + pos : sa + (pos >> 1)) & (ARAM_SIZE - 1);
 }
+#define RG_SHAPE 0x03800000FFFFFFFFull /* the parts of a key that are not the address */
+static inline u64 rg_key(int c) {
+    return (u64)(ch_reg(c, 0x00) & 0x3FF) << 48 | (u64)(AICA_PLANT(54) ? 0 : ch_reg(c, 0x04)) << 32 |
+           ch_reg(c, 0x08) << 16 | ch_reg(c, 0x0C);
+}
+/* channel c, which has met renewed blocks, has ended a lap of n blocks from block b on */
+static __attribute__((noinline)) void rg_lap(int c, u32 b, u32 n) {
+    const u64 key = rg_key(c);
+    u32 need = AICA_PLANT(47) ? 2 : AICA_PLANT(49) ? 1 : AICA_PLANT(52) ? 5 : RING_LAPS, r = 1;
+    for (u32 i = 1; i < RG_RINGS; i++)
+        if (g_rg_ring[i].key && !((g_rg_ring[i].key ^ key) & RG_SHAPE) && !AICA_PLANT(48)) need = 1;
+    if (g_rg_fed[c] >= need * n) { /* a stream: mark its ring (again and again: another sound may have taken blocks) */
+        while (r < RG_RINGS && g_rg_ring[r].key != key) r++;
+        if (r == RG_RINGS) r = g_rg_next = g_rg_next % (RG_RINGS - 1) + 1;
+        g_rg_ring[r] = (RgRing){key, n, 0};
+        for (u32 i = b; i < b + n - (u32)AICA_PLANT(46); i++) g_rg[i] = (u8)((g_rg[i] & 3) | r << 2);
+        g_rg_fed[c] = AICA_PLANT(57) ? 1u << 31 : 0;
+    } else if (g_rg_fed[c] == g_rg_fed0[c] && !AICA_PLANT(42)) g_rg_fed[c] = 0; /* this lap brought nothing new */
+    g_rg_fed0[c] = g_rg_fed[c] - (u32)(AICA_PLANT(53) && g_rg_fed[c] != g_rg_fed0[c] + 1);
+}
+/* channel c enters block b */
 static void rg_enter(int c, u32 b) {
+    if (b < g_rg_cur[c]) { /* back at its loop's start */
+        if (g_rg_fed[c]) rg_lap(c, b, g_rg_cur[c] - b);
+        g_rg_lap[c] = 1;
+    }
     g_rg_cur[c] = b + 1;
-    u8 f = g_rg[b];
-    int stale = (f & 3) == 2 && f >= (RING_LAPS << 2);
+    u32 f = g_rg[b];
+    int stale = 0;
+    if (UNLIKELY(f >= 4)) {
+        RgRing *r = &g_rg_ring[f >> 2];
+        if (r->key != rg_key(c) && !AICA_PLANT(41)) f &= 3; /* another sound plays here */
+        else if ((f & 3) == 2) {
+            stale = !AICA_PLANT(44);
+            if (++r->dry > (AICA_PLANT(50) ? 4 : RING_DRY) * r->len && !AICA_PLANT(45)) r->key = 0;
+        }
+    }
     if (stale) g_aica_rt_stats.stale_entries++;
     g_rg_mute[c] = (u8)stale;
-    if ((f & 3) == 3 && f < (63 << 2)) f = (u8)(f + 4); /* new data since the last entry: one more lap */
+    if ((f & 3) == 3 && (g_rg_lap[c] || AICA_PLANT(40))) {
+        g_rg_fed[c]++;
+        if (!AICA_PLANT(51)) g_rg_ring[f >> 2].dry = 0;
+    }
     g_rg[b] = (u8)((f & ~1u) | 2u);
 }
 static inline s32 rg_out(int c, s32 out) {
@@ -492,6 +551,14 @@ static void env_step(int c, Env *v) {
 
 static void lz_drop(int c);
 
+/* the runs (below): samples of this piece whose channels may still be owed (0: none open), per channel the samples it
+ * has done */
+#define RUN_MAX 64u
+static u32 g_run_n;
+static u8 g_run_at[64];
+static void run_sync(int c);
+static void run_sync_all(void);
+
 static void key_on(int c) {
     Chan *ch = &g_ch[c];
     DBG(dbg_keyon(c));
@@ -509,9 +576,11 @@ static void key_on(int c) {
     ch->lp = 0;
     ch->nx_ok = 0;
     if (!AICA_PLANT(6)) ch->pk_ok = 0;
+    if (!AICA_PLANT(20)) g_run_at[c] = (u8)g_run_n; /* it is heard from the next sample on */
 #if AICA_RT
     g_rg_mute[c] = 0; /* a new sound is heard from its start (the stream mute, real-time clock) */
-    g_rg_gain[c] = 64;
+    if (!AICA_PLANT(55)) g_rg_gain[c] = 64;
+    if (!AICA_PLANT(43)) g_rg_cur[c] = g_rg_fed[c] = g_rg_fed0[c] = g_rg_lap[c] = 0;
 #endif
     env_key_on(c);
     g_stats.key_ons++;
@@ -960,6 +1029,70 @@ static inline void step_silent(int c, int quiet) {
     channel_step_quiet(c, quiet >= 2);
 }
 
+/* Mono: bit 15 of the common register 0x2800 (docs/design/sound.md "Mono"). Sega's "AICA Sound-block User's Manual"
+ * calls every pan setting (DIPAN, and EFPAN of the effect outputs and the two CD inputs) invalid while it is set: a
+ * sound goes to both sides at full level. A sound that was on one side then has twice the power in all, so the manual
+ * says to lower the master volume, and the game's driver does: it writes 800D (master volume 13, -6 dB) for Mono, 000F
+ * for Stereo. So each ear gets half the sum of all sounds: a film's or a song's two tracks, one on each side, are both
+ * heard in both ears.
+ * This mixer does it as flycast (core/hw/aica/sgc_if.cpp) describes it: both ears get the mean of the two stereo sums.
+ * That is the same for a sound on one side and for two tracks panned apart. A sound in the middle keeps its loudness,
+ * where the console plays it 6 dB lower: voices and effects stay as loud beside the music as in stereo. The mean is
+ * never larger than the larger side, so what does not clip in stereo does not clip in mono. The master volume itself is
+ * not modelled, in stereo (always 15) as here. */
+#define MONO_BIT 0x8000u
+static inline s32 mono_of(s32 l, s32 r) {
+    if (AICA_PLANT(29)) return l;
+    if (AICA_PLANT(30)) return l + r;
+    return (l + r) >> 1;
+}
+static int g_start_mono; /* aica_start_mono: the driver's start still has to be answered with the player's Mono */
+/* a write to 0x2800: the value to store */
+static u32 common_write(u32 nv) {
+    /* The driver ends its start with 000F (before that it writes 0). On a console the game's sound set-up then sends it
+     * the order the console's settings ask for; that lies before our start-up image, so its effect comes here: once,
+     * whatever comes later is the game's own order. */
+    if (g_start_mono && ((nv & 15) || AICA_PLANT(32))) {
+        g_start_mono = AICA_PLANT(33);
+        nv = (nv & 0x7FF0u) | MONO_BIT | ((nv & 15) > 13 ? 13 : nv & 15);
+    }
+    return nv;
+}
+void aica_start_mono(int on) {
+    aica_sync();
+    g_start_mono = on != 0;
+}
+
+/* the two sums as the output word (and the state log's hash of it) */
+static inline void clip_hash(s32 *pl, s32 *pr) {
+    s32 l = *pl, r = *pr;
+    /* The mix bus has 12 dB of headroom: the slots' 16-bit outputs add up in
+     * 18 bits, and the 16-bit DAC word (DAC18B 0, as SA sets it; MVOL 15) is
+     * the bus's top 16 bits, so one full-scale slot at 0 dB comes out at
+     * -12 dB and the sum saturates at 4 x full scale. Clipping the
+     * sum at 1 x (as flycast in 16-bit mode and Highly
+     * Theoretical; MAME's AICA uses 2 x and its TODO says it still "clips a
+     * bit too much"): the Windy Valley act 2 wall break (13 copies of one
+     * crash, 3.1 x full scale) clipped up to a third of the samples of its
+     * loudest 0.1 s, and 0.4 to
+     * 1.1% of all samples clipped in the four recordings (cutscenes up to
+     * 3%, the boot movies 0.25%). Before the clip, the loudest moment of
+     * those 76 minutes is 3.3 x full scale: the game's own mix fits 18 bits,
+     * not 17 or 16. Output only: no slot, register or sound RAM changes. */
+    if (l > 131071) l = 131071;
+    if (l < -131072) l = -131072;
+    if (r > 131071) r = 131071;
+    if (r < -131072) r = -131072;
+    l >>= 2; /* arithmetic: the top 16 bits */
+    r >>= 2;
+    if (UNLIKELY(g_state_extra)) {
+        g_mix_hash = (g_mix_hash ^ ((u32)(u16)l | (u32)(u16)r << 16)) * 16777619u;
+        MIX_LINE((u32)(u16)l | (u32)(u16)r << 16);
+    }
+    *pl = l;
+    *pr = r;
+}
+
 static void mix_sample(void) {
     s32 l = 0, r = 0;
     u32 active = 0;
@@ -1041,30 +1174,9 @@ static void mix_sample(void) {
     DBG(dbg_sample(); dbg_pcm_flush());
     g_stats.active_channels = active;
     g_stats.channel_samples += active;
+    if (UNLIKELY(reg16(0x2800) & MONO_BIT) && !AICA_PLANT(28)) l = r = mono_of(l, r);
     DBG(peaks_sample(l, r));
-    /* The mix bus has 12 dB of headroom: the slots' 16-bit outputs add up in
-     * 18 bits, and the 16-bit DAC word (DAC18B 0, as SA sets it; MVOL 15) is
-     * the bus's top 16 bits, so one full-scale slot at 0 dB comes out at
-     * -12 dB and the sum saturates at 4 x full scale. Clipping the
-     * sum at 1 x (as flycast in 16-bit mode and Highly
-     * Theoretical; MAME's AICA uses 2 x and its TODO says it still "clips a
-     * bit too much"): the Windy Valley act 2 wall break (13 copies of one
-     * crash, 3.1 x full scale) clipped up to a third of the samples of its
-     * loudest 0.1 s, and 0.4 to
-     * 1.1% of all samples clipped in the four recordings (cutscenes up to
-     * 3%, the boot movies 0.25%). Before the clip, the loudest moment of
-     * those 76 minutes is 3.3 x full scale: the game's own mix fits 18 bits,
-     * not 17 or 16. Output only: no slot, register or sound RAM changes. */
-    if (l > 131071) l = 131071;
-    if (l < -131072) l = -131072;
-    if (r > 131071) r = 131071;
-    if (r < -131072) r = -131072;
-    l >>= 2; /* arithmetic: the top 16 bits */
-    r >>= 2;
-    if (UNLIKELY(g_state_extra)) {
-        g_mix_hash = (g_mix_hash ^ ((u32)(u16)l | (u32)(u16)r << 16)) * 16777619u;
-        MIX_LINE((u32)(u16)l | (u32)(u16)r << 16);
-    }
+    clip_hash(&l, &r);
     /* Single producer (this, maybe on the worker thread), single consumer
      * (aica_pop_audio): publish the sample after writing it. */
     u32 w = g_ring_w, next = (w + 1) % AUDIO_RING;
@@ -1086,6 +1198,321 @@ u32 aica_pop_audio(s16 *out, u32 max_frames) {
     __atomic_store_n(&g_ring_r, rd, __ATOMIC_RELEASE);
     return n;
 }
+
+#if AICA_RT
+/* ---- the runs (aica_set_quiet 4): each channel many samples in one go ---------------------------------------------
+ *
+ * Why: mix_sample steps every channel by one sample, and on the console one heard channel cost about 550 clock cycles
+ * a sample (30 ms of every second), nearly all of it the slot's registers, the channel's record and the tables read
+ * again for every sample. So the sound thread kept up with about 25 heard channels of the chip's 64. The game goes
+ * past that when a short sound is started at every step: Twinkle Park's kart along a barrier starts one scraping sound
+ * a field, up to 44 copies at once for about a second. The 90 ms queued ahead ran out and the sound broke up.
+ *
+ * In a piece of the real-time clock (aica_rt_produce, up to RUN_MAX samples) the samples are counted in g_run_n and the
+ * channels follow: run_chan takes one channel from the sample it has done (g_run_at) to the present one, with its
+ * registers, gains and format worked out once, and adds its part to the piece's sums. Nothing else in the chip depends
+ * on a channel but what is caught up first:
+ * - the slot monitor's reads (0x2810, 0x2814: position, lp, release level) and a read of the slot's 0x00 (KYONB, which
+ *   a one-shot's end clears): that channel;
+ * - a write that changes one of the slot's registers, or any write to its 0x00: that channel; KYONEX: every channel;
+ * - an SH-4 store or AICA DMA into sound RAM: every channel (they are applied between the pieces, when nothing is owed).
+ * Channels do not see each other (the stream mute's block table is entered in slot order within a piece instead of
+ * sample order: the streams' rings have one channel each). The timers and interrupts do not depend on channels.
+ * The exception: sound RAM the ARM7 itself changes under a channel is read up to 1.5 ms later than sample by sample. SA's
+ * driver writes no sample data, but when it takes a playing voice again it writes 0 to the slot's 0x00 first, and for the 2
+ * to 4 samples until the new start the released slot reads the driver's own memory, which the driver writes at that moment.
+ * Such a stray sample can be another one than sample by sample (6 of them in 5.2 hours of sound); the new start ends it.
+ * All other output, the chip state and the counts of aica_stats are those of mode 3 (tests/aica_quiet_check.c). */
+static s32 g_run_l[RUN_MAX], g_run_r[RUN_MAX];
+static int g_run_mix; /* this piece goes to the output */
+static u64 g_run_mono; /* bit i: sample i of the piece is mono (0x2800 can change inside it: run_common) */
+
+static inline s32 run_pcm16_at(const u8 *p) { s16 v; memcpy(&v, p, 2); return v; }
+
+/* m samples of one channel with one pair of gains (kind 0 PCM16, 1 PCM8, 2 ADPCM): channel_step and mix_sample's sums,
+ * the state in locals. Returns the samples done; the last of them adds nothing when the channel ended in it. The
+ * envelope is the caller's. */
+static inline __attribute__((always_inline)) u32 run_core(int c, Chan *ch, u32 at, u32 m, s32 gl, s32 gr, const int kind) {
+    const u32 r0 = ch_reg(c, 0x00), sa = ((r0 & 0x7F) << 16) | ch_reg(c, 0x04);
+    const u32 lsa = ch_reg(c, 0x08), lea = ch_reg(c, 0x0C), step = chan_pitch_step(c);
+    const int wrap = ((r0 >> 9) & 1) || ((r0 >> 7) & 3) == 3; /* at LEA back to LSA */
+    const u32 end = (lea || !wrap) ? lea : 0xFFFFFFFFu;        /* (a looped slot with LEA 0 never wraps) */
+    const u8 *const ram = g_aram;
+    const int rt = g_aica_rt, rel = ch->sgc == 3;
+    const u32 rr = ch_reg(c, 0x14) & 31, rinc = rr ? (1u << (rr / 2)) * 8 : 0;
+    s32 *const out_l = g_run_l + at, *const out_r = g_run_r + at;
+    u32 pos = ch->pos, frac = ch->frac, eg = ch->eg, nib = ch->pk_nib, i = 0;
+    s32 s = ch->adpcm_s, st = ch->adpcm_step, last = ch->last, nx = ch->nx, ns = ch->pk_s, nst = ch->pk_st;
+    int nx_ok = ch->nx_ok, pk_ok = ch->pk_ok, ended = 0;
+    s32 mul = (s32)(0x3FF - (eg >> 12));
+    u32 blk = rt ? g_rg_cur[c] : 0;
+    int slow = rt && (g_rg_mute[c] || g_rg_gain[c] != 64); /* the stream mute's ramp moves */
+#define RUN_NIB(p) (((p) & 1) ? ram[(sa + ((p) >> 1)) & (ARAM_SIZE - 1)] >> 4 : ram[(sa + ((p) >> 1)) & (ARAM_SIZE - 1)] & 15u)
+#define RUN_PCM(p) (kind == 0 ? run_pcm16_at(ram + ((sa + (p) * 2) & (ARAM_SIZE - 1) & ~1u)) \
+                              : (s32)(s8)ram[(sa + (p)) & (ARAM_SIZE - 1)] * 256)
+    while (i < m) {
+        if (rt) {
+            const u32 b = (((kind == 0 ? sa + pos * 2 : kind == 1 ? sa + pos : sa + (pos >> 1)) & (ARAM_SIZE - 1)) >> 5) + 1;
+            if (UNLIKELY(b != blk)) {
+                rg_enter(c, b - 1);
+                blk = b;
+                slow = g_rg_mute[c] || g_rg_gain[c] != 64;
+            }
+        }
+        s32 out = kind == 2 ? last : RUN_PCM(pos);
+        if (frac) {
+            if (!nx_ok) {
+                if (kind == 2) {
+                    nib = RUN_NIB(pos);
+                    ns = s;
+                    nst = st;
+                    adpcm_dec(&ns, &nst, nib);
+                    nx = ns;
+                    pk_ok = 1;
+                } else {
+                    u32 p = pos + 1;
+                    if (p >= end) p = wrap ? lsa : pos;
+                    nx = RUN_PCM(p);
+                }
+                nx_ok = 1;
+            }
+            out += ((nx - out) * (s32)(frac >> 2)) >> 14;
+        }
+        frac += step;
+        u32 adv = frac >> 16;
+        frac &= 0xFFFF;
+        i++;
+        if (adv) {
+            int pk = pk_ok;
+            nx_ok = pk_ok = 0;
+            if (kind != 2 && pos + adv < end) { pos += adv; adv = 0; }
+            while (adv--) {
+                if (kind == 2) {
+                    const u32 nb = RUN_NIB(pos);
+                    if (pk && nb == nib) { s = ns; st = nst; }
+                    else adpcm_dec(&s, &st, nb);
+                    last = s;
+                    pk = 0;
+                }
+                pos++;
+                if (kind == 2 && pos == lsa && !ch->loop_saved && !AICA_PLANT(24)) {
+                    ch->loop_s = s;
+                    ch->loop_step = st;
+                    ch->loop_saved = 1;
+                }
+                if (UNLIKELY(pos >= end)) {
+                    ch->lp = 1;
+                    if (!wrap) { /* the one-shot's end, as in chan_advance */
+                        ended = 1;
+                        eg = EG_MAX;
+                        ch->sgc = 3;
+                        set16((u32)c * 0x80, ch_reg(c, 0x00) & ~0x4000u);
+                        break;
+                    }
+                    pos = lsa + (pos - lea);
+                    if (kind == 2 && ch->loop_saved) { s = ch->loop_s; st = ch->loop_step; }
+                }
+            }
+            if (UNLIKELY(ended)) break;
+        }
+        if (rel) {
+            eg += rinc;
+            if (eg >= EG_MAX) { eg = EG_MAX; ended = 1; break; }
+            mul = (s32)(0x3FF - (eg >> 12));
+        }
+        if (UNLIKELY(slow)) {
+            out = rg_out(c, out);
+            slow = g_rg_mute[c] || g_rg_gain[c] != 64;
+        }
+        const s32 x = out * mul >> 10;
+        out_l[i - 1] += x * gl >> 15;
+        out_r[i - 1] += x * gr >> 15;
+    }
+#undef RUN_NIB
+#undef RUN_PCM
+    ch->pos = pos; ch->frac = frac; ch->eg = eg;
+    ch->adpcm_s = s; ch->adpcm_step = st; ch->last = last;
+    ch->nx = nx; ch->nx_ok = nx_ok;
+    ch->pk_s = ns; ch->pk_st = nst; ch->pk_nib = nib; ch->pk_ok = pk_ok;
+    if (ended) { ch->active = 0; g_active &= ~(1ull << c); }
+    return i;
+}
+static __attribute__((noinline)) u32 run_pcm16(int c, Chan *ch, u32 at, u32 m, s32 gl, s32 gr) { return run_core(c, ch, at, m, gl, gr, 0); }
+static __attribute__((noinline)) u32 run_pcm8(int c, Chan *ch, u32 at, u32 m, s32 gl, s32 gr) { return run_core(c, ch, at, m, gl, gr, 1); }
+static __attribute__((noinline)) u32 run_adpcm(int c, Chan *ch, u32 at, u32 m, s32 gl, s32 gr) { return run_core(c, ch, at, m, gl, gr, 2); }
+
+/* up to m samples of the lazy step (channel_step_lazy): in one go when they pass no loop end, no first LSA, no release
+ * and no stream block's stale entry, else one at a time */
+static u32 run_lazy(int c, Chan *ch, u32 m) {
+    Lazy *z = &g_lz[c];
+    const u32 r0 = ch_reg(c, 0x00), sa = ((r0 & 0x7F) << 16) | ch_reg(c, 0x04), lsa = ch_reg(c, 0x08), lea = ch_reg(c, 0x0C);
+    const u32 step = chan_pitch_step(c);
+    const int loop = (r0 >> 9) & 1;
+    if (ch->sgc != 3 && !g_env[c].speed && step <= (32u << 16) && !g_rg_mute[c] && g_rg_gain[c] == 64) {
+        const u32 f = ch->frac + step * m, adv = f >> 16, np = ch->pos + adv; /* (at most 64 x 32 x 65536 + 65535) */
+        int plain = !(np >= lea && (lea || !loop)) && !(ch->pos < lsa && np >= lsa && !ch->loop_saved);
+        const u32 b0 = (sa + (ch->pos >> 1)) >> 5, b1 = (sa + ((ch->pos + ((ch->frac + step * (m - 1)) >> 16)) >> 1)) >> 5;
+        if (plain && g_aica_rt)
+            for (u32 b = b0; b <= b1; b++) { /* every block between is entered: a sample moves half a block at most */
+                const u8 g = g_rg[b & ((ARAM_SIZE >> 5) - 1)];
+                if ((g & 3) == 2 && g >= 4) plain = 0;
+            }
+        if (plain) {
+            if (!(g_lz_on >> c & 1)) { g_lz_on |= 1ull << c; z->n = 0; z->wrap = 0; z->pos = ch->pos; }
+            if (g_aica_rt)
+                for (u32 b = b0; b <= b1; b++) {
+                    const u32 k = b & ((ARAM_SIZE >> 5) - 1);
+                    if (g_rg_cur[c] != k + 1) rg_enter(c, k);
+                }
+            ch->frac = f & 0xFFFF;
+            if (adv) { ch->nx_ok = 0; ch->pk_ok = 0; }
+            ch->pos = np;
+            z->n += adv;
+            if (UNLIKELY(z->n >= LZ_CAP)) lz_pay(c);
+            return m;
+        }
+    }
+    u32 i = 0;
+    while (i < m && ch->active) { channel_step_lazy(c); i++; }
+    return i;
+}
+
+/* channel c from the sample it has done to sample n of this piece */
+static __attribute__((noinline)) u32 run_chan(int c, const u32 n) {
+    Chan *ch = &g_ch[c];
+    Env *v = &g_env[c];
+    const u32 at0 = g_run_at[c], fmt = (ch_reg(c, 0x00) >> 7) & 3;
+    const u32 sends = ch_reg(c, 0x24), dl = (sends >> 8) & 15, dipan = sends & 31, pan = dipan & 15;
+    const u32 att = ((ch_reg(c, 0x28) >> 8) & 0xFF) + (15 - dl) * 8;
+    u32 at = at0;
+    g_run_at[c] = (u8)n;
+    /* unheard at level l in phase p, and then until the next key-on (mix_sample's quiet test; the level only rises
+     * outside the attack) */
+#define RUN_QUIET(l, p) (!g_run_mix || !dl || ((p) != ENV_ATTACK && ((l) >= ENV_SILENT || att * 4 + (l) >= 961u)))
+#define RUN_LAZY(l, p) (fmt == 2 && (l) >= ENV_SILENT && (p) != ENV_ATTACK)
+    while (at < n) {
+        const int quiet = RUN_QUIET(v->lvl, v->phase), lazy = quiet && RUN_LAZY(v->lvl, v->phase);
+        u32 m = n - at, d;
+        if (lazy) {
+            d = run_lazy(c, ch, m);
+            g_stats.lazy_samples += d;
+        } else {
+            if (UNLIKELY(g_lz_on >> c & 1)) lz_off(c); /* (cannot happen before a key-on: kept for safety) */
+            const Env v0 = *v;
+            if (v->speed) {
+                /* The envelope steps at the end of a sample and the sample is heard at the new level. So a stretch
+                 * begins with a step and goes on while no further step comes due. */
+                env_step(c, v);
+                if (RUN_QUIET(v->lvl, v->phase) != quiet || (quiet && RUN_LAZY(v->lvl, v->phase))) m = 1;
+                else if (v->speed) {
+                    const u32 k = (0x7FFF - v->acc) / v->speed + (u32)AICA_PLANT(25);
+                    if (m > k + 1) m = k + 1;
+                    v->acc += (m - 1) * v->speed;
+                }
+            }
+            s32 g = 0, gp = 0;
+            const u32 lv = v->lvl;
+            if (!quiet && lv < ENV_SILENT) {
+                if (LIKELY(!lv)) {
+                    g = att_gain(att);
+                    gp = pan == 15 ? 0 : att_gain(att + pan * 8);
+                } else {
+                    g = att_gain4(att * 4 + lv);
+                    gp = pan == 15 ? 0 : att_gain4((att + pan * 8) * 4 + lv);
+                }
+            }
+            const s32 gl = (dipan & 16) ? g : gp, gr = (dipan & 16) ? gp : g;
+            d = fmt >= 2 ? run_adpcm(c, ch, at, m, gl, gr) : fmt ? run_pcm8(c, ch, at, m, gl, gr) : run_pcm16(c, ch, at, m, gl, gr);
+            if (!ch->active && v0.speed) { /* it ended in sample d, which takes no envelope step */
+                *v = v0;
+                if (d > 1) { env_step(c, v); v->acc += (d - 2) * v->speed; }
+            }
+        }
+        if (quiet) g_stats.quiet_samples += d;
+        at += d;
+        if (!ch->active) break;
+    }
+#undef RUN_QUIET
+#undef RUN_LAZY
+    g_stats.channel_samples += at - at0;
+    g_stats.runs++;
+    return at;
+}
+
+static void run_sync(int c) {
+    if ((g_active >> c & 1) && g_run_at[c] < g_run_n) run_chan(c, g_run_n);
+}
+static void run_sync_all(void) {
+    for (u64 m = g_active; m; m &= m - 1) run_sync(__builtin_ctzll(m));
+}
+
+/* before a register write inside a piece */
+static void run_before_write(u32 off, u32 v, u32 mask) {
+    const u32 old = reg16(off);
+    if (!(off & 0x7F) && (v & mask & 0x8000)) { if (!AICA_PLANT(26)) run_sync_all(); } /* KYONEX looks at every slot */
+    else if ((!(off & 0x7F) || ((old & ~mask) | (v & mask)) != old) && !AICA_PLANT(27)) run_sync((int)(off >> 7));
+}
+
+/* 0x2800 got value v: the piece's samples from the present one on */
+static void run_common(u32 v) {
+    const u64 from = ~0ull << (AICA_PLANT(31) ? 0 : g_run_n);
+    g_run_mono = (v & MONO_BIT) ? g_run_mono | from : g_run_mono & ~from;
+}
+
+/* a piece of n samples: 1 when its channels go in runs (the caller then counts g_run_n and ends with run_end) */
+static int run_begin(u32 n) {
+    if (g_aica_quiet < 4 || n > RUN_MAX) return 0;
+#ifndef __3DS__
+    if (g_aica_stream_check) return 0; /* its records are by sample */
+#endif
+    g_run_mix = g_aica_mix || g_state_extra;
+    g_run_mono = (reg16(0x2800) & MONO_BIT) ? ~0ull : 0;
+    memset(g_run_at, 0, sizeof g_run_at);
+    memset(g_run_l, 0, n * sizeof g_run_l[0]);
+    memset(g_run_r, 0, n * sizeof g_run_r[0]);
+    return 1;
+}
+
+/* the piece's sums into the ring as in mix_sample, published once; mono (a constant at each call) for all of them */
+static inline void run_out(u32 n, int mono) {
+    u32 w = g_ring_w, rd = __atomic_load_n(&g_ring_r, __ATOMIC_ACQUIRE);
+    for (u32 i = 0; i < n; i++) {
+        s32 l = g_run_l[i], r = g_run_r[i];
+        if (mono) l = r = mono_of(l, r); /* (one side is then left to clip) */
+        clip_hash(&l, &r);
+        const u32 next = (w + 1) % AUDIO_RING;
+        if (next == rd) { g_aica_ring_drops++; continue; }
+        g_ring[w * 2] = (s16)l;
+        g_ring[w * 2 + 1] = (s16)r;
+        w = next;
+    }
+    __atomic_store_n(&g_ring_w, w, __ATOMIC_RELEASE);
+}
+static void run_end(void) {
+    const u32 n = g_run_n;
+    u32 active = 0;
+    for (u64 m = g_active; m; m &= m - 1) {
+        const int c = __builtin_ctzll(m);
+        if (g_run_at[c] < n) active += run_chan(c, n) == n;
+    }
+    g_run_n = 0;
+    g_stats.active_channels = active;
+    if (!g_run_mix) return;
+    const u64 all = n < 64 ? (1ull << n) - 1 : ~0ull, mono = AICA_PLANT(28) ? 0 : g_run_mono & all;
+    if (LIKELY(!mono)) run_out(n, 0);
+    else if (mono == all) run_out(n, 1);
+    else { /* switched inside the piece */
+        for (u32 i = 0; i < n; i++)
+            if (mono >> i & 1) g_run_l[i] = g_run_r[i] = mono_of(g_run_l[i], g_run_r[i]);
+        run_out(n, 0);
+    }
+}
+#else
+static void run_sync(int c) { (void)c; }
+static void run_sync_all(void) {}
+static inline void run_before_write(u32 off, u32 v, u32 mask) { (void)off; (void)v; (void)mask; }
+static inline void run_common(u32 v) { (void)v; }
+#endif
 
 /* ---- timers ---------------------------------------------------------------------------- */
 
@@ -1110,6 +1537,7 @@ static u32 reg_read(u32 off) {
     case 0x2810: {
         int s = (reg16(0x280C) >> 8) & 63;
         Chan *ch = &g_ch[s];
+        if (g_run_n && !AICA_PLANT(21)) run_sync(s);
         u32 eg = ch->active ? (ch->eg >> 12) << 3 : 0x1FFF;
         u32 v = ((u32)ch->lp << 15) | ((u32)(ch->sgc & 3) << 13) | (eg & 0x1FFF);
         ch->lp = 0;
@@ -1117,17 +1545,22 @@ static u32 reg_read(u32 off) {
     }
     case 0x2814: {
         int s = (reg16(0x280C) >> 8) & 63;
+        if (g_run_n && !AICA_PLANT(22)) run_sync(s);
         return g_ch[s].pos & 0xFFFF;
     }
     case 0x28A0: return g_scipd;
     case 0x28B8: return g_mcipd;
     case 0x2D00: return arm_level();
-    default: return reg16(off);
+    default:
+        /* KYONB: a one-shot's end clears it */
+        if (g_run_n && off < 0x2000 && !(off & 0x7F) && !AICA_PLANT(23)) run_sync((int)(off >> 7));
+        return reg16(off);
     }
 }
 
 static void reg_write(u32 off, u32 v, u32 mask) {
     off &= 0x7FFE;
+    if (g_run_n && off < 0x2000) run_before_write(off, v, mask);
     u32 old = reg16(off);
     u32 nv = (old & ~mask) | (v & mask);
     /* a lazy channel's owed decoding reads SA and LSA as they were (and its lazy step the format, loop bit and LEA):
@@ -1155,6 +1588,10 @@ static void reg_write(u32 off, u32 v, u32 mask) {
         return;
     }
     case 0x2D04: update_irqs(); return; /* M: interrupt acknowledge */
+    case 0x2800: /* MONO, DAC18B, MVOL */
+        nv = common_write(nv);
+        run_common(nv);
+        break;
     default: break;
     }
     set16(off, nv);
@@ -1249,6 +1686,8 @@ void aica_reset(void) {
     memset(g_lz, 0, sizeof(g_lz));
     g_lz_on = 0;
     g_active = 0;
+    g_run_n = 0;
+    g_start_mono = 0;
     /* Idle slots sit in release at full attenuation, as on hardware (MAME and
      * flycast start every slot in release). The slot monitor reported SGC 0
      * (attack) for never-keyed channels, and the driver's voice allocator
@@ -1461,12 +1900,13 @@ void aica_post(u32 sh4_cycles) {
 
 /* An SH-4 store to sound RAM, exactly as single-threaded mem.c does it. */
 static void aram_store(u32 off, u32 v, u32 size) {
+    if (UNLIKELY(g_run_n)) run_sync_all(); /* (never inside a piece today: the stores are applied between them) */
     if (UNLIKELY(g_lz_on) && !AICA_PLANT(12)) lz_store(off, size);
     g_arm_wake = 1;
     if (off < g_arm7_code_end) g_arm7_recheck = 1;
     memcpy(g_aram + off, &v, size);
 #if AICA_RT
-    if (UNLIKELY(g_aica_rt)) g_rg[(off & (ARAM_SIZE - 1)) >> 5] |= 1; /* the stream mute: new data */
+    if (UNLIKELY(g_aica_rt) && !AICA_PLANT(56)) g_rg[(off & (ARAM_SIZE - 1)) >> 5] |= 1; /* the stream mute: new data */
 #endif
 #ifndef __3DS__
     if (UNLIKELY(g_aica_stream_check)) stream_store(off);
@@ -1497,6 +1937,7 @@ u32 g_aica_bulk_n, g_aica_bulk_fall;
 u64 g_aica_bulk_bytes;
 
 static void aram_store_bulk(u32 off, const u8 *src, u32 n) {
+    if (UNLIKELY(g_run_n)) run_sync_all(); /* as aram_store */
     if (UNLIKELY(g_lz_on) && !AICA_PLANT(13)) lz_store(off, n);
     g_arm_wake = 1;
     if (off < g_arm7_code_end) g_arm7_recheck = 1;
@@ -1794,7 +2235,11 @@ void aica_rt_set(int on) {
         g_snap[0].rseq = 0;
         memcpy(g_snap[0].b, g_aram + RT_WIN_LO, RT_WIN_N);
         memset(g_rg, 0, sizeof(g_rg));
+        memset(g_rg_ring, 0, sizeof(g_rg_ring));
         memset(g_rg_cur, 0, sizeof(g_rg_cur));
+        memset(g_rg_fed, 0, sizeof(g_rg_fed));
+        memset(g_rg_fed0, 0, sizeof(g_rg_fed0));
+        memset(g_rg_lap, 0, sizeof(g_rg_lap));
         memset(g_rg_mute, 0, sizeof(g_rg_mute));
         memset(g_rg_gain, 64, sizeof(g_rg_gain));
         g_aica_rt = 1;
@@ -1828,13 +2273,16 @@ u32 aica_rt_produce(u32 n) {
         const u32 t0 = g_rt_ticks ? g_rt_ticks() : 0;
         rt_drain();
         g_defer_irq = g_aica_threaded; /* on the worker, Holly is the SH-4 thread's: aica_post takes the request */
+        const int runs = run_begin(k);
         for (u32 i = 0; i < k; i++) {
             arm7_run(&g_arm, ARM_PER_SAMPLE);
-            mix_sample();
+            if (runs) g_run_n++; /* the channels owe this sample: run_end, or a register access that would see it */
+            else mix_sample();
             timers_step();
             irq_raise(1u << 10); /* sample interval */
             g_stats.samples++;
         }
+        if (runs) run_end();
         g_defer_irq = 0;
         g_stats.arm_instructions = g_arm.instructions;
         rt_publish();
@@ -1875,6 +2323,14 @@ static void rt_stop_producer(void) {
     if (g_kick) g_kick();
 }
 
+/* The worker's next piece: every sample it made. What was not mixed (g_aica_mix 0, config mix=0) goes out as silence: the
+ * queue's depth alone paces the clock, and with nothing in it the sound side would run as fast as the core can. */
+static u32 rt_piece(s16 *buf, u32 want) {
+    const u32 made = aica_rt_produce(want), n = aica_pop_audio(buf, made);
+    if (n < made) memset(buf + n * 2, 0, (made - n) * 2 * sizeof buf[0]);
+    return made;
+}
+
 void aica_rt_worker(const AicaRtOut *o, u32 target, u32 chunk, u32 hold_us) {
     static s16 buf[2048 * 2];
     if (chunk > 2048) chunk = 2048;
@@ -1892,7 +2348,7 @@ void aica_rt_worker(const AicaRtOut *o, u32 target, u32 chunk, u32 hold_us) {
         int stale = now - t_beat > hold_us; /* the SH-4 has not let time pass for hold_us: a stall (a disc load) */
         if (stale && !held) {
             /* hold the clock: a short last piece that fades out, then nothing until the SH-4 goes on */
-            u32 n = aica_pop_audio(buf, aica_rt_produce(tail));
+            u32 n = rt_piece(buf, tail);
             if (n) o->put(buf, n, AICA_RT_PUT_END);
             held = 1;
             start = AICA_RT_PUT_RESUME;
@@ -1905,7 +2361,7 @@ void aica_rt_worker(const AicaRtOut *o, u32 target, u32 chunk, u32 hold_us) {
             o->idle();
             continue;
         }
-        u32 n = aica_pop_audio(buf, aica_rt_produce(chunk));
+        u32 n = rt_piece(buf, chunk);
         if (n) {
             o->put(buf, n, start);
             if (start) g_aica_rt_wstats.starts++;

@@ -50,6 +50,10 @@ int gd_iso_find(u32 dl, u32 ds, const char *name, u32 *lba, u32 *size, int *is_d
     return 0;
 }
 size_t gd_iso_name_len(const char *en, size_t nl) { (void)en; return nl; }
+int gd_holds(u32 fad, u32 bytes) { (void)fad, (void)bytes; return 1; } /* a whole copy: tests/disc_whole_check.c has the others */
+int gd_unwritten(u32 fad, u32 sectors) { (void)fad, (void)sectors; return 0; }
+u32 gd_track_sectors(u32 fad) { (void)fad; return 0; }
+int gd_open(const char *gdi_path) { (void)gdi_path; return 0; }
 void gd_quiet(int on) { (void)on; }
 
 /* ---- the check ---- */

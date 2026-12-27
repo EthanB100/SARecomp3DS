@@ -1,5 +1,109 @@
 # Changelog
 
+## 0.5.1 - 2026-12-27
+
+Played on a New 3DS XL before the release, for about 35 minutes: 19 acts of 10 stages, many of them only for a few
+seconds, the fight with Chaos 4 and the adventure fields. That was before the last two film fixes ("Two more ways" below)
+were in it; nothing else has changed since. With them in it, the opening film was watched to its end and skipped with
+START, and a few more minutes were played, in Twinkle Park as Amy and in Hot Shelter as Gamma. Not yet confirmed on a
+console: the second try of the update check, the update page's longer list, the two pages about the disc copy, a full SD
+card or one that fails, the closed film freezes, the line in the Chao Race's menu, the blue bars, the stick while the game
+saves, Gamma's icon, Reset rings at any boss but Chaos 4, the sky in Ice Cap 2, the coloured light in any place but Ice
+Cap 3 and the brighter red. These were checked on the PC, some of them in an emulator too. Nobody has updated from 0.5.0
+to this version yet; Update now itself has worked on a console.
+
+**Fixed**
+
+- **Choosing "Sound Output" in the game's own Options no longer freezes the game.** Mono really plays both sides together
+  now, in the game and in its films, and your choice is still there the next time you play.
+- **Buttons and the stick work while the game saves.** While "NOW SAVING" showed, the game could miss your presses, or
+  keep running after you had let go of the stick. On the console START worked from about the middle of "NOW SAVING" on.
+- **Sounds no longer go missing after many stages.** After 16 or more stage loads without closing the game, some sounds,
+  such as Sonic's jump and Spin Dash, were heard once in each stage and then no more, until you started the game again.
+- **The sound keeps up in Twinkle Park's kart section** when a kart scrapes along a barrier, and near the end of Speed
+  Highway 1. Before, it could crackle in both places.
+- **The update check tries a second time** before it says "Could not check for updates", if the network broke off before
+  GitHub had answered.
+- **The bars behind the names in the game's menus are blue, as on the Dreamcast:** in Options, Sound Test, Emblem Results
+  and Trial Action Stage, and the four fields on Select a file. Before, they were black. The selected song's bar in Sound
+  Test is red.
+- **The game tells you when the copy of your disc on the SD card is not complete,** for example because copying broke off:
+  a page at the start says so and what to do. Before, the game stood still a few seconds after the start, without a word,
+  or single stages were broken. It finds files that are cut off or missing at the end of the copy, not every kind of
+  damage. Your save is not touched. Such a copy may have started in 0.5.0; now the game starts again once the copy is
+  whole.
+- **The page "The game could not be prepared on this console" also asks whether your disc is modified,** and says what to
+  do then: start once with the unmodified disc. Before, it left you to think that the console was at fault.
+- **A full SD card no longer holds the game up when the session log is on.** Before, the game stood still once for about
+  2 seconds; from then on START skipped no scene and no film, and "Keep game speed" no longer reacted to the game's pace,
+  until you closed the game. While "Bug-report recording" is on too, the game still waits for its log. On your own save
+  START may still skip nothing until the card has room again: the save is copied first, and the copy takes 128 KB.
+- **If the SD card fails once while the game reads your disc copy, the game asks again.** Before, it went on without the
+  piece it had asked for.
+- **Two ways in which a film could have frozen the game are closed,** one of them right after START. Both would have
+  been very rare. Nobody has reported them; they turned up while the code was being checked.
+- **Opening Luma's own menu while the game shows 3D no longer switches 3D off.** If you opened it for more than two
+  seconds just while the game waited for the graphics chip, the game took the chip for frozen, and 3D stayed off until
+  the next version. Nobody has reported it; it turned up while the code was being checked.
+- **Two more ways in which a film could stand still for good are closed.** When a film's next picture does not come and
+  nobody has begun to make it, the game now makes it itself after about a fiftieth of a second. And the game can no longer
+  wait for a picture that it never asked for. The opening film stopped for good once on a console, in one of the project's
+  own tests; it is not known which of the two it was, or whether it was one of them.
+- **A warp that you choose while the Chao Race's own menu is open names the right reason for waiting:** "Warp goes when you
+  can move again". Before, the bottom screen said that it waited "for the results to end". As before, it goes when you
+  leave that menu with BACK.
+- **The progress bar on the bottom screen shows where Amy and Gamma are also with the HUD on the top screen or off.**
+  Their icon was missing on the bar then. Sonic's and Tails' was there already. If you switch the bar off in the
+  middle of a stage, their picture now goes with it.
+
+**New**
+
+- **3D in the game's menus.** With the 3D slider up, the title screen, the menus behind it and the character select now
+  have depth. The pause box, the results and GAME OVER stay flat. Known fault: on the title screen the logo's shadow does
+  not fit the logo. It looks flat, or much deeper than the logo.
+- **Stronger 3D**, a switch in Settings > Picture. It makes the 3D 1.4 times as deep and can strain your eyes more, so it
+  is Off unless you turn it on. Sky Chase stays flat.
+- **Reset rings at bosses**, a switch in Settings > Game. On, you start every boss with 0 rings, and those you brought are
+  gone; only Super Sonic still gets his 50 against Perfect Chaos. It is Off unless you turn it on.
+- **The update page can show a longer list of what is new:** choose "What's new" there. You will see it at the next update,
+  because the version you have draws that page.
+
+**Looks different**
+
+- **The sky in Ice Cap 2 has its colours,** dark blue above and violet and pink below, as on the Dreamcast. Before, it
+  was dark blue all over. You see it only where the camera looks past the mountain.
+- **Light and gloss on surfaces have their colours.** Before, they were grey: the blue moonlight in Big's opening scene,
+  the sheen on the snow in Ice Cap 2 and 3 and the green light inside the Egg Carrier, among other places such as Egg
+  Viper, E-101 Beta and Hot Shelter 1.
+- **Some distant surfaces look calmer**, such as the trees and banks around Chaos 4 and the far water in Windy Valley 1. A
+  few lose fine detail with it: the far wire mesh in Windy Valley 3, and the emblem on a table in Casinopolis. If you
+  would rather see every texture in full, set Distant textures (Settings > Picture) to Sharp and start the game again;
+  distant surfaces shimmer more then. `mipmake=0` in `config.txt` brings the old look back.
+- **Error texts on the black pages are a brighter red,** easier to read.
+
+**Faster**
+
+- **The breaking glass at the end of Speed Highway 2.** On a New 3DS XL the slowest second of the whole stage now has
+  28.5 pictures, with 3D on (30 is full speed). A test version of 0.5.0 fell to 19 to 21 when the glass broke, without
+  3D.
+- **Chaos 4.** As Sonic it averaged 28.1 pictures a second in 3D and 29.5 without; in 0.5.0 it was 19.4 and 25.6. As
+  Tails it is slower: 23.8 and 25.3. These are single fights on a New 3DS XL, and no two fights are the same.
+
+**Faster, by a calculation**
+
+- **E-101 mkII, Chaos 4 and the Chao Garden in Station Square should hardly get slower any more the longer you play.** The
+  game adds its main light to a list again after every death and at every place you enter, until the list's 32 lines are
+  full; only going from one part of the Mystic Ruins to another, or from one part of the Past to another, adds nothing.
+  It then worked the light out as often for each figure it lit. Now it is worked out once and only added up as often.
+  The picture stays the same. After some thirty such places this saves about 1.9, 1.6 and 2.5 thousandths of a second a
+  picture in these three, 0.7 in Sky Deck 3 as Knuckles and 0.1 in Final Egg 2; just after starting the game it is about
+  0.2 in the first three and less than 0.1 in the other two. These times are worked out, not measured on a console.
+- The title screen is the one place known to go the other way: by a count of the program's steps each of its pictures takes
+  about 0.4 thousandths of a second longer than in 0.5.0.
+
+**Coming from 0.5.0:** choose Update now when the game offers it, or install the new CIA over your game. Your saves and
+settings stay.
+
 ## 0.5.0 - 2026-12-25
 
 Less work for the same game, one game for flat and 3D, and updates from the game itself. Install it over 0.2.0: your

@@ -23,7 +23,9 @@ With the log on, each start writes `log.txt` and keeps the previous one as `log_
 It never holds your name, friend code, serial number, MAC address, Mii, language, country or Wi-Fi settings: the app
 never reads them. For the update check the app asks the system only whether the console is online, and the log's
 `update:` lines record the app's version and the check's result (up to date, newer, offline, no answer and the like,
-with its time). For Update now the app also reads the battery level, whether the charger is in and the SD card's free
+with its time). Each attempt of the check has a line of its own (`update: try 1`, and `try 2` when the network ended the
+first): how it ended, and the times until the name was found, the connection made, its handshake done and the first byte
+there. For Update now the app also reads the battery level, whether the charger is in and the SD card's free
 space, and the `update: install` lines record them with the file's size, the start of its SHA-256, the HTTP status
 and the host a download was sent on to, or refused to be sent on to: a GitHub host or, on a network that answers in
 GitHub's place (a Wi-Fi sign-in page, for example), that page's host name. Each request of the download has a line of

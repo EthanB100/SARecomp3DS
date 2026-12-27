@@ -19,7 +19,7 @@ pass, and assembles with `--fatal-warnings`. `COLDSPLIT=0` turns it off.
   Anything not understood leaves the function as GCC wrote it.
 
 With counts from the game ([code-order.md](code-order.md)) the same script puts every function that ran in the counted
-order, the hand-written ones too; the rules above then hold only for generated functions without counts.
+order, the project's own ones too; the rules above then hold only for generated functions without counts.
 
 ## Invariant
 

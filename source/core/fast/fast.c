@@ -20,13 +20,18 @@ typedef int fast_unused_in_exact_3ds; /* the exact engine's 3DS builds (no longe
 int g_fast, g_fast_switch, g_fast_aica_line;
 int g_fast_proven = 1;
 #ifndef __3DS__
-int g_fast_ovl_off;
+int g_fast_ovl_off, g_fast_yields_all;
 #endif
 #ifndef __3DS__
 u64 g_fast_sample_lo, g_fast_sample_hi; /* host diagnosis: SA_FAST_SAMPLE=a-b (samples, trace lines) */
 #endif
 FastStats g_fast_stats;
 u64 (*g_fast_clock_ms)(void);
+#ifdef __3DS__
+#define WD_TIME "wall time" /* what that clock counts */
+#else
+#define WD_TIME "processor time" /* host/threadtime.h */
+#endif
 u32 g_fast_watchdog_ms = 250;
 u8 g_fast_head_filter[8192];
 
@@ -570,7 +575,7 @@ static void field_ended(Sh4 *c) {
         if (g_field_t0 && t > g_field_t0 && t - g_field_t0 > g_fast_watchdog_ms && !g_wd_logged) {
             g_fast_stats.watchdog++;
             if (g_logs++ < 200)
-                dc_log("fast: watchdog: field %u took %u ms of wall time (pc %08X pr %08X)\n", (unsigned)dc_stats()->frames,
+                dc_log("fast: watchdog: field %u took %u ms of " WD_TIME " (pc %08X pr %08X)\n", (unsigned)dc_stats()->frames,
                        (unsigned)(t - g_field_t0), c->pc, c->pr);
         }
         g_field_t0 = 0;
@@ -589,7 +594,7 @@ static void watchdog_check(Sh4 *c) {
         g_wd_logged = 1;
         g_fast_stats.watchdog++;
         if (g_logs++ < 200)
-            dc_log("fast: watchdog: field %u has run %u ms of wall time: pc %08X pr %08X (logged only)\n",
+            dc_log("fast: watchdog: field %u has run %u ms of " WD_TIME ": pc %08X pr %08X (logged only)\n",
                    (unsigned)dc_stats()->frames, (unsigned)(t - g_field_t0), c->pc, c->pr);
     }
 }
@@ -664,7 +669,7 @@ static void yield_here(Sh4 *c) {
     int cont = fl >= last_field && fl <= last_field + 4;
     last_field = fl;
     if (!cont) { stretch0 = fl; stretch_logged = 0; }
-    if (gp ? g_logs_gp++ < 200 : !cont && g_logs++ < 200)
+    if (g_fast_yields_all || (gp ? g_logs_gp++ < 200 : !cont && g_logs++ < 200))
         dc_log("fast: %syield at %08X pr %08X: %llu instructions without a wait, one field passes there (field %u, %s)\n",
                gp ? "YIELD IN GAMEPLAY: " : "", c->pc, c->pr, (unsigned long long)g_run_ins, (unsigned)dc_stats()->frames,
                nm);

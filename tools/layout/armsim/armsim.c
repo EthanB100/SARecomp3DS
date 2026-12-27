@@ -304,9 +304,11 @@ int main(int argc, char **argv) {
     call("sh4_init_tables", 0);
     if (!call("mem_init_keep", 1)) { fprintf(stderr, "armsim: mem_init_keep failed\n"); return 2; }
     call("hw_reset_defaults", 0);
+    /* the switches as the app sets them for a player without a config.txt (tests/run.sh order_tools compares the two); a name that this program
+     * does not have is passed over */
     static const struct { const char *n; u32 v; } on[] = {{"g_ta_tsort", 2}, {"g_ta_tlocal", 2}, {"g_cwi_on", 1}, {"g_aica_bulk", 1}, {"g_ta_pld", 1}, {"g_clinks_on", 1},
-        {"g_drawglue", 1}, {"g_trifar_on", 1}, {"g_ta_stripjob", 0}, {"g_ta_defer", 1}, {"g_ta_job_deferred", 1}, {"g_recomp_func_enabled", 1}, {"g_whole_on", 0},
-        {"g_whole_floor", 0x30001000u}}; /* what whole_host_stack() sets in the app: without it no whole function calls another */
+        {"g_drawglue", 1}, {"g_trifar_on", 1}, {"g_ta_stripjob", 0}, {"g_ta_defer", 1}, {"g_ta_job_deferred", 1}, {"g_recomp_func_enabled", 1}, {"g_whole_on", 1},
+        {"g_hidden_on", 1}, {"g_offscreen", 7}, {"g_whole_floor", 0x30001000u}}; /* what whole_host_stack() sets in the app: without it no whole function calls another */
     for (u32 k = 0; k < sizeof on / sizeof *on; k++) setv(on[k].n, on[k].v);
     call("recomp_rl_set", 1);
     for (int k = 0; k < nset; k++) { char *v = strchr(set[k], '='); *v = 0; po32(sym(set[k]), (u32)strtol(v + 1, NULL, 0)); }

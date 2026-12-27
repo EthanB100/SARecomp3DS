@@ -875,7 +875,7 @@ static NATIVE_NOINLINE int tx_ram_fused(Sh4 *restrict c, s32 *restrict pleft, u3
  * The model's draw has set g_nj_out.on. Taken where the fused form would take the strips (tx_fuse_ok or tx_env_fuse_ok held
  * for this call; a strip fits what is left of the slice, its lists lie in main RAM, its addresses below the FIFO's end), and
  * with the lists clear of the counter, whose stores are put together into one. Returns 0 with nothing changed when the first
- * strip does not qualify, else what tx_fused does. NJ_PLANT(50..53): tests/offscreen_check.c's faults. */
+ * strip does not qualify, else what tx_fused does. NJ_PLANT(50..53, 57..59): tests/offscreen_check.c's faults. */
 #if DG_BUILD
 static NATIVE_NOINLINE void tx_out_depth(const u8 *pv, const u8 *pi, u32 n) {
     for (u32 k = 0; k < n; k++) ta_z_add(ram_rdw(pv + 16 * ram_rds(pi + 2u * k) + 8));
@@ -888,7 +888,7 @@ static NATIVE_NOINLINE int tx_out(Sh4 *restrict c, s32 *restrict pleft, u32 gen,
     u8 *const g = MEM_RAM_PTR(c->gbr + 68u);
     const u32 fixed = ram_rdw(g + 16), cnt0 = ram_rdw(g), co = (u32)(g - g_ram_arr), a0 = r[14];
     const u32 io0 = r[8] & (RAM_SIZE - 1), uo0 = r[1] & (RAM_SIZE - 1);
-    const u32 ilim = io0 < co + 4u ? co : RAM_SIZE, ulim = env || uo0 >= co + 4u ? RAM_SIZE : co, up = env ? 0 : 4;
+    const u32 ilim = io0 < co + 4u && !NJ_PLANT(57) ? co : RAM_SIZE, ulim = env || uo0 >= co + 4u ? RAM_SIZE : co, up = env ? 0 : 4;
     if (!MEM_RAM(r[8]) || !MEM_RAM(r[1]) || ((r[8] | r[1]) & 1u) || (a0 & 31u) || (a0 & 0xFC000000u) != 0xE0000000u ||
         (a0 & 0x01FFFFFFu) >= 0x00800000u) return 0;
     const u32 room = (0x00800000u - (a0 & 0x01FFFFFFu)) >> 5;       /* vertices */
@@ -920,7 +920,7 @@ static NATIVE_NOINLINE int tx_out(Sh4 *restrict c, s32 *restrict pleft, u32 gen,
     if (ns == 0) return 0;
     g_nj_out.tris += nv - 2u * ns;
     u32 w[2][8];
-    ram_wrw(g, cnt0 - ns + 1u);                                     /* the counter as the last strip's reads find it */
+    if (!NJ_PLANT(58)) ram_wrw(g, cnt0 - ns + 1u);                  /* the counter as the last strip's reads find it */
     if (!env) {
         s16 uv[2] = {0, 0};
         txf_strip(w[0], g_ram_arr + sp, g_ram_arr + uo0 + 4u * (nv - n), pv, pc, c->fr[11], n - 2u, n, uv);
@@ -948,7 +948,7 @@ static NATIVE_NOINLINE int tx_out(Sh4 *restrict c, s32 *restrict pleft, u32 gen,
     SET_T(c, cnt == 0);
     r[8] += io - io0;
     r[11] = 0xF0000000u;
-    r[12] = 0;
+    if (!NJ_PLANT(59)) r[12] = 0;
     r[14] = r14;
     *pleft = left;
     return 1;
@@ -2165,7 +2165,7 @@ static NATIVE_NOINLINE u32 cw_run(Sh4 *restrict c, s32 *restrict pleft, u32 gen,
 #define CL_REC_N (3 * 40 + 4 * 40)
 #if DG_BUILD
 #define NC_ALL_OUT g_nj_out.on      /* the model lies outside the picture (offscreen.h) */
-#define NC_SOME_OUT ((g_offscreen & NJO_CUT) && g_ta_640)
+#define NC_SOME_OUT ((g_offscreen & NJO_CUT) && (g_ta_640 || NJ_PLANT(56)))
 #else
 #define NC_ALL_OUT 0
 #define NC_SOME_OUT 0

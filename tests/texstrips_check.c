@@ -39,7 +39,7 @@ u32 g_sq[16];
 u32 g_p4[256][64];
 Sh4 g_cpu;
 OpFn g_ops[65536];
-int g_nj_draw, g_nj_clip, g_nj_lt_ok, g_offscreen;
+int g_nj_draw, g_nj_clip, g_nj_lt_ok, g_offscreen, g_off_wide;
 NjOut g_nj_out;
 u64 g_rl_hits[3];
 int (*g_rl_hook)(Sh4 *c, const struct Sh4RetLink *e);

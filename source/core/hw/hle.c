@@ -8,6 +8,7 @@
 #include "core/census.h"
 #include "core/hw/mem.h"
 #include "core/hw/dc_hw.h"
+#include "core/hw/flash_settings.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,7 @@ typedef struct {
     u32 ctrl;         /* 4 = data, 0 = audio */
     u32 sector_size;
     u32 sectors;
+    u32 bytes;        /* the track file's length */
     FILE *f;          /* the SH-4 thread's handle */
     FILE *wf;         /* the read-ahead worker's own handle (gd_async_open) */
     char path[800];
@@ -183,7 +185,7 @@ int gd_open(const char *gdi_path) {
         memcpy(t->path, full, sizeof t->path);
         t->wf = NULL;
         t->f = fopen(full, "rb");
-        t->sectors = 0;
+        t->sectors = t->bytes = 0;
         if (t->f) {
             /* Unbuffered: gd_read_sectors reads whole sector runs, each one
              * file-system call (stdio's 1 KB buffer made it 2-3 per sector). */
@@ -196,6 +198,7 @@ int gd_open(const char *gdi_path) {
                 break;
             }
             t->sectors = (u32)(sz / (long)ssize);
+            t->bytes = (u32)sz;
             fseek(t->f, 0, SEEK_SET);
         } else {
             dc_log("gdi: cannot open %s\n", full);
@@ -222,6 +225,41 @@ static GdTrack *gd_track_for(u32 fad) {
     for (int i = 0; i < g_ntracks; i++)
         if (g_tracks[i].fad <= fad && (!best || g_tracks[i].fad > best->fad)) best = &g_tracks[i];
     return best;
+}
+
+/* Is the copy of the disc whole? (gameid.c; hle.h) */
+u32 gd_track_sectors(u32 fad) {
+    const GdTrack *t = gd_track_for(fad);
+    return t && t->f ? t->sectors : 0;
+}
+
+int gd_holds(u32 fad, u32 bytes) {
+    for (u32 left = bytes / 2048 + (bytes % 2048 != 0); left;) {
+        const GdTrack *t = gd_track_for(fad);
+        if (!t || !t->f) return 0;
+        u32 n = left;
+        for (int i = 0; i < g_ntracks; i++) /* up to where the next track starts */
+            if (g_tracks[i].fad > fad && g_tracks[i].fad - fad < n) n = g_tracks[i].fad - fad;
+        /* to the byte: a track file that ends inside its last sector may still hold all of the file's bytes */
+        const u32 last = n == left && bytes % 2048 ? bytes % 2048 : 2048;
+        if ((u64)(fad - t->fad + n - 1) * t->sector_size + (t->sector_size == 2352 ? 16 : 0) + last > t->bytes) return 0;
+        left -= n;
+        fad += n;
+    }
+    return 1;
+}
+
+int gd_unwritten(u32 fad, u32 sectors) {
+    static const u8 sync[12] = {0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0};
+    u8 raw[2352], head[2352];
+    const GdTrack *t = gd_track_for(fad);
+    if (!t || !sectors) return 0;
+    if (t->sector_size == 2352) /* every sector starts with the same mark: the last one has none, the disc's header has it */
+        return gd_probe_read(fad + sectors - 1, 1, raw) && gd_probe_read(GD_HD_LBA + 16 + 150, 1, head) &&
+               memcmp(raw, sync, sizeof sync) && !memcmp(head, sync, sizeof sync);
+    if (!gd_probe_read(fad, 1, raw)) return 0; /* a read that fails proves nothing */
+    for (u32 i = 1; i < 2048; i++) if (raw[i] != raw[0]) return 0;
+    return 1;
 }
 
 /* Sector reads: runs of up to 16 sectors of one track are read with a single
@@ -600,6 +638,11 @@ int gd_read_sectors(u32 fad, u32 count, u8 *dst) {
                 gd_plan(ti, rel, n);
             }
             gd_fill(t, rel, n);
+            if (!g_gd_cn && !GD_PLANT(7)) { /* nothing came: the card may serve the next request, so once more before the zeros */
+                static u32 again;
+                gd_fill(t, rel, n);
+                if (again++ < 32) dc_log("gd: fad %u read a second time: %s\n", fad + i, g_gd_cn ? "it came" : "nothing came again");
+            }
         }
         if (g_gd_ct == t && rel >= g_gd_crel && rel < g_gd_crel + g_gd_cn) {
             u32 skip = ss == 2352 ? 16 : 0, k = rel - g_gd_crel;
@@ -1504,13 +1547,18 @@ static void hle_flashrom(Sh4 *c) {
     case 2: { /* WRITE */
         u32 off = c->r[4] & 0x1FFFF, src = c->r[5], size = c->r[6];
         for (u32 i = 0; i < size && off + i < 0x20000; i++) flash[off + i] &= mem_read8(src + i);
+        if (off >= FLASH_SYS_OFF && off < FLASH_SYS_OFF + FLASH_SYS_SIZE) dc_flash_settings_written();
         c->r[0] = size;
         break;
     }
     case 3: { /* DELETE */
         u32 off = c->r[4] & 0x1FFFF;
+        /* the game formats the empty settings partition: the block only a boot ROM writes comes with it (flash_settings.h).
+         * With a header it is the library's clearing out: it writes the blocks it wants to keep itself. */
+        const int first = off == FLASH_SYS_OFF && !flash_settings_formatted(flash);
         for (int p = 0; p < 5; p++)
             if (k_flash_parts[p][0] == off) memset(flash + off, 0xFF, k_flash_parts[p][1]);
+        if (first) flash_settings_format(flash, dc_sound_output());
         c->r[0] = 0;
         break;
     }
@@ -1546,6 +1594,9 @@ static void hle_romfont(Sh4 *c) {
     c->pc = c->pr;
 }
 
+static int g_left; /* hle_left */
+int hle_left(void) { return g_left; }
+
 int hle_dispatch(Sh4 *c, u32 pc) {
     switch (pc) {
     case STUB_GDROM: hle_gdrom(c); return 1;
@@ -1567,6 +1618,7 @@ int hle_dispatch(Sh4 *c, u32 pc) {
             c->pc = (mem_read32(0x8C00B81Cu) & 0x1FFFFFFFu) | 0xA0000000u;
             return 1;
         }
+        if (c->r[4] == 1) g_left = 1; /* to the console's own menu: hle.h */
         c->r[0] = 0; c->pc = c->pr; return 1;
     default: return 0;
     }
@@ -1577,6 +1629,7 @@ void hle_init(void) {
     const u32 stubs[] = {STUB_SYSINFO, STUB_ROMFONT, STUB_FLASHROM, STUB_GDROM, STUB_GDROM2, STUB_SYSTEM};
     for (size_t i = 0; i < sizeof(stubs) / sizeof(stubs[0]); i++) g_hle_page[(stubs[i] & 0xFFF) >> 1] = 1;
     memset(&g_req, 0, sizeof(g_req));
+    g_left = 0;
 }
 
 /* After the preparation from the disc (coldboot.c): the disc closed and every value the start path does not set

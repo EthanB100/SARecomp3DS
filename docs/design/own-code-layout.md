@@ -1,13 +1,13 @@
-# Hand-written code: flags and layout
+# Code that is not generated: flags and layout
 
-The hand-written code is a large share of the console's instruction-fetch misses in gameplay. Three build-only levers
+The code that is not generated is a large share of the console's instruction-fetch misses in gameplay. Three build-only levers
 exist; only the first is on. `HANDOPT=0` turns them all off. The Makefile tracks neither `HANDOPT`, `HAND_O2` nor
-`HAND_SPLIT`: delete the hand-written objects when you switch.
+`HAND_SPLIT`: delete that code's objects when you switch.
 
 ## Hot functions first (on)
 
 `source/platform/3ds/textorder.ld` holds a block between `HANDHOT-BEGIN` and `HANDHOT-END`: the `.text.F` sections of the
-hand-written functions the emulation thread runs most, placed right after crt0, `.init` and `*(.text)`. With
+functions the emulation thread runs most, placed right after crt0, `.init` and `*(.text)`. With
 `build/linkorder_fast.ld` the Makefile inserts the same block (`textorder_eff.ld` in the build directory).
 
 `tools/layout/handorder_regen.sh` remakes it from a clang coverage profile of fast-mode replays; `handorder.py` keeps the
@@ -20,7 +20,7 @@ must find. The block names only the project's own functions, so it is committed.
 `HAND_O2=ta.o,hle.o` compiles those objects at `-O2`: smaller, but more instructions on hot paths. Only a console can
 say which pays, so the list is empty.
 
-## Hot/cold split of hand-written files (off)
+## Hot/cold split of these files (off)
 
 `HAND_SPLIT=ta.o,hle.o` applies [hot-cold-split.md](hot-cold-split.md) to the named objects. GCC's static block counts say
 almost nothing about what these files run (`tools/layout/blockprof.py` shows most moved code is hot), so it is off:

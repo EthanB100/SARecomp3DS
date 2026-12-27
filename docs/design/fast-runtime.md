@@ -110,7 +110,21 @@ real-time sound clock"; 3DS `audio.c`; host `rtsim.c`). The worker runs the ARM7
 (`aica_rt_worker`), keeping `audio_ms` queued at exactly 44.1 kHz; the SH-4 never waits for its time. SH-4 stores to
 sound RAM go into its queue in order, and the driver's mailbox window is published after every chunk. After
 `audio_hold_ms` of wall time without game time passing (a load) the sound fades and holds. Below half speed the ADX
-feeders cannot keep up, so a channel entering a stream block without new data is muted until data arrives.
+feeders cannot keep up, so a channel entering a stream block without new data is muted until data arrives (music, speech
+and films: a ring in sound RAM that the game refills while it plays).
+
+A stream is told from an ordinary sound by what it is (`rg_enter` in `aica.c`): new data comes into a loop lap after
+lap while one channel goes on playing it, without a new key-on. Four laps' worth of such data (0.9 s of music) mark
+the loop's blocks; one lap is enough where the loop has the very shape of a known ring (format, start and end), which
+speech has once music has played (0.8 s). A lap without new data sets the count back, and only a channel that plays
+the very same loop is muted there. A stage load fills the ordinary sounds anew too, but they are keyed on again before
+they are heard again. Up to 0.5.0 every block filled anew and then played 16 times in a session counted as a stream.
+Some sounds lie at the same place in every stage (Sonic's jump, spin and Spin Dash, for example): after 16 loads in which
+it was played, of whatever stages, such a sound was heard once a load and then no more, for as long as the app ran. In
+test sessions the first one went missing between the 17th and the 49th place, depending on the characters and places.
+`tests/stream_mute_check.c` has both sides: every ordinary sound whole, every stream muted exactly where it ran dry. A
+stream is not known as one before it has played that long once since the app's start: until then a stall can still
+repeat a piece of it.
 
 When the player leaves the game (HOME, the lid, the Menu) the sound does not wait for that hold (`audio_quiet`; "Quiet" in
 `audio.c`). libctru stops the DSP at HOME and with the lid closed, and starts it again at the very sample where it stood:
@@ -132,3 +146,11 @@ and step waits heads, as `present_early` 2 and 3 do in the 3DS apps (for the gat
 `EXTRA_CFLAGS=-DHOST_FAST_EPOINTS=1`: every line must stay); `SA_MOVIE_NATIVE`,
 `SA_AUDIO_CLOCK=real`, `SA_LOOKUP_PROBE` and the diagnosis switches are listed in [TESTING.md](../TESTING.md). A fast
 run with `SA_FRAMELOG` writes `engine: fast <abi> ...`; `SA_REPLAY` of it runs in fast mode and refuses another abi.
+
+`SA_FAST_YIELDS=1` gives every yield a line (`fast: yield at ...`); without it a stretch of them has one, or in gameplay
+the first 200 do. Two runs whose steps are not equally long (the work of a step that is not drawn left out or not) are cut
+at other instructions, so a field may differ at any yield of a level load, and a comparison by fields needs the place of
+each.
+
+`SA_FAST_WATCHDOG_MS=ms` sets the watchdog, which logs a field that takes longer (2,000). On the PC it counts the emulation
+thread's processor time (`source/platform/host/threadtime.h`), so other programs that fill the PC make no line.

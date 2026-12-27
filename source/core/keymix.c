@@ -21,9 +21,11 @@
  * whether the switch changes how many instructions the game's processor counts (tools/reports/keymix.py measures such a
  * row in another way): 1, or 2 when words of main RAM that nothing reads differ too. The rows' places are the bits of the
  * column mix: add new rows at the end. At most 32: routines.16 and .32 gave their places to newer ones, since a console had
- * shown that they do nothing in play (their work is in the loads), and so did walkcf.8 (nothing of it in play either).
+ * shown that they do nothing in play (their work is in the loads), and so did walkcf.8 (nothing of it in play either) and
+ * njdraw.4 (a console showed about a tenth of a millisecond, hardly more than its error; it is off by default).
  * A switch may be a row when both of its ways give the same game, and when what it asks for at the start is there
- * whether it is on or off then. One that the lookup reads needs a door (keymix.h). */
+ * whether it is on or off then. One that the lookup reads needs a door (keymix.h). The table is full: onepass.32 (small
+ * models in one piece) has no row of its own, and onepass.8's shows both, since without that bit nothing asks for it. */
 typedef struct KeymixRow { const char *name; int *var; int bits; const int *need; int counts; } KeymixRow;
 static const KeymixRow k_row[] = {
     {"walkcf.1", &g_walkcf_on, WCF_LISTC, NULL, 0},
@@ -31,7 +33,7 @@ static const KeymixRow k_row[] = {
     {"walkcf.4", &g_walkcf_on, WCF_WALK, NULL, 0},
     {"njdraw.1", &g_nj_draw, NJD_TXRAM, NULL, 0},
     {"njdraw.2", &g_nj_draw, NJD_CWRUN, NULL, 0},
-    {"njdraw.4", &g_nj_draw, NJD_LTCLAMP, &g_nj_lt_ok, 0},
+    {"routines.32768", &g_routines, RTN_LIGHTS, NULL, 0}, /* doors: gn_lights_..._door */
     {"trifar", &g_trifar_on, 1, NULL, 1},
     {"onepass.1", &g_onepass, ONEPASS_NORMALS, NULL, 0},
     {"onepass.2", &g_onepass, ONEPASS_CONTEXT, NULL, 0},

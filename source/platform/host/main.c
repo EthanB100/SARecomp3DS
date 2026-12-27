@@ -85,6 +85,8 @@ extern int g_warpbot_active;
 /* chaos7bot.c: the bot of the last fight (SA_CHAOS7) */
 int chaos7bot_init(void);
 void chaos7bot_input(int f, DcInput *in);
+/* soundlog.c: the sound chip's load per field (SA_SOUNDLOG) */
+void soundlog_field(u32 field);
 /* warprun.c: the warp machine's scripted sessions, replayed pokes and the shadow check */
 #include "core/game/replog.h"
 #include "core/natives/movie_native.h"
@@ -439,9 +441,25 @@ static int g_replay_trifar = -1;
 static int g_replay_mixed;
 /* "fast: hidden on|off" of the session (core natives/hidden.h): 1, 0, or -1 none (off) */
 static int g_replay_hidden = -1;
+/* "sound: output mono|stereo" the session started with (core dc_hw.h dc_set_sound_output): 1, 0, or -1 none (stereo) */
+static int g_replay_sound = -1;
+/* "maple: busword on|off" of the session (core dc_hw.h g_busword): 1, 0, or -1 none (a log from before the rule: off) */
+static int g_replay_busword = -1;
 static int g_replay_without; /* what the checkpoints leave out where this run's state is the other one, or mixed (replog_hash_ok) */
 /* The recorded session's "hash: frame N cpu ram aram" checkpoints, poke: and
  * warp: arrival lines are read by warprun.c (core/game/replog.c, growable). */
+
+/* The Sound Output this run starts with (main): 1 mono, 0 stereo, -1 a word that is neither */
+static int sound_output_choice(void) {
+    const char *v = getenv("SA_SOUND_OUTPUT");
+    if (!v || !*v) return getenv("SA_REPLAY") && g_replay_sound > 0;
+    const int mono = !strcmp(v, "mono");
+    if (!mono && strcmp(v, "stereo")) return -1;
+    if (getenv("SA_REPLAY") && mono != (g_replay_sound > 0))
+        printf("replay: recorded with the sound output %s, SA_SOUND_OUTPUT=%s overrides\n",
+               g_replay_sound > 0 ? "mono" : "stereo", v);
+    return mono;
+}
 
 static int load_replay(const char *path) {
     FILE *f = fopen(path, "r");
@@ -470,7 +488,9 @@ static int load_replay(const char *path) {
             g_replay_mixed = strstr(line, "hidden_draw") ? 2 : 1;
         } else if (!strncmp(line, "fast: hidden o", 14)) {
             if (g_replay_hidden < 0) g_replay_hidden = line[14] == 'n';
-        }
+        } else if (!strncmp(line, "maple: busword o", 16)) {
+            if (g_replay_busword < 0) g_replay_busword = line[16] == 'n';
+        } else if (g_replay_sound < 0 && (vm = replog_sound_output(line)) >= 0) g_replay_sound = vm;
         else if (sscanf(line, "fps60: mode %d video %*d from %u", &vm, &fr) == 2) {
             if (g_replay_fps60 < 0) { g_replay_fps60 = vm; g_replay_fps60_from = fr; }
         } else if (sscanf(line, "lag: mode %d", &vm) == 1) {
@@ -684,8 +704,8 @@ static void lag_script_parse(const char *s) {
  * front of stepx.c's). The switch stops the slice right after the E point's instruction (as SA_STEPX_U1_AT does), so
  * every engine switches at the same instruction. */
 static void host_print_line(const char *line) { printf("%s\n", line); }
-__declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
-static u64 host_ms(void) { return (u64)GetTickCount64(); }
+#include "threadtime.h" /* this thread's processor time: a full PC makes no watchdog line */
+static u64 host_ms(void) { return (u64)thread_ms(); }
 /* SA_FAST_SNDPHASE=1 (fast mode, sound S1's cost): the SH-4's reads of the sound driver's status window (sound RAM
  * 0x13000-0x13FFF) by the eighth of the field the device clock is in, and by the lines the clock passed since the
  * previous such read (the sound worker's work that a read may wait for, S1) */
@@ -880,12 +900,13 @@ u32 pvr_frame_hash(const PvrFrame *f) { /* of a completed and ordered frame (als
  * with how many those are. So two runs that differ in such triangles alone (SA_OFFSCREEN: 32 dots) write the same but for
  * that number. What else the renderers take from a polygon's triangles is in the hash too: the first one of its last run,
  * by which 3D sorts the polygons (pvr_s3d.h), be it inside or not, and the frame's range of depths. SA_RJ_ALONE's lines
- * (rjcheck.c) say the same of what the render job draws. */
-f32 g_pvrhash_in;
+ * (rjcheck.c) say the same of what the render job draws. SA_PVRHASH_IN=SIDESxTOP (49.9x31.9): the first number for the left
+ * and the right edge, the second for the upper and the lower one (SA_OFFSCREEN_WIDE moves the sides alone). */
+f32 g_pvrhash_in, g_pvrhash_in_y;
 int pvr_tri_outside(const PvrVert *v) {
-    const f32 lo = -g_pvrhash_in, x1 = 640 + g_pvrhash_in, y1 = 480 + g_pvrhash_in;
-    return (v[0].x < lo && v[1].x < lo && v[2].x < lo) || (v[0].x > x1 && v[1].x > x1 && v[2].x > x1) ||
-           (v[0].y < lo && v[1].y < lo && v[2].y < lo) || (v[0].y > y1 && v[1].y > y1 && v[2].y > y1);
+    const f32 x0 = -g_pvrhash_in, x1 = 640 + g_pvrhash_in, y0 = -g_pvrhash_in_y, y1 = 480 + g_pvrhash_in_y;
+    return (v[0].x < x0 && v[1].x < x0 && v[2].x < x0) || (v[0].x > x1 && v[1].x > x1 && v[2].x > x1) ||
+           (v[0].y < y0 && v[1].y < y0 && v[2].y < y0) || (v[0].y > y1 && v[1].y > y1 && v[2].y > y1);
 }
 u32 pvr_frame_hash_in(const PvrFrame *f, u32 *in, u32 *drawn) {
     u32 h = 2166136261u, n = 0, np = 0, nd = 0;
@@ -1095,7 +1116,12 @@ booted:
     { int s3d_init(void (**hook)(const PvrFrame *f)); s3d_init(&g_pvr_render_hook); }
     /* SA_S3D_CENSUS=dir (s3d_census.c, research): every picture's flat candidates and kept full frames */
     { int s3d_census_init(void (**hook)(const PvrFrame *f)); s3d_census_init(&g_pvr_render_hook); }
-    if (getenv("SA_PVRHASH_IN")) g_pvrhash_in = strtof(getenv("SA_PVRHASH_IN"), NULL);
+    if (getenv("SA_PVRHASH_IN")) {
+        char *e;
+        g_pvrhash_in = g_pvrhash_in_y = strtof(getenv("SA_PVRHASH_IN"), &e);
+        if (*e == 'x') g_pvrhash_in_y = strtof(e + 1, &e);
+        if (*e || !(g_pvrhash_in > 0) || !(g_pvrhash_in_y > 0)) { fprintf(stderr, "SA_PVRHASH_IN=DOTS or SIDESxTOP\n"); return 1; }
+    }
     if (getenv("SA_PVRHASH")) { /* SA_PVRHASH=path: a whole-frame hash per render (pvrhash_hook) */
         if (!(g_pvrhash = fopen(getenv("SA_PVRHASH"), "w"))) { fprintf(stderr, "cannot write %s\n", getenv("SA_PVRHASH")); return 1; }
         g_pvrhash_next = g_pvr_render_hook;
@@ -1191,6 +1217,12 @@ booted:
         video = v;
     }
     if (!dc_set_video_mode(video)) { fprintf(stderr, "video mode %d refused\n", video); return 1; }
+    /* SA_SOUND_OUTPUT=mono|stereo: the game's own Sound Output as the app has kept it (dc_set_sound_output), stereo by
+     * default. A replay starts as its session did (no line: a log from before the choice was kept, stereo) */
+    const int sound_out = sound_output_choice();
+    if (sound_out < 0) { fprintf(stderr, "SA_SOUND_OUTPUT must be mono or stereo\n"); return 1; }
+    if (!dc_set_sound_output(sound_out)) { fprintf(stderr, "sound output %d refused\n", sound_out); return 1; }
+    if (sound_out) printf("sound: output mono\n");
     host_vmu_boot(getenv("SA_REPLAY"));
     if (env_on("SA_NO_NATIVE")) { extern int g_native_enabled; g_native_enabled = 0; } /* no native blocks */
     /* SA_NO_IDLE_SKIP=1: no idle-pass skip (idle_skip.c); SA_IDLE_SKIP=count: only count the idle
@@ -1296,6 +1328,18 @@ booted:
     int dump_from = getenv("SA_DUMP_FROM") ? atoi(getenv("SA_DUMP_FROM")) : 0;
     if (getenv("SA_FRAMELOG")) framelog_open(getenv("SA_FRAMELOG"), getenv("SA_REPLAY"));
     if (g_flog) fprintf(g_flog, "video: mode %d\n", video);
+    if (g_flog) fprintf(g_flog, "sound: output %s\n", sound_out ? "mono" : "stereo"); /* for this log's replay */
+    {   /* the controller bus's list (core dc_hw.h g_busword): on in every engine; a replay reads it as its session did (its
+         * "maple: busword on|off" line; none: a log from before the rule, off). SA_BUSWORD=0|1 wins over both */
+        const int replaying = getenv("SA_REPLAY") != NULL, key = getenv("SA_BUSWORD") ? env_on("SA_BUSWORD") : -1;
+        g_busword = replog_trifar_state(key, replaying, g_replay_busword, 1);
+        const int other = replaying && g_busword != (g_replay_busword > 0);
+        if (replaying || !g_busword)
+            printf("maple: busword %s%s\n", g_busword ? "on" : "off", !replaying ? ""
+                   : other ? ": not as recorded: checkpoints after the first use of the memory card may differ"
+                   : g_replay_busword >= 0 ? " (recorded)" : " (none recorded: a log from before the rule)");
+        if (g_flog) fprintf(g_flog, "maple: busword %s\n", g_busword ? "on" : "off");
+    }
     {   /* SA_FPS60=0|1|2 (fps60.h): a replay runs in its session's mode (its "fps60: mode" line; none: 0);
          * SA_FPS60 wins over it. SA_FPS60_FROM=F: the option acts from field F on (experiments). Mode 2's
          * wishes: a replay's want lines, else SA_FPS60_WANT="F:30;F:60;..." (else always 60). */
@@ -1316,8 +1360,8 @@ booted:
     /* The fast runtime (core fast.h, docs/design/fast-runtime.md), off by default. SA_FAST=1: fast mode from the first field;
      * SA_FAST_FROM=f: the exact engine to field f, fast from there; SA_FAST_FROM_E=n (with SA_STEPHASH): exact up to E
      * point n, fast from its instruction on (the rest of that field included); SA_FAST_AICA=line: the sound side also
-     * advances by the CPU's own instructions; SA_FAST_WATCHDOG_MS=ms: log a field that runs longer
-     * than that in wall time (default 2000 on the host; logging only). A replay of a fast build's log ("engine: fast
+     * advances by the CPU's own instructions; SA_FAST_WATCHDOG_MS=ms: log a field that takes more than
+     * that of this thread's processor time (default 2000; logging only). A replay of a fast build's log ("engine: fast
      * <abi>") runs in fast mode; another abi is refused, and so is SA_FAST=0 with a fast log. An exact log in fast
      * mode cannot match its checkpoints (docs/FASTCHECK.md: the check locks the input per step, SA_STEPLOCK). */
     int fast_from = -1;
@@ -1419,6 +1463,7 @@ booted:
                 g_fast_ovl_off = 1;
                 printf("fast: SA_FAST_OVL_OFF=1: the Chao garden's listed card waits are off (diagnosis)\n");
             }
+            g_fast_yields_all = env_on("SA_FAST_YIELDS"); /* diagnosis: a log line for every yield (fast.h) */
             if (env_on("SA_FAST_SNDPHASE")) g_io_read_hook = snd_phase_hook;
             { extern int g_fast_hq; if (getenv("SA_FAST_HQ")) g_fast_hq = env_on("SA_FAST_HQ"); } /* diagnosis: no raise queue */
             if (getenv("SA_FAST_SAMPLE")) { /* diagnosis: SA_FAST_SAMPLE=a-b, PC samples every 10,000 instructions in those fields */
@@ -1671,6 +1716,11 @@ booted:
                 p += used;
                 while (*p == ',' || *p == ' ') p++;
             }
+            if (hle_left()) { /* as the 3DS app does (hle.h) */
+                printf("exit: frame %d: the game left for the console's menu\n", f + 1);
+                frames = f + 1;
+                break;
+            }
             u32 nl = cpu_lost_field();
             if (nl) {
                 printf("cpu: frame %d: lost: %u illegal instructions outside main RAM in this field"
@@ -1718,6 +1768,7 @@ booted:
         if (fps60_sites_at && f + 1 == fps60_sites_at) fps60_sites_dump();
         host_vmu_frame((u32)(f + 1));
         scenelog_frame((u32)(f + 1));
+        soundlog_field((u32)(f + 1));
         keymix_host_field((u32)(f + 1)); /* SA_KEYMIX_LOG */
         if (g_dn_on) dn_field((u32)(f + 1), dc_stats()->renders);
         if (g_front_file) front_field((u32)(f + 1));

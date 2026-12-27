@@ -16,6 +16,8 @@
  * queued before is heard after it, the sound side stands still meanwhile, so no music is lost, all is silent 60 ms after
  * HOME or the lid at the latest, and afterwards the queue is at its usual depth without a rush and without an underrun. The
  * same cases with audio_quiet=0 must show the crack, the old sound and the lost music, or the models could not tell.
+ * Then the sound's clock while nothing is mixed (config mix=0, and mixing that goes off and on again): only what is queued
+ * paces it, so the samples that were not mixed must be queued as silence. Ten seconds make ten seconds of sound.
  * tests/run.sh also builds copies with a part of the code taken out; each must fail.
  * usage: audio_quiet [CASES]     of each kind, 200 if not given. Exit code: 1 if any check failed. */
 #include <math.h>
@@ -141,6 +143,7 @@ AicaRtWorkerStats g_aica_rt_wstats;
 static u64 g_made, g_filled;  /* frames made; filled by the game */
 static u32 g_dry;             /* made of a part of the ring that the game had not filled */
 static u32 g_beats, g_pending;
+static int g_unmixed;         /* nothing is mixed: the sound side makes its samples and hands out none (g_aica_mix 0) */
 static int g_game, g_quit;
 static s16 g_mix[2048][2];
 static u32 g_seed = 1;
@@ -162,7 +165,7 @@ u32 aica_rt_produce(u32 n) {
         memcpy(g_mix[k], g_chord[g_made % 44100], 4);
         if (g_made >= g_filled) g_dry++;
     }
-    g_pending = n;
+    g_pending = g_unmixed == 2 ? n / 2 : g_unmixed ? 0 : n; /* (2: it was switched in the middle of this piece) */
     return n;
 }
 u32 aica_pop_audio(s16 *out, u32 max) {
@@ -180,14 +183,15 @@ u32 aica_rt_beat(void) { return g_beats; }
 
 /* ---- the main thread ---- */
 enum { AWAY = 1, PAGE = 2 }; /* hw.h AUDIO_QUIET_* */
-enum { K_HOME, K_LID, K_MENU, K_LATE, K_BOTH, K_LOAD, K_N };
-static const char *const k_name[K_N] = {"HOME", "lid", "Menu", "Menu, the game goes on late", "HOME in the Menu", "HOME while a disc load holds the sound"};
+enum { K_HOME, K_LID, K_MENU, K_LATE, K_BOTH, K_LOAD, K_N, K_UNMIXED = K_N, K_ON_OFF };
+static const char *const k_name[] = {"HOME", "lid", "Menu", "Menu, the game goes on late", "HOME in the Menu",
+                                     "HOME while a disc load holds the sound", "nothing is mixed", "mixing goes off and on"};
 static int g_kind, g_at, g_frozen;
 static u64 g_until;
 static u32 g_i_left, g_i_stop, g_i_go; /* g_nout: when the game was left, at the console's own stop, at the way back */
 static u64 g_made_left, g_made_first, g_t_asked;
 static u32 g_silent_us; /* from HOME or the lid to silence */
-static int g_ended;
+static int g_ended, g_turns;
 #define SLEEP(us) do { g_until = g_now + (us); g_at = __LINE__; return; case __LINE__:; } while (0)
 #define UNTIL(c) do { g_at = __LINE__; case __LINE__: if (!(c)) return; } while (0)
 static void leave(u32 why) {
@@ -204,6 +208,14 @@ static void main_step(void) {
     if (g_now < g_until) return;
     switch (g_at) {
     case 0:
+        if (g_kind >= K_N) {
+            for (g_turns = 0; g_turns < 10; g_turns++) {
+                if (g_kind == K_ON_OFF && g_turns) { g_unmixed = 2; SLEEP(rnd(20000)); g_unmixed = g_turns & 1; }
+                SLEEP(1000000);
+            }
+            g_quit = g_ended = 1;
+            SLEEP(1000000000);
+        }
         SLEEP(300000 + rnd(200000)); /* the game plays */
         if (g_kind == K_LOAD) { /* nothing passes for a while, and then HOME comes in the load */
             g_game = 0;
@@ -306,8 +318,17 @@ static void one(int kind, int n, u32 seed, int quiet, int own, Seen *s) {
     g_seed = seed;
     g_cfg.audio_quiet = quiet;
     g_game = 1;
+    g_unmixed = kind == K_UNMIXED;
+    const u64 t0 = g_now;
     dsp_start();
     audio_rt_run(250);
+    if (kind >= K_N) { /* the clock: as much sound as time, and what is queued ahead */
+        const double s1 = (double)(g_now - t0) / 1e6, made = (double)g_made / 44100.0;
+        CHECK(g_ended, "it did not end");
+        CHECK(made > s1 - 0.2 && made < s1 + 0.2, "%.1f s of sound made in %.1f s", made, s1);
+        CHECK(!g_rt_under, "%u underruns", g_rt_under);
+        return;
+    }
     /* what was heard */
     const int out = step_max(g_i_left, kind == K_LID ? g_i_left : g_i_stop ? g_i_stop : g_i_go);
     const int back = step_max(g_i_go, g_nout), limit = own + 160; /* the fades' own slope */
@@ -354,6 +375,8 @@ int main(int argc, char **argv) {
             one(kind, n, seed, 1, own, &on);
             if (n < 40 && argc < 2) one(kind, n, seed, 0, own, &off[kind]);
         }
+    for (int kind = K_UNMIXED; kind <= K_ON_OFF; kind++)
+        for (int n = 0; n < 5; n++) one(kind, n, (u32)(n * 7919 + 1), 1, own, &on);
     /* the old way: the models can tell */
     for (int kind = 0; kind < K_N && argc < 2; kind++)
         printf("%s: with audio_quiet=0 of 40 cases a crack on the way back in %d, old sound in %d, music lost in %d; largest step %d\n",
@@ -367,7 +390,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     printf("audio_quiet: %d ways out and back (HOME, lid, Menu): largest step %d (the chord's own %d), nothing old heard, no music "
-           "lost, silent %.0f ms after HOME or the lid at most; with audio_quiet=0 a crack out of HOME in %d of 40, steps up to %d\n",
+           "lost, silent %.0f ms after HOME or the lid at most; with audio_quiet=0 a crack out of HOME in %d of 40, steps up to %d; without mixing the clock keeps time\n",
            cases * K_N, on.step, own, on.silent_us / 1000.0, off[K_HOME].cracks, off[K_HOME].step);
     return 0;
 }

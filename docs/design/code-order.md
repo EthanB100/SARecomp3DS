@@ -3,7 +3,7 @@
 The console's main core waits for code: its instruction cache holds 16 KB, one picture runs through hundreds of KB, and
 two thirds of the code in the functions that run never runs. It lies between the code that does, fills cache lines with it
 and is fetched along behind branches. GCC cannot move it on ARM ([hot-cold-split.md](hot-cold-split.md)), and its guess
-of what is rare is wrong for much of the hand-written code. So the order comes from counts: a build step, made again for
+of what is rare is wrong for much of the project's own code. So the order comes from counts: a build step, made again for
 every release, that changes the place of code and nothing else.
 
 ## What it does
@@ -13,16 +13,18 @@ every release, that changes the place of code and nothing else.
 - The busy blocks lie so that the way the game takes most from a block goes straight on: the heaviest ways first, the entry
   in front, then the busiest pieces first. Branches are turned round where that needs it.
 - The functions that ran lie first, each right behind the one that calls it most (`functions.ld`).
-- A function without counts stays as it would be without this step: hand-written ones as GCC wrote them, generated ones
+- A function without counts stays as it would be without this step: the project's own as GCC wrote them, generated ones
   with the cold split by GCC's guess. So does a function whose code changed since the counts: the order file names it by a
   hash of its code. **An old order costs speed, never behaviour.**
+- By the simulator's counts the step saves less in a program that runs whole functions ([whole-functions.md](whole-functions.md))
+  than in one without them. So what each of the two saves alone must not be added.
 
 ## Making it
 
 `tools/layout/order_regen.sh -- --release -j2` runs all steps for both apps; it needs the disc, the snapshot, the fast set and
 `build/linkorder_fast.ld` ([link-order.md](link-order.md)). It leaves the folder `build/blockorder`, which `./build.sh` and
 `./build.sh --hwtest` use from then on (`BLOCKORDER=1`, set by `build.sh`). `SA_BLOCKORDER=0`, or no such folder, builds as
-without the step; switching remakes the objects. The hardware test is counted too: its hand-written functions take the time
+without the step; switching remakes the objects. The hardware test is counted too: its own functions take the time
 and are other code, so without counts of their own they would stay in the compiler's order, and it would measure too little.
 
 | Step | Tool | |
@@ -39,8 +41,9 @@ committed. The captures serve every version of the app.
 
 `--places 1` counts one picture of every place, for a quick run; functions that did not run in it keep the lines of the
 order before. Code that runs only with a switch on (a row of the hardware test's mixed run) gets its counts with
-`--also NAME=1`, a variable of the program. A switch that the app sets to another value than the core's own (`g_cfg` in
-`hwsys.c`) must be named with `--set NAME=VALUE`, or its code looks as if it never ran and lies cold. `--no-plain` leaves out
+`--also NAME=1`, a variable of the program. The simulator runs with the switches as the app sets them for a player without a
+`config.txt` (`armsim.c`, the list `on[]`; `tests/run.sh order_tools` compares the two), and `--set NAME=VALUE` changes one:
+code behind a switch that is off looks as if it never ran and lies cold. `--no-plain` leaves out
 the builds without the order, a third of the time: the pictures are then compared with the compiler's own program.
 
 What runs beside the picture function is counted too: the interrupts with their handlers (the pads, the vertical blank, the
@@ -71,6 +74,10 @@ No gate of the PC runner sees this step: it changes only what the 3DS toolchain 
   and agree, as one jump of a hardware test once did. `order_regen.sh` holds that build against the compiler's too.
   `order_regen.sh --prove -- --release -j2` builds both apps of a later commit without and with the order that is there,
   and proves them.
+- A proof with nothing wrong and every planted fault found notes the SHA-256 of MOVED in `build/proven.txt`, and
+  `build_cia.sh --release` packs only a program that is noted there. Every build makes another file, also one of the same
+  commit: build nothing between the proof and the packing. An app without an order is proven in the same way, with an empty
+  folder `build/blockorder`.
 - `blockorder.py compare`: a captured picture of every place ends in the same main RAM, registers and floats in both.
 - `tests/run.sh code_order`: the same on a small program without game data, 13 orders, run in the simulator.
 

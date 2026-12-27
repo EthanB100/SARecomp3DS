@@ -27,7 +27,7 @@
  *
  *   clang -O2 -std=gnu11 -w -ffp-contract=off -Isource -DSA_FAST_UNTIMED -DSA_FAST_SLICES -DSA_FAST_LINKS
  *         -DSA_FAST_CLINKS tests/njcw_check.c -o build/tests/njcw.exe
- *   build/tests/njcw.exe CASES [SEED] [PLANT] [DYN] [CLIP] [MODE]
+ *   build/tests/njcw.exe CASES [SEED] [PLANT] [DYN] [CLIP] [MODE] [OUT]
  * PLANT k (11 to 15) builds in a planted fault of the runs (ninja_native.c NJ_PLANT): 11 the pending vertices sent
  * after the clipper call, 12 the window words' test left out, 13 the r11 test left out, 14 the store-queue halves not
  * written after a send, 15 the fit test after the store to gbr+80. The run must then report mismatches. Last line:
@@ -61,17 +61,21 @@
  *    9 any register bank and mode in SR; half of them with the other bank made so that a walk can go on with it
  *   10 a colour or a vertex on one of the clipper's stack words
  *   11 strips that end just before, at and past the batch's 256 vertices
+ *   12 for OUT 4: a batch, a cut triangle that is left out at its place k, and a second batch that ends at its own place
+ *      k: the last vertices are the second batch's, not the cut's (PLANT 60)
  *
  * OUT m (with CLIP): the second run leaves out what lies outside the picture (g_offscreen, natives/offscreen.h): 4 the cut
  * triangles whose corners lie beyond one same edge, 2 the whole walk of a model whose points all do (the points are then
  * made so in most cases). The TA model keeps the vertices of both runs instead of hashing them: what the second one sent
  * must be what the first one sent, in order, but for strips of which every triangle lies outside; the first strip of all is
  * never one of these with 4 alone; the depth ranges must be equal, and so must everything of the game's. PLANT 44 to 49, 54.
+ * 8 as well: with the wide sides, 50 dots out (g_off_wide: Stronger 3D). PLANT 55.
+ * 16 as well: a picture of another size than 640 x 480 (g_ta_640 0), where nothing may be left out. PLANT 56.
  */
 static int g_plant;
 static int g_clip;      /* CLIP */
 static int g_dyn;       /* DYN: the TA model changes state (list end, polygon header, 64-byte vertex halves) */
-static int g_out;       /* OUT: g_offscreen in the second run */
+static int g_out;       /* OUT: g_offscreen in the second run (8: g_off_wide; 16: g_ta_640 0, taken off at the start) */
 #define NJ_PLANT(k) (g_plant == (k))
 enum { NC_DROPPED, NC_CUT3, NC_CUT4, NC_CUT_DECL, NC_STRIPS, NC_TRIS, NC_VERTS, NC_OUT_STRIP, NC_FLUSH, NC_NOTOK,
        NC_LEFT, NC_AGAIN, NC_FOUR, NC_TAIL, NC_N };
@@ -109,7 +113,7 @@ u32 g_p4[256][64];
 Sh4 g_cpu;
 OpFn g_ops[65536];
 int g_ta_direct = 1;
-int g_nj_draw, g_nj_clip, g_offscreen, g_ta_640 = 1;
+int g_nj_draw, g_nj_clip, g_offscreen, g_off_wide, g_ta_640 = 1;
 NjOut g_nj_out;
 u64 g_rl_hits[3];
 int (*g_rl_hook)(Sh4 *c, const struct Sh4RetLink *e);
@@ -180,7 +184,8 @@ static u64 g_outtris, g_outbad, g_outlong;  /* triangles left out; comparisons t
 static int tri_out(const u32 (*v)[8]) {     /* outside, with a little less room than the rule leaves (the clipper rounds) */
     f32 x[3], y[3];
     for (int i = 0; i < 3; i++) { memcpy(&x[i], &v[i][1], 4); memcpy(&y[i], &v[i][2], 4); }
-    return (x[0] < -8 && x[1] < -8 && x[2] < -8) || (x[0] > 648 && x[1] > 648 && x[2] > 648) ||
+    const f32 s = g_out & 8 ? 40 : 8;
+    return (x[0] < -s && x[1] < -s && x[2] < -s) || (x[0] > 640 + s && x[1] > 640 + s && x[2] > 640 + s) ||
            (y[0] < -8 && y[1] < -8 && y[2] < -8) || (y[0] > 488 && y[1] > 488 && y[2] > 488);
 }
 static int out_cmp(u32 counted, int all, int odd) {
@@ -204,10 +209,12 @@ static int out_cmp(u32 counted, int all, int odd) {
     if (j != n1) b |= 4;
     if (left != counted) b |= 8;
     if (g_z[0][0] != g_z[1][0] || g_z[0][1] != g_z[1][1]) b |= 16;
+    if (left && !g_ta_640) b |= 32;
     g_outtris += left;
     if (b && g_outbad++ < 8)
         printf("  what was sent: fault %d (1 no triangle or the first, 2 not outside, 4 more or other vertices, 8 the count %u is not "
-               "%u, 16 the depths %08X-%08X / %08X-%08X)\n", b, counted, left, g_z[0][0], g_z[0][1], g_z[1][0], g_z[1][1]);
+               "%u, 16 the depths %08X-%08X / %08X-%08X, 32 the picture has another size)\n", b, counted, left, g_z[0][0], g_z[0][1],
+               g_z[1][0], g_z[1][1]);
     return b;
 }
 static void ta_vtx(const u32 *p, u32 tag) {
@@ -399,7 +406,7 @@ static void out_case(const Sh4 *c, u32 vb, u32 V) {
     const u32 a = (vb - 128) & (RAM_SIZE - 1);
     if (!g_out) return;
     const int ins = lists_inside(c, V);
-    g_outcase.on = (g_out & NJO_NEAR) && ins && off_near((const OffU32 *)(g_ram_arr + a), V + 16, &g_outcase.lo, &g_outcase.hi);
+    g_outcase.on = (g_out & NJO_NEAR) && ins && off_near((const OffU32 *)(g_ram_arr + a), V + 16, g_out >> 3 & 1, &g_outcase.lo, &g_outcase.hi);
     g_outwhole += g_outcase.on;
     if (g_outcase.on && rn(3) == 0) {   /* the range so far has the model's points, but perhaps not the near plane */
         const u32 up = g_outcase.hi < 0x3F800000u ? 0x3F800000u - g_outcase.hi : 0;
@@ -428,7 +435,8 @@ static void run_case(int mode, const Sh4 *c0, const u32 *sq0, u32 qa, u32 qb, co
     if (g_out) {
         g_sntrun = mode; g_sntn[mode] = 0;
         g_z[mode][0] = g_outcase.z[0]; g_z[mode][1] = g_outcase.z[1];
-        g_offscreen = mode ? g_out : 0;
+        g_offscreen = mode ? g_out & 7 : 0;
+        g_off_wide = g_out >> 3 & 1;
         g_nj_out = (NjOut){.on = mode && g_outcase.on, .zlo = g_outcase.lo, .zhi = g_outcase.hi};
     }
     u64 d0[DN_N];
@@ -507,6 +515,13 @@ static void nc_seen(const Sh4 *c, int left) {
     g_seenat = i + 1;
 }
 
+/* a coordinate up to reach hundredths of a dot beyond the edge e of the picture (0 left, 1 right, 2 above, 3 below), of a point
+ * in front of the eye or behind it */
+static f32 beyond(u32 e, int behind, u32 reach) {
+    const f32 far = (f32)rn(reach) / 100.0f + 0.01f;
+    if (!(e & 1)) return behind ? -31.9f + far : -32.0f - far;
+    return behind ? (e & 2 ? 511.9f : 671.9f) - far : (e & 2 ? 512.0f : 672.0f) + far;
+}
 static u32 g_endpc[24], g_endn[24];
 static void endpc(u32 pc) { for (int i = 0; i < 24; i++) { if (g_endn[i] && g_endpc[i] == pc) { g_endn[i]++; return; } if (!g_endn[i]) { g_endpc[i] = pc; g_endn[i] = 1; return; } } }
 static u8 *g_t, *g_r;
@@ -594,6 +609,8 @@ int main(int argc, char **argv) {
     g_seed = seed;
     g_mode = argc > 6 && g_clip ? atoi(argv[6]) : 0;
     g_out = argc > 7 && g_clip ? atoi(argv[7]) : 0;
+    g_ta_640 = !(g_out & 16);
+    g_out &= 15;
     int shots = 0;          /* MODE: cases drawn and not used */
     g_t = malloc(RAM_SIZE); g_r = malloc(RAM_SIZE);
     if (!g_t || !g_r) { printf("njcw: FAIL out of memory\n"); return 1; }
@@ -792,13 +809,12 @@ int main(int argc, char **argv) {
             const u32 z = rn(3);
             g_outcase.z[0] = z == 0 ? 0xFFFFFFFFu : z == 1 ? 0x00800000u : f2b(0.002f + (f32)rn(900) / 1000.0f);
             g_outcase.z[1] = z == 0 ? 0 : z == 1 ? 0x7149F2CAu : g_outcase.z[0] + rn(0x01000000u);
-            const u32 edge = rn(4), a0 = (vb - 128) & (RAM_SIZE - 1), npt = (g_out & NJO_NEAR) && rn(5) ? V + 16 : 0;
+            const u32 edge = rn(4), a0 = (vb - 128) & (RAM_SIZE - 1), npt = ((g_out & NJO_NEAR) && rn(5)) || ((g_out & 8) && rn(2)) ? V + 16 : 0,
+                      reach = (g_out & 8) && rn(2) ? 3000 : 300000; /* the wide sides: half the models close to them */
             for (u32 i = 0; i < npt; i++) {
-                f32 v[4];
-                memcpy(v, g_ram_arr + a0 + 16 * i, 16);
-                const f32 far = (f32)rn(300000) / 100.0f + 0.01f, x = edge & 1 ? (edge & 2 ? 512.0f : 672.0f) + far : -32.0f - far;
-                const f32 xb = edge & 1 ? (edge & 2 ? 511.9f : 671.9f) - far : -31.9f + far;     /* behind the eye */
-                w32(a0 + 16 * i + (edge & 2 ? 4 : 0), f2b(v[2] < 0 ? xb : x));
+                f32 w;
+                memcpy(&w, g_ram_arr + a0 + 16 * i + 8, 4);
+                w32(a0 + 16 * i + (edge & 2 ? 4 : 0), f2b(beyond(edge, w < 0, reach)));
             }
             ta.open = 0;    /* the polygon's header, sent right before, has closed the strip */
         }
@@ -845,6 +861,20 @@ int main(int argc, char **argv) {
                 for (u32 s = 0; s < 3; s++) { const u32 n = (u32[]){n1, n2, n3}[s]; w16(p, (u16)n); p += 2; for (u32 i = 0; i < n; i++, p += 2) w16(p, (u16)(at++ % V)); }
                 for (u32 i = 0; i < V; i++) w32(vb + 16 * i + 8, f2b(0.01f + (f32)rn(900) / 1000.0f));
                 if (rn(3) == 0) w32(vb + 16 * rn(V) + 8, f2b(-2.0f));
+                c0.r[15] = M0 | (stk + 0x40u); c0.pc = CW_ENTRY; c0.r[2] = M0 | ms; c0.r[6] = 0; c0.slice_left = 1 << 24;
+            }
+            if (m == 12) {   /* the last cut is left out at place n1 of a batch, and the next one ends at its place n1 (or beside it) */
+                const u32 n1 = 129 + rn(112), n2 = 3 + rn(3), n3 = n1 + (rn(4) ? 0 : 2 * rn(2) - 1), edge = rn(4), at = rn(3), two = rn(2);
+                u32 p = il; w32(gbr + 84, 0); w16(ms + 2, 3);
+                for (u32 s = 0; s < 3; s++) { const u32 n = (u32[]){n1, n2, n3}[s]; w16(p, (u16)n); p += 2; for (u32 i = 0; i < n; i++, p += 2) w16(p, (u16)(s == 1 ? V + i : i % V)); }
+                for (u32 i = 0; i < V + n2; i++) {
+                    f32 w = 0.01f + (f32)rn(900) / 1000.0f;
+                    if (i >= V) {       /* a cut in every triangle: one of three corners in front of the near plane, or two */
+                        if (((i - V) % 3 == at) == two) w = rn(2) ? 1.0f / w : -w * (f32)(1 + rn(40));
+                        w32(vb + 16 * i + (edge & 2 ? 4 : 0), f2b(beyond(edge, w < 0, 300000)));
+                    }
+                    w32(vb + 16 * i + 8, f2b(w));
+                }
                 c0.r[15] = M0 | (stk + 0x40u); c0.pc = CW_ENTRY; c0.r[2] = M0 | ms; c0.r[6] = 0; c0.slice_left = 1 << 24;
             }
             if (m == 10) {   /* a colour or a vertex entry that is one of the clipper's stack words */
@@ -1020,7 +1050,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < NC_N; i++) {
             printf(" %s %llu", k_ncname[i], g_nc[i]);
             const int part = i == NC_DROPPED ? 1 : i <= NC_CUT_DECL ? 2 : i < NC_LEFT ? 4 : 0;
-            if (part ? (g_clip & part) && !g_nc[i] : (g_nc[i] != 0) != (g_out != 0)) { all = 0; printf(" (!)"); }
+            if (part ? (g_clip & part) && !g_nc[i] : (g_nc[i] != 0) != (g_out && g_ta_640)) { all = 0; printf(" (!)"); }
         }
         if (g_out) printf("; outside: %llu cases with the whole model, %llu triangles left out, %llu cases too long",
                            (unsigned long long)g_outwhole, (unsigned long long)g_outtris, (unsigned long long)g_outlong);

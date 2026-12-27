@@ -10,13 +10,31 @@
  * usage: gd_check <folder> [commands] [seed] [planted fault]
  *   planted: 1 a file's last sector is not kept, 2 a file with an unreadable sector is kept, 3 a kept file served from its second
  *            sector on, 4 the memory layer told of a long command in one piece, 5 the header of a sector taken for data,
- *            6 a long request that came short taken as whole */
+ *            6 a long request that came short taken as whole, 7 no second try after a request that brought nothing
+ *
+ * Then the same with a card that now and then refuses a request, or breaks it off, and serves the next one: not a byte may be
+ * missing for it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 static int g_plant;
 #define GD_PLANT(k) (g_plant == (k))
+/* the card: with g_moody one request in six (of each thread) brings nothing or only its beginning, never two on end */
+static int g_moody;
+static unsigned g_refused;
+static size_t card_read(void *to, size_t size, size_t n, FILE *f) {
+    static __thread unsigned rng = 7, refused;
+    if (g_moody && !refused && ((rng = rng * 1664525u + 1013904223u) >> 16) % 6 == 0) {
+        refused = 1;
+        __atomic_fetch_add(&g_refused, 1, __ATOMIC_RELAXED);
+        return rng >> 20 & 1 ? fread(to, size, n / 3, f) : 0;
+    }
+    refused = 0;
+    return fread(to, size, n, f);
+}
+#define fread card_read
 #include "../source/core/hw/hle.c"
+#undef fread
 
 /* the read-ahead worker's thread */
 #ifdef _WIN32
@@ -71,6 +89,8 @@ volatile u32 g_emu_where, g_emu_wakes;
 int g_cold_oom;
 u8 *flash_data(void) { static u8 f[16]; return f; }
 void holly_raise(u32 b) { (void)b; }
+int dc_sound_output(void) { return 0; } /* (hle.c's flash calls: no command of the disc layer) */
+void dc_flash_settings_written(void) {}
 u8 mem_read8_slow(u32 a) { (void)a; return 0; }
 u32 mem_read32_slow(u32 a) { (void)a; return 0; }
 u32 mem_w32_other(u32 a, u32 v) { (void)a; (void)v; return 0; }
@@ -225,6 +245,20 @@ int main(int argc, char **argv) {
     g_plant = argc > 4 ? atoi(argv[4]) : 0;
     g_ram = g_mem_ram = g_ram_arr; g_vram = g_mem_vram = (u8 *)malloc(VRAM_SIZE);
     g_cmd = (Cmd *)malloc(n * sizeof *g_cmd);
+    /* the system call 0x8C0000E0: with r4 = 1 the game leaves for the console's menu (hle_left), with any other value not */
+    {
+        static Sh4 c;
+        u32 wrong = 0;
+        for (u32 r4 = 0; r4 < 6; r4++) {
+            hle_init();
+            wrong += hle_left() != 0;
+            c.r[4] = r4 == 5 ? 0xFFFFFFFFu : r4; c.r[7] = 0; c.r[0] = 9; c.pr = 0x8C604290u; c.pc = STUB_SYSTEM;
+            wrong += hle_dispatch(&c, STUB_SYSTEM) != 1 || c.pc != c.pr || c.r[0] != 0 || hle_left() != (r4 == 1);
+        }
+        hle_init();
+        wrong += hle_left() != 0;
+        if (wrong) { printf("gd_check: FAIL the call to the console's menu: %u wrong\n", wrong); return 1; }
+    }
     char gdi[600];
     snprintf(gdi, sizeof gdi, "%s/disc.gdi", argv[1]);
     u32 bad = 0, kept = 0, errs = 0, runs = 0, reads[2] = {0, 0};
@@ -246,14 +280,25 @@ int main(int argc, char **argv) {
             if (o.sectors != ref.sectors) { printf("%s: %u sectors counted, not %u\n", name, o.sectors, ref.sectors); bad++; }
             if (o.errors != ref.errors) { printf("%s: %u unreadable sectors, not %u\n", name, o.errors, ref.errors); bad++; }
         }
+        g_moody = 1;
+        for (int w = 0; w < 4; w++) { /* the worker or not, long requests or not */
+            char name[64];
+            snprintf(name, sizeof name, "disc %d, a moody card, worker %d long %d", d, w & 1, w >> 1);
+            const Out o = one_way(gdi, n, w & 1, 0, w >> 1, name);
+            runs++;
+            bad += o.bad;
+            if (o.sectors != ref.sectors) { printf("%s: %u sectors counted, not %u\n", name, o.sectors, ref.sectors); bad++; }
+            if (o.errors != ref.errors) { printf("%s: %u unreadable sectors, not %u\n", name, o.errors, ref.errors); bad++; }
+        }
+        g_moody = 0;
         free(g_disc);
     }
     if (g_plant) {
         printf("gd_check: %s planted fault %d: %u differences\n", bad ? "OK" : "FAIL", g_plant, bad);
         return !bad;
     }
-    const int ok = !bad && kept > n / 2 && errs > 20 && reads[1] < reads[0];
-    printf("gd_check: %s %u commands in %u ways of serving them, %u from kept files, %u requests with long ones for %u, %u unreadable sectors, %u differences\n", ok ? "OK" : "FAIL",
-           n * runs, runs, kept, reads[1], reads[0], errs, bad);
+    const int ok = !bad && kept > n / 2 && errs > 20 && reads[1] < reads[0] && g_refused > n / 2;
+    printf("gd_check: %s %u commands in %u ways of serving them, %u from kept files, %u requests with long ones for %u, %u unreadable sectors, %u requests refused once, %u differences\n", ok ? "OK" : "FAIL",
+           n * runs, runs, kept, reads[1], reads[0], errs, g_refused, bad);
     return !ok;
 }

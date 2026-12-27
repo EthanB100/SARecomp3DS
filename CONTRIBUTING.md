@@ -91,11 +91,13 @@ No other build is published, the hardware test included: a build you make yourse
 
 The update check tells installed copies of a new release. The routine, per release:
 
-1. Raise the version in `source/platform/3ds/version.h` and write the CHANGELOG heading (`## 0.5.1 - date`) before
+1. Raise the version in `source/platform/3ds/version.h` and write the CHANGELOG heading (`## 0.5.2 - date`) before
    the first build. Look whether devkitPro has a newer `3ds-curl`, `3ds-mbedtls` or `3ds-zlib`; if so take it, correct
    `THIRD_PARTY_NOTICES.md`, and try the update check and Update now again in step 3.
-2. Build with `./build.sh --release` (it turns Update now on: `SA_UPDATE_OFFICIAL`), then
-   `tools/packaging/build_cia.sh --release`. It refuses a build
+2. Build with `./build.sh --release -j2 RAWTWIN=1` (`--release` turns Update now on: `SA_UPDATE_OFFICIAL`), prove the
+   program with `python -I tools/layout/coldsplit_check.py sarecomp3ds-raw.elf sarecomp3ds.elf --plant 50`
+   ([docs/design/code-order.md](docs/design/code-order.md), "The proof"), then
+   `tools/packaging/build_cia.sh --release`. It refuses any other program than the one proven, a build
    made without `--release` or with Update now's test switch (`SA_UPDATE_TEST_INSTALL`), a build whose keys are not
    set, an ELF without the line `sarecomp3ds version
    <version.h's version>`, a version that is not the CHANGELOG's first heading or a heading without its date, a
@@ -103,14 +105,14 @@ The update check tells installed copies of a new release. The routine, per relea
    maintainer's banner picture, banner sound or icon, and libraries whose versions differ from those in
    `THIRD_PARTY_NOTICES.md`; it prints the manifest line with the CIA's size and SHA-256.
 3. Try the exact files on a console.
-4. Publish the release (`v0.5.1`) with its file, its install QR code and a link to
+4. Publish the release (`v0.5.2`) with its file, its install QR code and a link to
    `THIRD_PARTY_NOTICES.md` at the tag. Until step 5 a file may still be replaced.
 5. Last: download each published file, check its size and SHA-256 against step 2's line, then
-   `tools/packaging/update_manifest.py set sarecomp3ds ... --point "..."` (up to four lines of what is new, shown on
-   the game's page: `docs/design/update-notes.md`) on the `update-manifest` branch (`SA_UPDATE_MANIFEST`
-   names the file in a separate worktree of that branch; the tool keeps a record of every seq and version it signed
-   beside the key, `update-record-release.txt`, and refuses to go back), the guard on the commit, and push that
-   branch.
+   `tools/packaging/update_manifest.py set sarecomp3ds ... --point "..." --note "..."` (up to four lines of what is new,
+   shown on the game's page, and up to twelve for the longer list behind it: `docs/design/update-notes.md`) on the
+   `update-manifest` branch (`SA_UPDATE_MANIFEST` names the file in a separate worktree of that branch; the tool keeps a
+   record of every seq and version it signed beside the key, `update-record-release.txt`, and refuses to go back), the
+   guard on the commit, and push that branch.
 6. A few minutes later, fetch the served `manifest-v1.txt` and run `update_manifest.py served <the fetched file>`:
    it checks the signature and that its seq is the last one signed.
 7. From then on the version is fixed: **a file is never replaced under a tag the manifest has named**; a fix is a

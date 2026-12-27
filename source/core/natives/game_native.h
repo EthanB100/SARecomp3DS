@@ -35,11 +35,12 @@ extern int g_cwi_on;
 extern int g_walkcf_on;
 
 /* Small routines answered with less work (routines.h; docs/design/natives.md, "Small routines"): the same results,
- * instruction counts and idle-detector state. A bit per routine; RTN_BUILT: the ones in this build, a bit outside it does
+ * instruction counts and idle-detector state (behind RTN_COPY, RTN_PIECES and RTN_LIGHTS the detector may hold something else, but
+ * only where its next question starts it anew). A bit per routine; RTN_BUILT: the ones in this build, a bit outside it does
  * nothing. Starts at RTN_BUILT; 0 = as before. 3DS config routines, host SA_ROUTINES=mask. Read at every run of the blocks.
- * Eight of them (gn_path, gn_range, gn_pairs, gn_head, gn_hcopy, gn_state, gn_sprite, gn_pieces) have no older code behind the switch: with
- * the bit off the lookup leaves their entries to the generated code, so set it before the game starts (only the hardware
- * test's keymix changes it later: core/keymix.h). */
+ * Nine of them (gn_path, gn_range, gn_pairs, gn_head, gn_hcopy, gn_state, gn_sprite, gn_pieces, gn_lights_...) have no older code behind
+ * the switch: with the bit off the lookup leaves their entries to the generated code, so set it before the game starts (only the
+ * hardware test's keymix changes it later: core/keymix.h). */
 #define RTN_TREE 1      /* the search for a joint in a skeleton, 0x8C056678 (gn_tree) */
 #define RTN_PATH 2      /* the place on a path at a given distance, 0x8C089738 (gn_path) */
 #define RTN_NEAR 4      /* which objects of the level come near, 0x8C09133E (gn_cull) */
@@ -55,6 +56,7 @@ extern int g_walkcf_on;
 #define RTN_STATE 4096  /* one item of that state set, header build and copy in it: 0x8C63FA28, 0x8C63FA58, 0x8C605568 (gn_state) */
 #define RTN_SPRITE 8192 /* a small sprite drawn, with all that it calls, 0x8C63EEB4 (gn_sprite) */
 #define RTN_PIECES 16384 /* the level's pieces that can move, made into collision triangles, 0x8C02907A (gn_pieces, pieces.h) */
+#define RTN_LIGHTS 32768 /* a light that stands in the library's table many times: its work done once (gn_lights_..., lights.h) */
 #define RTN_BUILT (RTN_TREE | RTN_PATH | RTN_NEAR | RTN_RANGE | RTN_COPY | RTN_SCAN | RTN_PRS | RTN_FIND | RTN_HEAD | RTN_HCOPY | \
-                   RTN_PAIRS | RTN_LINE | RTN_STATE | RTN_SPRITE | RTN_PIECES)
+                   RTN_PAIRS | RTN_LINE | RTN_STATE | RTN_SPRITE | RTN_PIECES | RTN_LIGHTS)
 extern int g_routines;

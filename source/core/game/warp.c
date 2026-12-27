@@ -93,7 +93,7 @@
  *     warp: frame N req K refused level L act A via V[ direct] (why)
  *     warp: frame N req K cancelled by command | cancel ignored (why)
  *     warp: frame N lives refill on|off; extras on|off; upgrades on|off; upgrades after the first warp;
- *       bot mode on|off; follower on|off; tails follows on|off; end session
+ *       bot mode on|off; follower on|off; tails follows on|off; boss rings reset on|off; end session
  *   boundary lines:
  *     warp: frame N req K char C applied at story start (was X)
  *     warp: frame N story start (character X)
@@ -142,7 +142,8 @@
  *       entrance at a request; prev_level, prev_act, entrance at its door, e.g.
  *       poke: frame N w16 8C7492F6 0021 old 001A req 2 prev_level; the follower setting's poke:
  *       poke: frame N w8 8C7998A8 01 old 00 req 0 follower:story_flag_48; the tails setting's:
- *       poke: frame N w32 8C78C18C 00000001 old 00000000 req 0 option:tails_home) */
+ *       poke: frame N w32 8C78C18C 00000001 old 00000000 req 0 option:tails_home; the boss rings setting's:
+ *       poke: frame N w16 8C752B24 0000 old 0030 req 0 option:boss_rings) */
 #include "core/game/warp.h"
 #include "core/game/warp_doors.h"
 #include "core/game/warp_targets.h"
@@ -212,6 +213,10 @@ static struct {
     int on, dry, bot, lives, upgrades, extras, follower, ended;
     int no_tails;           /* the tails setting is off (warp_set_tails(0)): the word at every level start */
     int tails_wrote;        /* the word holds the 1 this machine wrote (cleared when it reads 0) */
+    int boss_rings;         /* the boss rings setting is on (warp_set_boss_rings): the count to 0 at a boss's start */
+    int ring_known;         /* boss_rings_step: a boundary outside a level start has been seen since it is on ... */
+    u32 ring_before;        /* ... and the count there, the one the player brings */
+    int ring_done;          /* this level start has been looked at (at its first boundary) */
     u32 frame, req_n, pokes;
     /* session character */
     int sess_char, char_state;
@@ -303,6 +308,7 @@ static int allowed(u32 a, int size) {
     if ((size == 1 && a == SA_V_STORY_IDX) || (size == 4 && a == SA_V_LAST_STORY)) return 1; /* title_start */
     if (size == 2 && (a == SA_V_LEVEL || a == SA_V_ACT)) return 1; /* title_start: SetLevelAndAct(0, 0) */
     if (size == 4 && a == SA_V_NO_FOLLOWER) return 1;
+    if (size == 2 && a == SA_V_RINGS) return 1; /* boss_rings_step: 0 only */
     for (const WarpUpgrade *u = g_warp_upgrades; u->ch != 0xFF; u++)
         if (u->addr == a && u->size == size) return 1;
     return 0;
@@ -576,6 +582,12 @@ void warp_set_tails(int follows) {
     wlog("warp: frame %u tails follows %s", (unsigned)W.frame, W.no_tails ? "off" : "on");
 }
 
+void warp_set_boss_rings(int on) {
+    W.boss_rings = on != 0;
+    W.ring_known = W.ring_done = 0;
+    wlog("warp: frame %u boss rings reset %s", (unsigned)W.frame, W.boss_rings ? "on" : "off");
+}
+
 void warp_set_movie_end(int on) {
     W.movie_end = on != 0;
     wlog("warp: frame %u movie end %s", (unsigned)W.frame, W.movie_end ? "on" : "off");
@@ -600,7 +612,10 @@ static int wait_reason(const Snap *s) {
     if (si->ls == 0x12 || si->ls == 0x13) return WARP_WAIT_GAMEOVER;
     if (si->ls != 0xF) return WARP_WAIT_LOAD;
     if (si->ev != -1) return WARP_WAIT_EVENT;
-    if (si->results) return WARP_WAIT_RESULTS;
+    /* Results stand only in a stage (game mode 4). In an adventure field, a Chao garden or the Chao Race (mode 5) scene.c's results
+     * latch means that the game has taken the controls for something of its own, such as the race's menu: the warp then
+     * goes when the player can move again (the latch ends with the controls: ctrl and p1 are not both on here). */
+    if (si->results && si->mode != 5) return WARP_WAIT_RESULTS;
     if (s->exitreq != 0) return WARP_WAIT_EXIT;
     if (!(si->ctrl && si->p1)) return WARP_WAIT_CONTROL;
     return WARP_WAIT_FREE;
@@ -1624,6 +1639,27 @@ static void tails_step(const Snap *s) {
     }
 }
 
+/* The boss rings setting. The game's own check at a level load (8C04E3AA) puts the ring count to 0 for the levels up to
+ * 14, Twinkle Circuit and Sand Hill and leaves it for the bosses (levels 15 to 25); the level state becomes 4 in the
+ * same game frame. This is that check for the bosses, at the first boundary after it: level state 4, no player yet (he
+ * is made in a later game frame), nothing of the boss's own has run. Once a level start and only while the count is the
+ * one the player brought, so rings a boss gives itself (Super Sonic's 50, given by Perfect Chaos' program when the
+ * fight begins) are never touched. A change of act inside a boss keeps the player object and is no level start; after a
+ * death or a restart the game has put the count to 0 itself. */
+static void boss_rings_step(const Snap *s) {
+    const u32 rings = rd(SA_V_RINGS, 2);
+    if (s->si.ls != 4 || rd(SA_V_PLAYER1, 4) != 0) {
+        W.ring_known = 1;
+        W.ring_before = rings;
+        W.ring_done = 0;
+        return;
+    }
+    if (!W.ring_known || W.ring_done) return;
+    W.ring_done = 1;
+    if (s->si.lv >= SA_LEVEL_BOSS_FIRST && s->si.lv <= SA_LEVEL_BOSS_LAST && rings != 0 && rings == W.ring_before)
+        poke(SA_V_RINGS, 2, 0, 0, "option:boss_rings");
+}
+
 static void assist_step(const Snap *s) {
     const SceneInfo *si = &s->si;
     if (!in_story(si)) return; /* menus, loads between modes, the title's attract demos: no assist writes */
@@ -1647,6 +1683,7 @@ static void assist_step(const Snap *s) {
         poke(SA_V_EF_STORY_SONIC, 1, 1, 0, "follower:story_flag_48");
     /* The tails setting (warp.h): nothing is read while it is at the game's behaviour and no 1 of ours is left. */
     if (W.no_tails || W.tails_wrote) tails_step(s);
+    if (W.boss_rings) boss_rings_step(s); /* off: nothing read, nothing written */
 }
 
 void warp_boundary(u32 frame) {
@@ -1727,6 +1764,7 @@ void warp_status(WarpStatus *o) {
     o->upgrades = W.upgrades;
     o->follower = W.follower;
     o->tails_follows = !W.no_tails;
+    o->boss_rings = W.boss_rings;
     o->warped = W.warped;
     o->extras = W.extras;
     o->hung = W.hung;
@@ -1869,7 +1907,8 @@ int warp_command_line(const char *line, u32 *frame) {
     if (!strncmp(p, "lives refill o", 14) || !strncmp(p, "extras o", 8) || !strncmp(p, "upgrades on", 11) ||
         !strncmp(p, "upgrades off", 12) || !strncmp(p, "upgrades after", 14) || !strncmp(p, "end session", 11) ||
         !strncmp(p, "bot mode o", 10) || !strncmp(p, "follower on", 11) || !strncmp(p, "follower off", 12) ||
-        !strncmp(p, "tails follows on", 16) || !strncmp(p, "tails follows off", 17) || !strncmp(p, "save file o", 11) ||
+        !strncmp(p, "tails follows on", 16) || !strncmp(p, "tails follows off", 17) ||
+        !strncmp(p, "boss rings reset o", 18) || !strncmp(p, "save file o", 11) ||
         !strncmp(p, "save file closed", 16) || !strncmp(p, "movie end on", 12) || !strncmp(p, "movie end off", 13))
         goto yes;
     return 0;
@@ -1917,6 +1956,8 @@ void warp_feed_command(const char *line) {
     else if (!strncmp(p, "follower off", 12)) warp_set_follower(0);
     else if (!strncmp(p, "tails follows on", 16)) warp_set_tails(1);
     else if (!strncmp(p, "tails follows off", 17)) warp_set_tails(0);
+    else if (!strncmp(p, "boss rings reset on", 19)) warp_set_boss_rings(1);
+    else if (!strncmp(p, "boss rings reset off", 20)) warp_set_boss_rings(0);
     else if (!strncmp(p, "save file open", 14)) warp_set_file_open(1);
     else if (!strncmp(p, "save file closed", 16)) warp_set_file_open(0);
     else if (!strncmp(p, "movie end on", 12)) warp_set_movie_end(1);
@@ -1926,7 +1967,7 @@ void warp_feed_command(const char *line) {
 /* ---- scripted commands ------------------------------------------------------------------ */
 
 enum { SC_CHAR, SC_WARP, SC_WARPD, SC_MENU_WARP, SC_CANCEL, SC_LIVES, SC_EXTRAS, SC_UPGRADES, SC_FOLLOWER, SC_TAILS,
-       SC_BTN, SC_SKIP, SC_END };
+       SC_BOSSRINGS, SC_BTN, SC_SKIP, SC_END };
 
 int warp_script_parse(WarpScript *s, const char *text) {
     memset(s, 0, sizeof *s);
@@ -1956,6 +1997,7 @@ int warp_script_parse(WarpScript *s, const char *text) {
         else if (sscanf(p, "upgrades %d%n", &a, &used) == 1) k = SC_UPGRADES;
         else if (sscanf(p, "follower %d%n", &a, &used) == 1) k = SC_FOLLOWER;
         else if (sscanf(p, "tails %d%n", &a, &used) == 1) k = SC_TAILS;
+        else if (sscanf(p, "bossrings %d%n", &a, &used) == 1) k = SC_BOSSRINGS;
         else if (sscanf(p, "btn %x,%d%n", (unsigned *)&a, &b, &used) == 2) k = SC_BTN;
         else if (!strncmp(p, "end", 3)) { k = SC_END; used = 3; }
         else if (!strncmp(p, "skip", 4)) { k = SC_SKIP; used = 4; }
@@ -1995,6 +2037,7 @@ int warp_script_run(WarpScript *s, u32 frame) {
         case SC_UPGRADES: warp_set_upgrades(c->a); break;
         case SC_FOLLOWER: warp_set_follower(c->a); break;
         case SC_TAILS: warp_set_tails(c->a); break;
+        case SC_BOSSRINGS: warp_set_boss_rings(c->a); break;
         case SC_BTN: s->btn = (u32)c->a; s->btn_until = frame + (u32)(c->b > 0 ? c->b : 0); break;
         case SC_SKIP: s->skip_at = frame + 1u; break;
         case SC_END: warp_end(frame); end = 1; break;
