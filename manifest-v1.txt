@@ -1,10 +1,10 @@
 sarecomp3ds-update 1 release
-seq 3
-game sarecomp3ds 0.5.0 37920192 7aecff63363ffe84add653f6650036314de0431b906015f458bd9f7003848512 v0.5.0/sarecomp3ds.cia
+seq 4
+game sarecomp3ds 0.5.1 38481344 3781ed71f1e36d682d5d5e379f5b0daccc5fe7f0768ed571a79ba9ea9d55d363 v0.5.1/sarecomp3ds.cia
 game sarecomp3ds-3d 0.2.0 37703104 add19bd28a79c231d48abd6fe965ab258945c00e083b469e3d614dd516d551bd v0.2.0-3d/sarecomp3ds-3d.cia
-point sarecomp3ds Much faster in general
-point sarecomp3ds 3D with the 3D slider, in the one game
-point sarecomp3ds 800 pixels across while the 3D slider is down
-point sarecomp3ds Item box picture no longer blurred in Speed Highway
+point sarecomp3ds Fixed: the game froze when you chose Sound Output
+point sarecomp3ds Fixed: buttons lost while saving, missing sounds
+point sarecomp3ds Light and gloss show their real colours
+point sarecomp3ds 3D in the game's menus, and a Stronger 3D switch
 end
-sig k1 qLTv27m9MX8BcrADRfs1+7q5Nq3lk/eUpJ+oshiZ0H1HendV6AzbBo0IBhx7CWMCockVP0vmUZwO96MpBOsnBg==
+sig k1 3hbWXz/Q65wrm2repnKUfKbw3w1+4D44LR/1XpvaVfxAwO/f3+Gfx6mMTmEgIi0WHW6hxpAZUSbWy9rVsVx9Ag==
