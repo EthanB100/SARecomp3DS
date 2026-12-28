@@ -1,10 +1,22 @@
 sarecomp3ds-update 1 release
-seq 4
-game sarecomp3ds 0.5.1 38481344 3781ed71f1e36d682d5d5e379f5b0daccc5fe7f0768ed571a79ba9ea9d55d363 v0.5.1/sarecomp3ds.cia
+seq 5
+game sarecomp3ds 0.5.2 38567360 345af6429fe95944ffffefc4fcde51d76438247b564aa39fe05e11e0f232ffd3 v0.5.2/sarecomp3ds.cia
 game sarecomp3ds-3d 0.2.0 37703104 add19bd28a79c231d48abd6fe965ab258945c00e083b469e3d614dd516d551bd v0.2.0-3d/sarecomp3ds-3d.cia
-point sarecomp3ds Fixed: the game froze when you chose Sound Output
-point sarecomp3ds Fixed: buttons lost while saving, missing sounds
-point sarecomp3ds Light and gloss show their real colours
-point sarecomp3ds 3D in the game's menus, and a Stronger 3D switch
+point sarecomp3ds Faster, most of all when you play as Tails
+point sarecomp3ds Keep game speed is On now, skips fewer pictures
+point sarecomp3ds Reset rings at bosses is On now: Settings > Game
+point sarecomp3ds Deeper 3D: lower the slider if it is too much
+note sarecomp3ds Faster: the fight with Chaos 4 as Tails had 29 pictures a second in our test, not 25 (New 3DS XL, without 3D).
+note sarecomp3ds Also faster: Windy Valley 3 as Tails, Sky Deck 3 and Chaos 4 as Sonic, and, by less, Hot Shelter 3 as Gamma.
+note sarecomp3ds Holding Tails' spin attack and charging Sonic's Light Speed Dash slow the game down less than before.
+note sarecomp3ds Keep game speed is On now: where the console cannot keep up, the game skips pictures and slows down less.
+note sarecomp3ds Reset rings at bosses is On now: you start a boss with 0 rings. To keep them, turn it off in Settings > Game.
+note sarecomp3ds You keep your rings in Trial, at the three robots Gamma fights inside a stage, and against other characters.
+note sarecomp3ds Had you turned one of the two on and off again in 0.5.1? Then turn it off once more: 0.5.1 did not note it.
+note sarecomp3ds The 3D is as deep as with the switch "Stronger 3D", which is gone. If it strains your eyes, lower the slider.
+note sarecomp3ds Of the game's menus only the character select is still in 3D. The title and the other pages are flat now.
+note sarecomp3ds Warp: the parts of Sonic's Casinopolis have names, and Ice Cap 3 as Sonic begins in the cave.
+note sarecomp3ds Warp: Twinkle Park as Amy has a section 3. The progress bar fits your character's part of the stage better.
+note sarecomp3ds Your save stays, and so do your other settings.
 end
-sig k1 3hbWXz/Q65wrm2repnKUfKbw3w1+4D44LR/1XpvaVfxAwO/f3+Gfx6mMTmEgIi0WHW6hxpAZUSbWy9rVsVx9Ag==
+sig k1 7KSPxCkYzGk+hM02mPhh/L+nIQlKsdDg2UCf0dSOV9U8Ufwcg853g6uLD6bV4v+JNHh+y6rCZ3UMxXGNCsEfDA==
