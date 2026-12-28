@@ -258,12 +258,12 @@ static void t_arrive_route(void) {
     warp_status(&st);
     check(st.played, "status: played");
     /* another section of a stage is never direct, probed or not (the act change starts none of the
-     * section's tasks): Twinkle Park 1 to 2 (no ground), Ice Cap 3 to 2 (a fall from the sky), Casinopolis 2 to the
+     * section's tasks): Twinkle Park 1 to 2 (no ground), Ice Cap 3 to 2 (a fall from the sky), Casinopolis' sewers to the
      * pinball table (no ball), Emerald Coast 1 to 2; through Station Square and a level load, as the menu asks */
     static const struct { int lv, from, to; const char *what; } k_sec[] = {
         {3, 0, 1, "Twinkle Park 1 to 2: routed through Station Square (a level load starts the section)"},
         {8, 2, 1, "Ice Cap 3 to 2: routed through Station Square"},
-        {9, 1, 2, "Casinopolis 2 to the pinball table: routed through Station Square"},
+        {9, 1, 2, "Casinopolis' sewers to the pinball table: routed through Station Square"},
         {1, 0, 1, "Emerald Coast 1 to 2: routed through Station Square"},
     };
     for (size_t i = 0; i < sizeof k_sec / sizeof k_sec[0]; i++) {
@@ -332,6 +332,211 @@ static void t_arrive_route(void) {
     w16(SA_V_LSTATE, 0xF);
     run(1);
     check(has("arrived level 26 act 1"), "same-level target: then arrival at the act");
+}
+
+/* ---- a place inside an act (warp.c, warp_targets.h WarpPlace) ---- */
+static void wf(u32 a, f32 v) { w32(a, f2u(v)); }
+static void start_at(u32 row, u32 lv, u32 act, f32 x, f32 y, f32 z, u32 ang) {
+    w16(row, lv);
+    w16(row + 2, act);
+    wf(row + 4, x);
+    wf(row + 8, y);
+    wf(row + 12, z);
+    w32(row + 16, ang);
+}
+#define ICE1 (SA_STARTS + SA_START_ROW)   /* Sonic's start of Ice Cap's second act in the made-up table */
+#define ICE2 (ICE1 + SA_START_ROW)
+#define TP1 0x8C19D2D4u                   /* Amy's of Twinkle Park's second act */
+static void starts(void) {
+    start_at(SA_STARTS, 8, 0, 1, 2, 3, 0);
+    start_at(ICE1, 8, 1, 1060, 336, 280, 0);
+    start_at(ICE2, 8, 2, 120, 375, -40, 0x8800);
+    start_at(ICE2 + SA_START_ROW, 43, 0, 0, 0, 0, 0);
+    start_at(TP1, 3, 1, 723, 70, -358, 0xC000);
+    start_at(TP1 + SA_START_ROW, 43, 0, 0, 0, 0, 0);
+}
+static int start_is(u32 row, f32 x, f32 y, f32 z, u32 ang) {
+    return u2f(sa_rd32(row + 4)) == x && u2f(sa_rd32(row + 8)) == y && u2f(sa_rd32(row + 12)) == z && sa_rd32(row + 16) == ang;
+}
+static int ice_ours(void) { return start_is(ICE1, 700, 335, -203, 0x96C0); }
+static int ice_theirs(void) { return start_is(ICE1, 1060, 336, 280, 0); }
+static void record(u32 lv, u32 act, f32 x, f32 y, f32 z) {
+    w16(SA_V_RESTART, lv << 8 | act);
+    w32(SA_V_RESTART + 8, 1);
+    wf(SA_V_RESTART + 12, x);
+    wf(SA_V_RESTART + 16, y);
+    wf(SA_V_RESTART + 20, z);
+}
+/* the game takes the request: the fade, the load of (lv, act), free play there */
+static void taken(u32 lv, u32 act) {
+    w16(SA_V_EXIT_REQ, 0);
+    w16(SA_V_LSTATE, 9);
+    run(3);
+    game(lv >= 26 ? 5 : 4, 4, lv, act);
+    run(2);
+    game(lv >= 26 ? 5 : 4, 0xF, lv, act);
+    run(2);
+}
+static void to_ice3(int via) { /* from a field to the end of the cave */
+    reset(0);
+    starts();
+    story(0);
+    warp_arm(F, 8, 2, via);
+    run(30);
+}
+static void t_place(void) {
+    WarpStatus st;
+    to_ice3(WARP_VIA_MENU);
+    check(has("armed level 8 act 2 char 0 at 26,3 mode 5 lstate F event -1 via menu place") && has("request level 8 act 1 how free") &&
+              sa_rd16(SA_V_NEXT_LEVEL) == 8 && sa_rd16(SA_V_NEXT_ACT) == 1,
+          "a place: Ice Cap 3 loads the act that holds the end of the cave");
+    check(ice_ours() && start_is(ICE2, 120, 375, -40, 0x8800) && start_is(TP1, 723, 70, -358, 0xC000) &&
+              sa_rd16(ICE1) == 8 && sa_rd16(ICE1 + 2) == 1 && count("start_") == 4,
+          "a place: the act's start holds it with the request, no other start");
+    taken(8, 1);
+    record(8, 1, 700, 335, -203);
+    warp_status(&st);
+    check(has("arrived level 8 act 1 char 0") && !has("arrived-other") && st.outcome == WARP_OUT_ARRIVED && st.act == 2,
+          "a place: arrived, the status names the row");
+    check(warp_here() == 2, "a place: he is in Ice Cap 3");
+    static const u8 k_ls[] = {6, 4, 0xF, 0x10, 0xB, 4, 0xF, 8, 0x12, 0x13, 1, 4, 0xF}; /* a death, Restart, GAME OVER */
+    int held = 1;
+    for (size_t i = 0; i < sizeof k_ls; i++) {
+        w16(SA_V_LSTATE, k_ls[i]);
+        run(20);
+        held &= ice_ours();
+    }
+    w16(SA_V_ACT, 2);
+    record(8, 2, 120, 375, -40);
+    run(20);
+    check(held && ice_ours() && count("start_") == 4 && warp_here() == 2, "a place: the start stays while he is in the stage");
+    /* on the board: the section's beginning lies in the act before, so it is not "already there" */
+    check(warp_arm(F, 8, 1, WARP_VIA_MENU) > 0, "a place: from the board to Ice Cap 2");
+    warp_cancel(F);
+    check(warp_arm(F, 8, 2, WARP_VIA_MENU) > 0, "a place: from the board to the end of the cave");
+    run(30);
+    check(has("route via level 26 act 0") && ice_ours() && sa_rd16(SA_V_NEXT_LEVEL) == 26, "a place: by way of a field");
+    taken(26, 0);
+    check(ice_theirs() && has("back:start_x") && count("start_") == 8, "a place: out of the stage the game's own start is back");
+    run(30);
+    check(ice_ours() && sa_rd16(SA_V_NEXT_LEVEL) == 8 && sa_rd16(SA_V_NEXT_ACT) == 1 && count("start_") == 12,
+          "a place: and the place again with the request for it");
+    taken(8, 1);
+    record(8, 1, 706, 335, -200);
+    check(warp_arm(F, 8, 2, WARP_VIA_MENU) == -WARP_REF_THERE, "a place: at the end of the cave he is there already");
+    record(8, 1, 1060, 336, 280);
+    check(warp_here() == 1 && warp_arm(F, 8, 1, WARP_VIA_MENU) == -WARP_REF_THERE, "a place: come from Ice Cap 1 he is in Ice Cap 2");
+    check(warp_arm(F, 8, 2, WARP_VIA_MENU) > 0, "a place: and may warp to the end of the cave");
+    warp_cancel(F);
+    record(8, 1, 700, 335, -203);
+    check(warp_arm(F, 8, 1, WARP_VIA_MENU) > 0, "a place: from the end of the cave to Ice Cap 2");
+    run(30);
+    taken(26, 0);
+    run(30);
+    check(ice_theirs() && has("request level 8 act 1 how free") && sa_rd16(SA_V_NEXT_ACT) == 1, "a place: Ice Cap 2 at the game's own start");
+    /* the story left: the title */
+    to_ice3(WARP_VIA_SCRIPT);
+    taken(8, 1);
+    game(0xA, 0x15, 0, 0);
+    run(2);
+    check(ice_theirs() && count("start_") == 8, "a place: the title: the game's own start is back");
+    /* requests that end without it */
+    to_ice3(WARP_VIA_SCRIPT);
+    run(700);
+    check(has("rejected") && ice_theirs(), "a place: rejected: back");
+    to_ice3(WARP_VIA_SCRIPT);
+    w16(SA_V_LSTATE, 0x10);
+    run(4900);
+    check(has("failed (not reached") && ice_theirs(), "a place: not reached: back");
+    to_ice3(WARP_VIA_SCRIPT);
+    w16(SA_V_EXIT_REQ, 0); /* a death takes the exit */
+    w16(SA_V_LSTATE, 6);
+    run(1);
+    check(has("took another exit") && ice_theirs(), "a place: lost to a death: back");
+    warp_cancel(F);
+    run(40);
+    check(ice_theirs() && count("start_") == 8, "a place: cancelled then: nothing more");
+    to_ice3(WARP_VIA_SCRIPT);
+    taken(33, 0); /* somewhere else */
+    run(30);
+    check(has("failed (the game took the player elsewhere)") && ice_theirs(), "a place: taken elsewhere: back");
+    /* who has a place, and who has none */
+    to_ice3(WARP_VIA_SCRIPT | WARP_VIA_DIRECT);
+    check(!has("start_") && sa_rd16(SA_V_NEXT_ACT) == 2 && !has(" place"), "a place: a script's direct warp goes to the act itself");
+    to_ice3(WARP_VIA_BOT);
+    check(!has("start_") && sa_rd16(SA_V_NEXT_ACT) == 2, "a place: the bot too");
+    reset(0);
+    starts();
+    story(2);
+    warp_arm(F, 8, 2, WARP_VIA_MENU);
+    run(30);
+    check(!has("start_") && sa_rd16(SA_V_NEXT_ACT) == 2, "a place: Tails' Ice Cap is his race");
+    check(warp_arm(F, 3, 1 | WT_AGAIN, WARP_VIA_SCRIPT) < 0, "a place: Amy's castle is no target for Tails");
+    /* Amy's castle: once before the hall of mirrors, once after it */
+    for (int again = 0; again < 2; again++) {
+        reset(0);
+        starts();
+        story(5);
+        warp_arm(F, 3, again ? 1 | WT_AGAIN : 1, WARP_VIA_MENU);
+        run(30);
+        check(sa_rd16(SA_V_NEXT_LEVEL) == 3 && sa_rd16(SA_V_NEXT_ACT) == 1 &&
+                  (again ? start_is(TP1, 350, 100, 550, 0xC000) : start_is(TP1, 723, 70, -358, 0xC000)),
+              again ? "Amy: section 3 begins after the hall" : "Amy: section 1 at the castle's front");
+        taken(3, 1);
+        record(3, 1, again ? 350.0f : 723.0f, again ? 100.0f : 70.0f, again ? 550.0f : -358.0f);
+        warp_status(&st);
+        check(st.outcome == WARP_OUT_ARRIVED && warp_here() == (again ? 1 | WT_AGAIN : 1), "Amy: and she is in that section");
+    }
+    check(warp_arm(F, 3, 1, WARP_VIA_MENU) > 0, "Amy: from section 3 to section 1");
+    warp_cancel(F);
+    record(3, 1, 723, 70, -358);
+    check(warp_arm(F, 3, 1 | WT_AGAIN, WARP_VIA_MENU) > 0, "Amy: from section 1 to section 3");
+    /* the recordings: the armed line's word "place" tells the shadow check; one from before it has none */
+    for (int old = 0; old < 2; old++) {
+        reset(0);
+        starts();
+        story(0);
+        char l[160];
+        snprintf(l, sizeof l, "warp: frame %u req 2 armed level 8 act 2 char 0 at 26,3 mode 5 lstate F event -1 via script%s\n",
+                 (unsigned)F, old ? "" : " place");
+        warp_feed_command(l);
+        run(30);
+        check(old ? sa_rd16(SA_V_NEXT_ACT) == 2 && !has("start_") && !has(" place") : ice_ours() && has("via script place"),
+              old ? "a place: an older recording's warp goes to the act itself" : "a place: a recording's warp goes there");
+    }
+}
+/* dry mode writes the same lines: the pokes applied as a replay does */
+static void t_place_dry(void) {
+    static char live[4096][200];
+    int nl = 0, same = 1;
+    for (int dry = 0; dry < 2; dry++) {
+        reset(dry);
+        starts();
+        int k = 0;
+        game(0xB, 0x15, 0, 0);
+        warp_set_story_char(F, 0);
+        for (int phase = 0; phase < 7; phase++) {
+            static const u8 k_n[7] = {5, 2, 55, 30, 3, 40, 10};
+            if (phase == 1) game(0x10, 0x15, 0, 0);
+            if (phase == 2) game(5, 0xF, 26, 3);
+            if (phase == 3) warp_arm(F, 8, 2, WARP_VIA_MENU);
+            if (phase == 4) { w16(SA_V_EXIT_REQ, 0); w16(SA_V_LSTATE, 9); }
+            if (phase == 5) game(4, 0xF, 8, 1);
+            if (phase == 6) game(5, 0xF, 33, 1);
+            for (int i = 0; i < k_n[phase]; i++) {
+                cpu();
+                warp_boundary(++F);
+                for (; dry && k < g_nlog; k++) {
+                    unsigned fr, bits, a, v, o;
+                    if (sscanf(g_log[k], "poke: frame %u w%u %x %x old %x", &fr, &bits, &a, &v, &o) == 5)
+                        warp_apply_logged(a, (int)bits / 8, v, o);
+                }
+            }
+        }
+        if (!dry) memcpy(live, g_log, sizeof live), nl = g_nlog;
+    }
+    for (int i = 0; i < nl; i++) same &= !strcmp(live[i], g_log[i]);
+    check(same && nl == g_nlog && count("start_") == 8 && ice_theirs(), "a place: dry mode makes the live run's lines");
 }
 
 static void t_redirect_guards(void) {
@@ -1335,7 +1540,7 @@ static void t_tails(void) {
     check(ws.tails_follows == 0 && has("warp: frame 0 tails follows off"), "tails: the script command turns it off");
 }
 
-/* The boss rings setting (the play app's "Reset rings at bosses", Off by default): the ring count written 0 at the
+/* The boss rings setting (the play app's "Reset rings at bosses", On by default there): the ring count written 0 at the
  * first boundary of a boss's level start (level state 4, no player yet, levels 15 to 25), once, and only while it is
  * still the count the player brought; never for a stage, a field or a title demo, never on an act change inside a boss
  * (the player object stays) or for rings the boss gave; nothing at all while off (warp_init's default); dry mode makes
@@ -2957,6 +3162,7 @@ static void t_lines(void) {
     check(n == 1 && replog_hash_ok(h, 1, 1, 0xE2CF0E4Au, 2) && !replog_hash_ok(h, 0xCEF98D62u, 0xA103AF92u, 1, 2),
           "and main RAM too where the work of a step that is not drawn is in the other state");
     check(!r.have_hidden && !r.hidden, "replay log: without its line that work is not left out");
+    check(!r.have_unseen && !r.unseen, "replay log: without its line a model outside the picture is drawn whole");
     replog_free(&r);
     /* the game's Sound Output at the start (core/hw/dc_hw.h): the first line alone, whole, and stereo without it */
     replog_init(&r);
@@ -2976,8 +3182,57 @@ static void t_lines(void) {
     replog_line(&r, "fast: hidden off\n");
     replog_finish(&r);
     check(r.have_hidden && r.hidden == 1 && r.have_trifar && !r.trifar, "replay log: that work's first line");
+    check(!r.have_unseen, "replay log: that work's line says nothing of the models outside the picture");
+    check(!r.have_tails_once && !r.tails_once, "replay log: without its line Tails is not drawn once");
     check(!r.have_busword && !r.busword, "replay log: without its line the controller bus's list is read the old way");
     replog_free(&r);
+    /* the placed objects that are too far away (core/natives/objfar.h): the same */
+    for (int on = 0; on < 2; on++) {
+        replog_init(&r);
+        check(!r.have_objfar && !r.objfar, "replay log: without its line every placed object is asked for");
+        replog_line(&r, "sys: objfar 1 config -1 replay -\n");
+        replog_line(&r, "fast: objfar: 9 placed objects passed over, 1 asked for in full\n");
+        replog_line(&r, on ? "fast: objfar on\n" : "fast: objfar off\n");
+        replog_line(&r, "fast: objfar on\n");
+        replog_finish(&r);
+        check(r.have_objfar && r.objfar == on && !r.have_hidden, "replay log: the far objects, their first line");
+        replog_free(&r);
+    }
+    /* a model outside the picture left at once (core/natives/unseen.h): its first line decides, on its own */
+    replog_init(&r);
+    replog_line(&r, "fast: unseen: 1200 models left at once\n");
+    replog_line(&r, "fast: unseen o"); /* cut by closing the emulator */
+    check(!r.have_unseen, "replay log: neither the count nor a cut line is the state of the models outside the picture");
+    replog_line(&r, "fast: unseen on\r\n");
+    replog_line(&r, "fast: unseen off\n");
+    replog_finish(&r);
+    check(r.have_unseen && r.unseen == 1 && !r.have_hidden && !r.have_trifar, "replay log: the models outside the picture, first line");
+    replog_free(&r);
+    /* Tails drawn once (core/natives/tailsonce.h): the same */
+    for (int on = 0; on < 2; on++) {
+        replog_init(&r);
+        replog_line(&r, "sys: tails_once 1 config -1 replay -\n");
+        replog_line(&r, "fast: tails once: 9 models left out, 1 drawn again\n");
+        replog_line(&r, on ? "fast: tails once on\n" : "fast: tails once off\n");
+        replog_line(&r, "fast: tails once on\n");
+        replog_finish(&r);
+        check(r.have_tails_once && r.tails_once == on && !r.have_hidden, "replay log: Tails drawn once, its first line");
+        replog_free(&r);
+    }
+    /* a sheet of water as one thing (core/natives/water.h): the first line's number, its parts; other lines that begin so are none */
+    replog_init(&r);
+    check(!r.have_water && !r.water, "replay log: without its line a sheet of water is made as every piece");
+    replog_line(&r, "sys: water 15 config -1 replay -1 (a sheet of water as one thing)\n");
+    replog_line(&r, "water: key 15, flights 11380\n");
+    replog_line(&r, "fast: water 7\n");
+    replog_line(&r, "fast: water 15\n");
+    replog_finish(&r);
+    check(r.have_water && r.water == 7 && !r.have_hidden, "replay log: the sheet of water, its first line");
+    replog_free(&r);
+    for (int rec = -1; rec < 16; rec++)
+        check(replog_water_state(-1, 0, rec, 15) == 15 && replog_water_state(-1, 1, rec, 15) == (rec > 0 ? rec : 0) &&
+              replog_water_state(3, 0, rec, 15) == 3 && replog_water_state(3, 1, rec, 0) == 3 && replog_water_state(0, 1, rec, 15) == 0,
+              "the sheet of water: the key decides, else a replay's recording, else the program");
     /* the controller bus's list (core/hw/dc_hw.h g_busword): its first line decides, in a log of either engine */
     for (int on = 0; on < 2; on++) {
         replog_init(&r);
@@ -3035,6 +3290,22 @@ static void t_replay_state(void) {
                   "g_hidden_on = replog_trifar_state(g_cfg.hidden_draw, replaying, hid_rec, 1) && g_hid_nmain;") == 1 &&
           src_has("source/platform/3ds/main.c", "g_hidden_on = ") == 1 && !src_has("source/platform/3ds/hwsys.c", "g_hidden_on"),
           "the work of a step that is not drawn: the same");
+    check(src_has("source/platform/3ds/hwsys.c", "g_cfg.objfar = -1;") == 1 &&
+          src_has("source/platform/3ds/main.c", "g_objfar_on = replog_trifar_state(g_cfg.objfar, replaying, far_rec, 1);") == 1 &&
+          src_has("source/platform/3ds/main.c", "g_objfar_on = ") == 1 && !src_has("source/platform/3ds/hwsys.c", "g_objfar_on"),
+          "the placed objects that are too far away: the same");
+    check(src_has("source/platform/3ds/hwsys.c", "g_cfg.unseen = -1;") == 1 &&
+          src_has("source/platform/3ds/main.c", "g_unseen_on = replog_trifar_state(g_cfg.unseen, replaying, un_rec, 1) && (g_cfg.offscreen & NJO_MODELS) == NJO_MODELS;") == 1 &&
+          src_has("source/platform/3ds/main.c", "g_unseen_on = ") == 1 && !src_has("source/platform/3ds/hwsys.c", "g_unseen_on") &&
+          src_has("source/platform/3ds/main.c", "if (un_other) g_rep_without = 2;") == 1,
+          "a model outside the picture left at once: the same, and in the other state sound RAM alone is compared");
+    check(src_has("source/platform/3ds/hwsys.c", "g_cfg.tails_once = -1;") == 1 &&
+          src_has("source/platform/3ds/main.c", "g_tails_once = replog_trifar_state(g_cfg.tails_once, replaying, to_rec, 1);") == 1 &&
+          src_has("source/platform/3ds/main.c", "g_tails_once = ") == 1 && !src_has("source/platform/3ds/hwsys.c", "g_tails_once"),
+          "Tails drawn once: the same");
+    check(src_has("source/platform/3ds/hwsys.c", "g_cfg.water = -1;") == 1 &&
+          src_has("source/platform/3ds/main.c", "g_water = replog_water_state(g_cfg.water, replaying, wat_rec, WA_ALL);") == 1 &&
+          !src_has("source/platform/3ds/hwsys.c", "g_water"), "a sheet of water as one thing: the same");
 }
 
 /* The results latch (scene.c): player 1's controller off with control on in a running level reads as a results
@@ -3659,6 +3930,8 @@ int main(void) {
     t_rejected();
     t_failed();
     t_arrive_route();
+    t_place();
+    t_place_dry();
     t_redirect_guards();
     t_results_latch();
     t_forced_hung_left();

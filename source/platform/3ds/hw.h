@@ -90,6 +90,10 @@
 
 /* ---- configuration (sdmc:/3ds/sarecomp/config.txt, all keys optional; the hardware test reads test_config.txt
  * instead when that file exists: hwsys.c hw_config_path) ---- */
+/* "Keep game speed" of a player who never touched the row: 0 Off, 1 On. This is the one line to change for that; the
+ * row, settings.txt and config.txt's keep_speed go on working as they do. */
+#define KEEP_SPEED_DEFAULT 1
+
 typedef struct HwConfig {
     int log;             /* the play app's session log (log.txt): 1 written; 0 (the play app's default) nothing at all: no
                             log.txt (the last one is not rotated either), no crash.txt or hang.txt (hwlog.c). The player
@@ -226,10 +230,11 @@ typedef struct HwConfig {
                             (60); 2: adaptive, 60 while the console keeps up, 30 when it falls behind (core fps60.h).
                             Needs video=60. A replay runs in its session's mode instead. */
     int keep_speed;      /* "Keep game speed" (settings key keep_speed; core/fast/lagstep.h, docs/design/lag-step.md):
-                            0 (default) the game's 2 logic steps a picture, as before; 1: when the console cannot keep
-                            up, the game runs a third step in the late picture (what a lagging Dreamcast does): fewer
-                            pictures a second, the game closer to its pace. Changes game state against a run without
-                            it, by design. The play app arms the step (its rule) only while it is on: at the start, or
+                            0 the game's 2 logic steps a picture, as before; 1: when the console cannot keep
+                            up, the game runs a third step in as many pictures as the clock asks for (what a lagging
+                            Dreamcast does with a late picture): a few pictures a second fewer, the game at its pace.
+                            Changes game state against a run without it, by design. The default is KEEP_SPEED_DEFAULT
+                            (above): On in the play app, 0 in the test builds. The play app arms the step (its rule) only while it is on: at the start, or
                             at the row's first On; the row then turns the policy on and off live; the test builds
                             arm it only with keep_speed=1. A replay runs in its session's mode instead. */
     int tails_follows;   /* "Tails follows Sonic" (settings key tails_follows; core/game/warp.h warp_set_tails): 0 (the
@@ -238,11 +243,11 @@ typedef struct HwConfig {
                             plays (a logged poke: line; not part of the save); 1 the game decides, as on the
                             Dreamcast. Read at each level start. The hardware test and the benchmark builds default
                             to 1 (a test key there); a replay keeps the game's behaviour (its poke: lines decide). */
-    int boss_rings;      /* "Reset rings at bosses" (settings key boss_rings; core/game/warp.h warp_set_boss_rings): 0
-                            (default) the rings from before stay at a boss, as on the Dreamcast; 1 the warp machine
-                            writes the ring count 0 at a boss's level start (a logged poke: line), as the game does for
-                            an action stage. Used by the play app and its benchmark build; a replay keeps the game's
-                            behaviour (its poke: lines decide). */
+    int boss_rings;      /* "Reset rings at bosses" (settings key boss_rings; core/game/warp.h warp_set_boss_rings): 1
+                            (the play app's default) the warp machine writes the ring count 0 at a boss's level start (a
+                            logged poke: line), as the game does for an action stage; 0 the rings from before stay at a
+                            boss, as on the Dreamcast. The hardware test and the benchmark builds default to 0 (a test
+                            key there); a replay keeps the game's behaviour (its poke: lines decide). */
     /* The scene skip's rows (core/game/sceneskip.h sceneskip_set_rows): always 1, set by hw_config_defaults only (no
      * Menu row, no settings.txt or config.txt key: an old skip_cutscenes= or skip_movies= line is ignored). START ends
      * a story cutscene, START or A a story movie (own save: the proven scenes and open movies only). Play app. */
@@ -271,9 +276,11 @@ typedef struct HwConfig {
     int update_rcvbuf_given; /* 1: config.txt has that line with a value it can have: a test, so what an earlier start
                             learned of the buffer is neither used nor written (update.c, ix_remember) */
     int keep_speed_rule; /* the rule with keep_speed=1 (a test key: config.txt / test_config.txt / a run file, never
-                            settings.txt; the console's A/B): 3 (default, the word "behind") wherever 2 steps run
-                            under about 28 pictures a second; 2 ("selective") only where 2 steps run under 24 and 3
-                            reach 90% of full speed; 1 ("always") every gameplay picture. The core's mode numbers. */
+                            settings.txt; the console's A/B): 4 (default, the word "clock") a third step for as many
+                            pictures as the wall clock asks for; 3 ("behind", the rule until 0.5.1) for every picture
+                            wherever 2 steps run under about 28 pictures a second; 2 ("selective") only where 2 steps
+                            run under 24 and 3 reach 90% of full speed; 1 ("always") every gameplay picture. The
+                            core's mode numbers. */
     int gd_keep;         /* 1 (default): files that every level load reads again are kept in 2 MB of linear memory (core hle.h
                             gd_keep_open); 0: read from the card each time. The same bytes at the same moment either way */
     int gd_big;          /* 1 (default): long disc commands with requests of up to 128 sectors (core hle.h g_gd_big);
@@ -368,11 +375,25 @@ typedef struct HwConfig {
                             names the key decides in a replay too (the hardware test's comparison of the two states):
                             where the recording's state is the other one, the checkpoints compare main and sound RAM.
                             Read at boot (main.c, core replog.h replog_trifar_state) */
+    int objfar;          /* 1: the search over the level's placed objects passes over those that the players cannot have
+                            come near since they were last looked at (core natives/objfar.h g_objfar_on); 0: it asks for
+                            each in every step, as before; -1 (default): no file names it. The game does the same either
+                            way, but the instruction count changes: the state a run or a replay has is decided as for
+                            trifar (its line: "fast: objfar on|off"), and the checkpoints likewise */
     int hidden_draw;     /* 1: the drawing work of a step that is not drawn is left out (core natives/hidden.h
                             g_hidden_on); 0: it runs, as before; -1 (default): no file names it. The game does the same
                             either way, but the instruction count and some words that nothing reads are not the same: the
                             state a run or a replay has is decided as for trifar (its line: "fast: hidden on|off"), and
                             where a recording's state is the other one, the checkpoints compare sound RAM alone */
+    int tails_once;      /* 1: while Tails is the player, what the game draws again of him, see-through and exactly on
+                            the solid first drawing, is left out (core natives/tailsonce.h g_tails_once); 0: it is drawn,
+                            as before; -1 (default): no file names it. A run's or a replay's state is decided as for
+                            hidden_draw (its line: "fast: tails once on|off"), and the checkpoints likewise */
+    int water;           /* a level's sheet of water as one thing (core natives/water.h g_water), a bit per part: 1 a player in
+                            flight, 2 the height over a model, 4 the sheet keeps its records and gets new heights, 8 the
+                            near list, the six ways and the heights in the lists; 0: piece by piece and triangle by triangle,
+                            as before; -1 (default): no file names it: all of it. The game does the same either way: the
+                            state is decided as for hidden_draw (its line: "fast: water N"), and the checkpoints likewise */
     int busword;         /* 1: an entry of the controller bus's list that asks nothing is one word (core dc_hw.h
                             g_busword), so the controller answers while the game uses the memory card too; 0: two words,
                             as until 0.5.0; -1 (default): no file names it: on, and a replay takes its recording's state
@@ -393,6 +414,11 @@ typedef struct HwConfig {
                             per part: 1 models beyond one edge, 2 such models at the near plane, 4 the triangles it cuts.
                             Default: all that are built (NJO_BUILT, 7). 0: all is sent, as before; on, yes, true: all.
                             The state is identical either way. Read at every model */
+    int unseen;          /* 1: a model that lies outside the picture whole is left as soon as that is known, before its lights
+                            and its sets (core natives/unseen.h g_unseen_on; only with bits 1 and 2 of offscreen); 0: it is lit
+                            and its strips are walked, as before; -1 (default): no file names it. A run's or a replay's
+                            state is decided as for hidden_draw (its line: "fast: unseen on|off"), and the checkpoints
+                            likewise */
     int leaves;          /* the matrix library's short routines in their lean form (core natives/matrix_leaf.h g_mx_leaf), a
                             bit per routine or group: 1 push, 2 pop, 4 point, 8 vector, 16 rotations, 32 normalise and
                             length, 64 translate and scale, 128 the copies, 256 five of them also for data named
@@ -400,6 +426,12 @@ typedef struct HwConfig {
                             matrix_native.c's blocks, as before; on, yes, true: all. The state is identical either way.
                             Read when a block is looked up, so it holds from the guest's first step (hwsys.c cfg_finish: at
                             boot, and in the hardware test at the run pick) */
+    int trails;          /* the glowing trails that the game draws as loose polygons (core natives/trails_on.h g_trails), a bit
+                            each: 1 the library's two calls for them, 0x8C63D354 and 0x8C63D5AC, 2 the steps of Tails'
+                            trails, 0x8C0BFD40 and 0x8C0C017E, 4 simple models without textures and light, 0x8C6214B4
+                            (plainmodel.h). Default: all that are built (TRL_BUILT, 7; a bit outside
+                            it does nothing and is cleared); 0: as before; on, yes, true: all. The same results and
+                            instruction counts either way. Read as leaves is */
     int whole;           /* routines of the game translated in one piece (core whole.h g_whole_on). 1, the game's default: the
                             routines; 0, the hardware test's: the blocks. Without them in the generated set the key does
                             nothing. Read as leaves is */
@@ -463,21 +495,16 @@ typedef struct HwConfig {
                               the player changes it there (main.c sound_output_keep); no row in the Menu. A replay takes
                               its recording's */
     /* Stereo 3D (the top screen's depth with the 3D slider; pvr_c3d.c, core/video/pvr_s3d.h). The strength comes from
-     * the slider (pvr_s3d_slider_px: 4.5 px per eye just above its bottom to 15 at its top, 1.4 times as much with
-     * Stronger 3D); nothing comes out of the screen and the look is "by scene". Stronger 3D is the one 3D setting; the
-     * others are config.txt's test keys (cfg_key; a stereo line in settings.txt, from the separate 3D game's row, is
-     * ignored and dropped at the next save): */
-    int stereo_strong;   /* the setting Stronger 3D, 0 (default) or 1: the slider's whole line 1.4 times as strong, 6.3 px
-                            to 21. The Menu changes it at any time (warpmenu.c live_apply); a picture on its way keeps the
-                            strength it was cut for (pvr_c3d.c, s3d_plan.h s3d_full_step) */
-    int stereo_strong_px; /* test key, 15..24 (default 21): Stronger 3D's strength at the slider's top in px */
+     * the slider (pvr_s3d_slider_px: 6.3 px per eye just above its bottom to 21 at its top); nothing comes out of the
+     * screen, the look is "by scene", and of the game's menus only the character select has depth
+     * (core/video/pvr_s3d_menu.h). There is no 3D setting: these are config.txt's test keys (cfg_key; a stereo or
+     * stereo_strong line in settings.txt, from the rows of earlier versions, is ignored and dropped at the next save): */
     int stereo;          /* 1 (default): the slider gives depth; 0: the top screen is always 2D */
     int ssaa3d;          /* test key, 0 or 1 (default): with supersampling on, 3D is armed too and each picture is drawn
                             on the target of its kind (s3d_plan.h); 0: no 3D while supersampling is on */
-    int stereo_force;    /* test key, 0..24 (default 0): this strength in px, at most the slider's top (15, or Stronger
-                            3D's), whatever stereo and (in an emulator) the slider say; on a console only while the
-                            slider reads above 0.1. The hardware test and the benchmark build only: the play app
-                            refuses it */
+    int stereo_force;    /* test key, 0..24 (default 0): this strength in px, at most the slider's top (21), whatever
+                            stereo and (in an emulator) the slider say; on a console only while the slider reads above
+                            0.1. The hardware test and the benchmark build only: the play app refuses it */
     int top_switch;      /* test key, 0 (default) or 2..3600: the strength goes to full (the slider's top, or
                             stereo_force's) and back to 0 by itself every that many renders, whatever the slider says, so
                             that flat pictures (800 dots with top800=1) and pairs take turns without a hand on the

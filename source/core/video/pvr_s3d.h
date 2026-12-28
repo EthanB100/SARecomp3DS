@@ -8,18 +8,17 @@
  *
  * The shift: a vertex with z = 1/w (1/(view distance); the near plane is 1.0) moves
  * horizontally by e * S * t screen pixels, e = -1 left eye, +1 right eye, S = the shift of a point at infinity (the
- * strength, 0..15 px of the 400-pixel top screen, 0..21 with the setting Stronger 3D), and t a factor per class of the
- * vertex's polygon:
+ * strength, 0..21 px of the 400-pixel top screen), and t a factor per class of the vertex's polygon:
  *   PVR_S3D_SCREEN  t = 0                   screen depth (menu pictures, movies, full-width bands, the lens flare)
  *   PVR_S3D_WORLD   t = max(1 - Zc z', -P') the 3D world: 1 at infinity, 0 at distance Zc, -P' at the pop-out clamp
  *   PVR_S3D_FRONT   t = -F P'               the front plane of the clamped world (HUD, subtitles, names)
  *   PVR_S3D_FAR     t = 1                   at infinity: additive near layers (the sun's glow and flare, light
  *                                           glare) with the key stereo_glow 1 (the default) or 2, else SCREEN
- *   PVR_S3D_M_*     the layers of the game's menus (pvr_s3d_menu.h, run after the rule below for a picture of the
- *                   menus): a flat layer t = PVR_S3D_MT_*, a model t = max(T (1 - ZC z'), 0)
+ *   PVR_S3D_M_*     the layers of the character select, the one page of the game's menus with depth
+ *                   (pvr_s3d_menu.h, run after the rule below for a picture of the menus; everything else in such a
+ *                   picture is SCREEN): a flat layer t = PVR_S3D_MT_*, a model t = max(T (1 - ZC z'), 0)
  * z' = z clamped as the vertex shader does it (1e-6..1e6, NaN -> 1e-6). P' = min(P, 6 / S): P * S never exceeds
- * 6 px. Zc is 40 in the game's menus (the title's backdrop mesh sits near screen depth). F = the front plane's factor
- * (0..1; the PC tools' key, 1 in the game).
+ * 6 px. Zc is 40 in the game's menus. F = the front plane's factor (0..1; the PC tools' key, 1 in the game).
  *
  * In the shader (pvr_gpu3d.v.pica) the shift is one uniform vector per run of batches, (x, y, z, w): t = max(1 + y z',
  * z), ndc_y += x t (ndc_y is the screen's horizontal and decreases to the right; one screen pixel is 1/200 of it, so
@@ -46,11 +45,9 @@ enum {
 
 #define PVR_S3D_ZC_MENUS 40.0f    /* Zc while the frame was posted in the game's menus (game mode 0xA / 0xB) */
 #define PVR_S3D_POP_PX_MAX 6.0f   /* the pop-out P * S is held to this many pixels (P') */
-#define PVR_S3D_S_MAX 15.0f       /* the strength with the 3D slider at its top, px per eye at infinity; more needs wider edges in
-                                   * core/natives/offscreen.h: it is 30 dots of a 4:3 picture, and they lie 32 out */
-#define PVR_S3D_STRONG_PX 21      /* ... with the setting Stronger 3D on: 1.4 times as much (the test key stereo_strong_px) */
-#define PVR_S3D_STRONG_MIN 15     /* the test key's range; the higher end is the most that any picture is ever cut for */
-#define PVR_S3D_STRONG_MAX 24     /* (48 dots of a 4:3 picture; offscreen.h's wide sides lie 50 out) */
+#define PVR_S3D_S_MAX 21.0f       /* the strength with the 3D slider at its top, px per eye at infinity: 42 dots of a 4:3
+                                   * picture; core/natives/offscreen.h's wide sides lie 50 out */
+#define PVR_S3D_S_NARROW 15.0f    /* the most for which its narrow sides are enough: 30 dots, and they lie 32 out */
 #define PVR_S3D_Z_FAR 1e-4f       /* a constant 1/w at or below: the menu picture, its text, the movie quad */
 #define PVR_S3D_Z_NEAR 0.3f       /* a constant 1/w at or above: the HUD, subtitles, names, fades, the lens flare */
 /* The menus' layers (pvr_s3d_menu.h): their t, the screen 0 and infinity 1. */
@@ -91,35 +88,32 @@ static inline f32 pvr_s3d_pop_max(f32 pop) {
     return pop > PVR_S3D_POP_MAX ? PVR_S3D_POP_MAX : pop;
 }
 
-/* The full strength, px per eye at infinity with the 3D slider at its top: PVR_S3D_S_MAX, or strong_px (held to its
- * range) with the setting Stronger 3D on (config stereo_strong). Every picture is classed and cut for one full strength,
- * and the slider's line, the filter, the cull's margin and what lies outside the picture (natives/offscreen.h) go by the
- * same number; when it may change is s3d_plan.h's s3d_full_step. */
-static inline f32 pvr_s3d_full(int strong, int strong_px) {
-    if (!strong) return PVR_S3D_S_MAX;
-    if (strong_px < PVR_S3D_STRONG_MIN) strong_px = PVR_S3D_STRONG_MIN;
-    if (strong_px > PVR_S3D_STRONG_MAX) strong_px = PVR_S3D_STRONG_MAX;
-    return (f32)strong_px;
+/* The full strength for a slider that asks for `ask` px (0 with the slider down): the strength every picture is classed
+ * and cut for and is never shown above; the filter, the cull's margin and what lies outside the picture
+ * (natives/offscreen.h) go by the same number. Two steps: PVR_S3D_S_NARROW as long as that is enough, for which the game
+ * need not send more than for a flat picture, else PVR_S3D_S_MAX. was: the step asked for before; back from the higher one
+ * only half a pixel further down, so that a slider at rest does not change it. When it may change is s3d_plan.h's
+ * s3d_full_step. */
+static inline f32 pvr_s3d_full(f32 ask, f32 was) {
+    return ask > (was > PVR_S3D_S_NARROW ? PVR_S3D_S_NARROW - 0.5f : PVR_S3D_S_NARROW) ? PVR_S3D_S_MAX : PVR_S3D_S_NARROW;
 }
 
 /* The strength from the 3D slider: 0 (a 2D picture) with the slider at its bottom; from PVR_S3D_SL_ON up a straight
- * line from PVR_S3D_S_LOW px per eye at infinity to PVR_S3D_S_MAX at the top (4.5 px is the middle of the earlier Low 3
- * and Medium 6, 15 px the middle of Very high 12 and Extra high 18), or the same line stretched to another full strength
- * (Stronger 3D: 21 px, so 1.4 times as much at every place of the slider, 6.3 at its low end). *on is the caller's
- * state: on from PVR_S3D_SL_ON, off again below PVR_S3D_SL_OFF, so that a reading that wavers just above the bottom does
- * not switch 3D on and off. sl is clamped to 0..1 (NaN: 0). Never above full, the strength the pictures are cut for. */
-#define PVR_S3D_S_LOW 4.5f
+ * line from PVR_S3D_S_LOW px per eye at infinity to PVR_S3D_S_MAX at the top (until 0.5.1 4.5 to 15; its setting
+ * Stronger 3D made this line). *on is the caller's state: on from PVR_S3D_SL_ON, off again below PVR_S3D_SL_OFF, so that
+ * a reading that wavers just above the bottom does not switch 3D on and off. sl is clamped to 0..1 (NaN: 0). */
+#define PVR_S3D_S_LOW 6.3f
 #define PVR_S3D_SL_ON 0.03f
 #define PVR_S3D_SL_OFF 0.015f
-static inline f32 pvr_s3d_slider_px(f32 sl, int *on, f32 full) {
+static inline f32 pvr_s3d_slider_px(f32 sl, int *on) {
     if (!(sl >= 0.0f)) sl = 0.0f;
     if (sl > 1.0f) sl = 1.0f;
     *on = *on ? sl >= PVR_S3D_SL_OFF : sl >= PVR_S3D_SL_ON;
     if (!*on) return 0.0f;
     f32 t = (sl - PVR_S3D_SL_ON) / (1.0f - PVR_S3D_SL_ON); /* 1 exactly at the top */
     if (t < 0.0f) t = 0.0f; /* held between OFF and ON: the bottom of the line */
-    const f32 low = PVR_S3D_S_LOW * (full / PVR_S3D_S_MAX), px = low + (full - low) * t; /* full 15: low is 4.5 to the bit */
-    return px > full ? full : px;
+    const f32 px = PVR_S3D_S_LOW + (PVR_S3D_S_MAX - PVR_S3D_S_LOW) * t;
+    return px > PVR_S3D_S_MAX ? PVR_S3D_S_MAX : px;
 }
 
 /* The pop-out of a picture built for the full strength s_full: the one value the cut and the shader share. */
@@ -185,11 +179,12 @@ static inline u32 pvr_s3d_fbits(f32 f) {
     return b.u;
 }
 
-/* The "menus" of the class rule: the game's menus (pvr_hud_menus(), game modes 0xA and 0xB) and also the Game
- * Instruction pages (game modes 0x12 and 0x13). A flag of the 3D rule's own: pvr_hud_menus() is not changed, as the
- * HUD classifier uses it. */
+/* The "menus" of the class rule: the game's menus (pvr_hud_menus(), game modes 0xA and 0xB), the Game Instruction
+ * pages (0x12 and 0x13) and the staff roll (0x14 and 0x15: its lines scroll over a picture that lies on the screen, at
+ * places that are not whole, so the rule would take them for the world and put them far behind that picture). A flag
+ * of the 3D rule's own: pvr_hud_menus() is not changed, as the HUD classifier uses it. */
 static inline int pvr_s3d_menus(int hud_menus, u32 game_mode) {
-    return hud_menus || game_mode == 0x12u || game_mode == 0x13u;
+    return hud_menus || (game_mode >= 0x12u && game_mode <= 0x15u);
 }
 
 /* 1 when the level's flare light is the sun (PVR_S3D_SUN_LEVELS). */
@@ -279,14 +274,14 @@ static inline void pvr_s3d_vectors(f32 s, int eye, f32 zc, f32 pop, f32 flat, in
     vec[PVR_S3D_WORLD][2] = -pp;
     vec[PVR_S3D_FRONT][0] = -flat * pp * a;
     vec[PVR_S3D_FAR][0] = a; /* t = max(1 + 0 z', 0) = 1 */
-    /* the menus' layers, in the order of their classes: T, ZC, whether it is widened */
+    /* the menus' layers, in the order of their classes: T, ZC, what it is widened by (a t: the most it is moved) */
     static const struct { f32 t, zc, wide; } m[PVR_S3D_NCLASS - PVR_S3D_M_BACK] = {
-        {PVR_S3D_MT_BACK, 0.0f, 1.0f},
-        {PVR_S3D_MT_MESH, PVR_S3D_M_ZC_MESH, 1.0f},
+        {PVR_S3D_MT_BACK, 0.0f, PVR_S3D_MT_BACK},
+        {PVR_S3D_MT_MESH, PVR_S3D_M_ZC_MESH, PVR_S3D_MT_MESH},
         {PVR_S3D_MT_MODEL, PVR_S3D_M_ZC, 0.0f},
-        {PVR_S3D_MT_DEEP, 0.0f, 1.0f},
+        {PVR_S3D_MT_DEEP, 0.0f, PVR_S3D_MT_DEEP},
         {PVR_S3D_MT_PANEL, 0.0f, 0.0f},
-        {PVR_S3D_MT_PAGE, 0.0f, 1.0f},
+        {PVR_S3D_MT_PAGE, 0.0f, PVR_S3D_MT_PAGE},
         {PVR_S3D_MT_WIN, 0.0f, 0.0f},
         {PVR_S3D_MT_MODEL, 2.0f * PVR_S3D_M_ZC, 0.0f},
     };
@@ -294,7 +289,7 @@ static inline void pvr_s3d_vectors(f32 s, int eye, f32 zc, f32 pop, f32 flat, in
         const f32 t = m[c - PVR_S3D_M_BACK].t, zcm = m[c - PVR_S3D_M_BACK].zc;
         vec[c][0] = a * t;
         if (zcm > 0.0f) vec[c][1] = -zcm;
-        vec[c][3] = m[c - PVR_S3D_M_BACK].wide * t * s / 200.0f; /* pvr_s3d_wide */
+        vec[c][3] = m[c - PVR_S3D_M_BACK].wide * s / 200.0f; /* pvr_s3d_wide */
     }
 }
 
@@ -350,7 +345,7 @@ static inline f32 pvr_s3d_cull_pad(f32 s_full, f32 frame_w, f32 topw) {
 }
 
 /* The strength's filter: raw = the slider's strength in px, held to the full strength. S keeps its value until raw
- * differs from it by more than 0.2 px (but is never above full: Stronger 3D may just have been turned off); stereo turns
+ * differs from it by more than 0.2 px (but is never above full, which may just have become less); stereo turns
  * on when S >= 0.5 px and off again below 0.4 px. Returns the strength to use, 0 = off. */
 typedef struct PvrS3dFilter {
     f32 s;  /* the filtered value */

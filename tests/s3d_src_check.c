@@ -400,7 +400,7 @@ static void check_modes(const char *c3d, const char *t) {
     /* the strength: none unarmed, after a stop of the guard or in a level without 3D (Sky Chase); then the test key, the
      * forced one or the slider's, each through the hold at the bottom end */
     char *sm = body_of(t, "static float s3d_sample(void) {"); /* with its brace: it is declared before */
-    need(c3d, sm ? sm : "", "{ if (!g_s3d_armed) return 0.0f; S3X_ADD(sample); float sl = osGet3DSliderState(); "
+    need(c3d, sm ? sm : "", "{ if (!g_s3d_armed) return 0.0f; S3X_ADD(sample); g_s3d_ask = 0.0f; float sl = osGet3DSliderState(); "
          "if (!(sl >= 0.0f)) sl = 0.0f; if (sl > 1.0f) sl = 1.0f; g_s3d_slider = sl; if (g_s3d_state != S3D_OK) return 0.0f;", 1,
          "no 3D goes on after the guard's stop");
     free(sm);
@@ -408,14 +408,16 @@ static void check_modes(const char *c3d, const char *t) {
               "{ if (!g_top800) return px; if (s3d_dwell(&g_s3d_dwell, px > 0.0f, (unsigned)(u64)(svcGetSystemTick() / "
               "TICKS_PER_MS))) return px; if (px > 0.0f) S3X_ADD(dwell); return 0.0f; }",
               "the hold at the slider's bottom end, at 800 dots only");
-    need(c3d, t, "if (s3d_flat_here()) return s3d_held(pvr_s3d_filter(&g_s3d_filter, 0.0f, g_s3d_full.now)); if (g_cfg.top_switch > 0)", 1,
+    need(c3d, t, "if (s3d_flat_here()) return s3d_held(pvr_s3d_filter(&g_s3d_filter, 0.0f, g_s3d_full.now)); if (g_cfg.top_switch > 0 ||", 1,
          "a level without 3D: strength 0, before every way to have one");
     need_body(c3d, t, "static int s3d_flat_here(void)",
               "{ return pvr_s3d_flat_place(sa_rd32(SA_V_GAMEMODE), sa_rd16(SA_V_LEVEL)); }", "the level asked of the game");
-    need(c3d, t, "if (g_cfg.top_switch > 0) return (g_renders / (u32)g_cfg.top_switch) & 1u ? s3d_full_px() : 0.0f; "
-         "if (g_cfg.stereo_force > 0 && (g_is_emu || sl > 0.1f)) return s3d_held(s3d_full_px());", 1,
+    need(c3d, t, "if (g_cfg.top_switch > 0 || (g_cfg.stereo_force > 0 && (g_is_emu || sl > 0.1f))) { "
+         "g_s3d_ask = g_cfg.stereo_force > 0 ? (float)g_cfg.stereo_force : PVR_S3D_S_MAX; "
+         "if (g_cfg.top_switch > 0) return (g_renders / (u32)g_cfg.top_switch) & 1u ? s3d_full_px() : 0.0f; "
+         "return s3d_held(s3d_full_px()); }", 1,
          "the test keys' strengths");
-    need(c3d, t, "return s3d_held(pvr_s3d_filter(&g_s3d_filter, raw, g_s3d_full.now));", 1, "the slider's strength");
+    need(c3d, t, "return s3d_held(pvr_s3d_filter(&g_s3d_filter, g_s3d_ask, g_s3d_full.now));", 1, "the slider's strength");
     need(c3d, t, "s3d_held(", 4, "s3d_held: defined, a level without 3D, the forced strength's call, the slider's");
 }
 
@@ -597,17 +599,10 @@ static void check_wiring(const char *root) {
     need(wm, ws, "static const char *const k3[] = {k_next_start, k_ssaa_3d, k_no3d};", 1,
          "the 3D sentences in the order of S3D_HELP_*");
     need(wm, ws, "when = k3[s3d_help_ssaa(pvr_c3d_console_3d(), pvr_c3d_ssaa3d())];", 1, "the sentence from the rule");
-    need(wm, ws, "pvr_c3d_console_3d()", 2, "the 3D rule asked at two places of the Menu: Supersampling's sentence, the row");
-    /* Stronger 3D: its row only where this console can show 3D, and two states; nothing of it outside the row's page */
-    need(wm, ws, "static int row_hidden(const SRow *r) { return r->key == SK_STEREO_STRONG && !pvr_c3d_console_3d(); }", 1,
-         "the row's rule is the texts' rule");
-    need(wm, ws, "if (r->grp != g || row_hidden(r)) continue;", 1, "a hidden row is not in the list");
-    need(wm, ws, "&& !row_hidden(&k_rows[i]))", 1, "a hidden row is in no count");
-    need(wm, ws, "row_hidden(", 3, "row_hidden: defined, the list, the counts");
-    need(wm, w, "{G_PICTURE, SK_STEREO_STRONG, \"Stronger 3D\", OPT(o_off_on),", 1, "the row: its name, Off and On");
-    need(wm, w, "Stronger 3D\"", 1, "the name once");
-    need(wm, ws, "case SK_STEREO_STRONG: g_cfg.stereo_strong = v; break;", 1, "the row's change at once");
-    need(wm, ws, "SK_STEREO_STRONG", 3, "the key: the row, its rule, its change");
+    need(wm, ws, "pvr_c3d_console_3d()", 1, "the 3D rule asked at one place of the Menu: Supersampling's sentence");
+    /* there is no 3D setting: 0.5.1's row Stronger 3D is gone, its strength is the slider's own line */
+    need(wm, w, "Stronger", 0, "no row Stronger 3D");
+    need(wm, ws, "SK_STEREO", 0, "no 3D key in the Menu");
     need(wm, w, "static const char k_ssaa_3d[] = \" Pictures rendered while the 3D slider is up are drawn without it. Applies at the next start.\";", 1,
          "Supersampling beside 3D: the sentence");
     need(wm, w, "static const char k_no3d[] = \" While it is on, the 3D slider does nothing. Applies at the next start.\";", 1,
@@ -911,10 +906,16 @@ int main(int argc, char **argv) {
     need(c3d, t[0], "j->s3d_pop = pvr_s3d_pop_eff(cpop, j->s3d_sfull);", 1, "the job's pop-out without a look");
     need(c3d, t[0], "j->s3d_pop = pvr_s3d_pop_eff(lk.pop, j->s3d_sfull);", 1, "the job's pop-out with the look");
     need(c3d, t[0], "pvr_s3d_zn(", 0, "the old near limit of the configured pop-out");
-    /* the menus' layers: right after the basic rule's loop, in a picture of the menus only, on the PC as on the 3DS */
-    need(c3d, t[0], "PVR_S3D_SCREEN : c); } } if (j->s3d_menus) { PvrS3dMenu menu; pvr_s3d_menu_classes(&menu, f->verts, "
-                    "tri_poly, f->ntris, f->polys, np, (float)j->frame_w, (float)j->frame_h, t->s3d_cls); }", 1, "the menus' layers");
-    need(c3d, t[0], "pvr_s3d_menu_classes(", 1, "the menus' layers in one place");
+    /* the menus: right after the basic rule's loop, in a picture of the menus only, on the PC as on the 3DS */
+    need(c3d, t[0], "PVR_S3D_SCREEN : c); } } if (j->s3d_menus) pvr_s3d_menu_picture(&j->s3d_sel, f->verts, tri_poly, f->ntris, "
+                    "f->polys, np, (float)j->frame_w, (float)j->frame_h, t->s3d_cls); if (j->s3d_focus", 1, "the menus: one page with layers, else flat");
+    need(c3d, t[0], "pvr_s3d_menu_picture(", 1, "... in one place");
+    need(c3d, t[0], "pvr_s3d_menu_classes(", 0, "... and never the layers without the page");
+    need(c3d, t[0], "PVR_S3D_M_", 0, "their classes only from the rule");
+    /* ... and the one page: the game's state when the picture was posted, in the game's own menus only, none before it is asked */
+    need(c3d, t[0], "j->s3d_sel = (PvrS3dSel){0.0f, 0}; j->s3d_sun = 0;", 1, "no page with depth before the game is asked");
+    need(c3d, t[0], "if (pvr_hud_menus()) j->s3d_sel = pvr_s3d_sel_read(g_ram, RAM_SIZE);", 1, "the character select, by the game's state");
+    need(c3d, t[0], "s3d_sel = ", 2, "... and nothing else sets it");
     /* ... and which picture is one of the menus: the game's own flag and its game mode when the picture was posted, handed
      * on with the job to the loop that keeps the words for the layers' placement */
     need(c3d, t[0], "p.menus = pvr_s3d_menus(pvr_hud_menus(), p.mode);", 1, "a picture of the menus: from the game's flag and mode");
@@ -930,22 +931,22 @@ int main(int argc, char **argv) {
     need(c3d, t[0], "C3D_RenderTarget *tg = eye ? g_target_r : left;", 1, "the second eye into the right target");
     need(c3d, t[0], "C3D_FVUnifSet(GPU_VERTEX_SHADER, g_unif_eye, s3d_eye_sign(eye), 0.0f, 0.0f, 0.0f);", 1, "the eye's sign");
     need(c3d, t[0], "C3D_RenderTargetSetOutput(g_target_r, GFX_TOP, GFX_RIGHT, DISPLAY_TRANSFER_FLAGS);", 1, "the right target is the right eye's");
-    need(files[1], t[1], "if (ci.menus) {", 1, "the PC's menus' layers, in the menus only");
-    need(files[1], t[1], "pvr_s3d_menu_classes(&menu, f->verts, f->tri_poly, f->ntris, f->polys, np, fw,", 1, "the PC's menus' layers");
-    /* the strength sample: the slider (4.5 px just above its bottom to 15 at its top, or Stronger 3D's line), by the full
-     * strength in force, which the setting changes at a STARTRENDER only (s3d_plan.h s3d_full_step), before the sample */
-    need(c3d, t[0], "raw = pvr_s3d_slider_px(sl, &g_s3d_slider_on, g_s3d_full.now);", 1, "the slider's strength");
-    need(c3d, t[0], "s3d_full_step(&g_s3d_full, s3d_full_want())", 1, "the setting taken at one place");
-    need(c3d, t[0], "g_off_wide = s3d_full_wide(&g_s3d_full, PVR_S3D_S_MAX); g_s3d_post_px = s3d_sample();", 1,
-         "... with the sides of what the game leaves out, before the strength is read");
-    need(c3d, t[0], "s3d_full_start(&g_s3d_full, s3d_full_want()); g_off_wide = s3d_full_wide(&g_s3d_full, PVR_S3D_S_MAX);", 1,
-         "the start takes the setting at once");
-    need(c3d, t[0], "g_off_wide =", 2, "the wide sides: at a STARTRENDER and at the start only");
-    need(c3d, t[0], "static float s3d_full_want(void) { return pvr_s3d_full(g_cfg.stereo_strong, g_cfg.stereo_strong_px); }", 1,
-         "the setting's strength");
-    need(c3d, t[0], "g_cfg.stereo_strong", 2, "the setting read there only (with its test key)");
+    need(files[1], t[1], "if (ci.menus) {", 1, "the PC's menus, in the menus only");
+    need(files[1], t[1], "const PvrS3dSel sel = g_menus ? pvr_s3d_sel_read(g_ram, RAM_SIZE) : (PvrS3dSel){0.0f, 0};", 1, "the PC's character select");
+    need(files[1], t[1], "pvr_s3d_menu_picture(&sel, f->verts, f->tri_poly, f->ntris, f->polys, np, fw,", 1, "the PC's menus as the 3DS's");
+    /* the strength sample: the slider (6.3 px just above its bottom to 21 at its top), held to the full strength in force;
+     * at a STARTRENDER the sample first, then the full strength follows what it asked for (s3d_plan.h s3d_full_step) */
+    need(c3d, t[0], "if (g_cfg.stereo) g_s3d_ask = pvr_s3d_slider_px(sl, &g_s3d_slider_on);", 1, "the slider's strength");
+    need(c3d, t[0], "g_s3d_ask = ", 3, "what is asked for: none, the test keys', the slider's");
+    need(c3d, t[0], "s3d_full_step(&g_s3d_full, s3d_full_want())", 1, "the full strength changes at one place");
+    need(c3d, t[0], "g_s3d_post_px = s3d_sample(); g_s3d_post_have = 1; const float full0 = g_s3d_full.now;", 1, "... after the sample");
+    need(c3d, t[0], "g_off_wide = s3d_full_wide(&g_s3d_full, PVR_S3D_S_NARROW);", 1, "... with the sides of what the game leaves out");
+    need(c3d, t[0], "g_off_wide =", 1, "the wide sides: at a STARTRENDER only");
+    need(c3d, t[0], "static S3dFull g_s3d_full = {PVR_S3D_S_NARROW, PVR_S3D_S_NARROW, 0};", 1, "the start: the narrow sides");
+    need(c3d, t[0], "static float s3d_full_want(void) { return pvr_s3d_full(g_s3d_ask, g_s3d_full.want); }", 1,
+         "the step that what is asked for needs");
+    need(c3d, t[0], "stereo_strong", 0, "0.5.1's setting");
     need(c3d, t[0], "pvr_s3d_cull_pad(s3d_full_px(),", 1, "the draw order's margin from the same strength");
-    need(c3d, t[0], "PVR_S3D_S_MAX", 4, "15 px named only where the latch begins and where the sides are asked");
     need(c3d, t[0], "stereo_depth", 0, "the Depth step of earlier versions");
     /* the game's fixed 3D choices (the slider alone, by scene, no pop-out, no frame in front, cut for the top) */
     need(c3d, t[0], "const float cpop = 0.0f,", 1, "no pop-out");
@@ -976,7 +977,7 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof heads / sizeof *heads; i++) armed_first(c3d, t[0], heads[i]);
     need(c3d, t[0], "if (g_s3d_armed) { const float px = g_s3d_post_have ? g_s3d_post_px : s3d_sample();", 1,
          "the post's 3D block only when armed");
-    need(c3d, t[0], "if (g_s3d_armed) { g_ta_cull_xpad = s3d_cull_xpad;", 1, "the cull hook only when armed");
+    need(c3d, t[0], "if (g_s3d_armed) g_ta_cull_xpad = s3d_cull_xpad;", 1, "the cull hook only when armed");
     need(c3d, t[0], "int split = g_s3d_armed &&", 1, "the cut's buffers only when armed");
     need(c3d, t[0], "g_dvlb3d = DVLB_ParseFile(", 1, "the 3D program made at one place (s3d_make, only for an armed start)");
     need(c3d, t[0], "int p = s3d_plan(&in);", 1, "the start's one decision");

@@ -18,11 +18,14 @@
 #include "core/recomp_func.h"
 #include "core/hw/mem.h"
 #include "core/natives/ninja_native.h"
+#include "core/natives/water.h"
 #include "core/natives/game_native.h"
 #include "core/natives/game_native2.h"
 #include "core/natives/matrix_native.h"
 #include "core/natives/shcdiv_native.h"
 #include "core/natives/movie_native.h"
+#include "core/natives/objfar.h"
+#include "core/natives/trails_on.h"
 #include "core/idle_skip.h"
 #include "core/fast/fast.h"
 #include "core/fast/fast_sync.h"
@@ -268,6 +271,7 @@ static inline u32 wh_gen(RecompFn own, RecompFn used) {
 void recomp_init(void) {
     unsigned n = g_recomp_block_count;
     WH_INIT();
+    water_forget();
     /* Advanced, not reset: the natives and the idle skip cache (epoch, ok)
      * pairs and g_cpu.code_gen values of their own, which a second boot in one
      * process would otherwise meet again with stale verdicts. Every chunk
@@ -276,6 +280,7 @@ void recomp_init(void) {
     for (u32 i = 0; i < RECOMP_CHUNKS; i++) g_page_epoch[i] = e;
     memset(g_code_line, 0, RECOMP_LINES);
     ++g_cpu.code_gen;
+    objfar_forget(); /* main RAM is another one now */
 #ifdef RECOMP_CLINKS_ON
     clinks_init(); /* every entry empty (the 3DS's table is fresh memory) */
 #ifndef __3DS__
@@ -550,7 +555,8 @@ static void func_init(void) {
 #if FAST_RT
 /* Fast mode (fast.h): per function, 1 if one of its members touches a sync range (fast_sync.def): no compiled
  * code may run there, so the function is refused and its entry runs as the plain block (itself refused if it
- * touches one). recomp_fast_refresh fills it. */
+ * touches one). 2: behind its entry lies a place whose native must see everyone who comes there (natives/water.h
+ * water_stands), and a goto would go past it: refused while the water is on. recomp_fast_refresh fills it. */
 static u8 *g_func_fastbad;
 #endif
 
@@ -564,7 +570,7 @@ static RecompFn func_pick(u32 bi, RecompFn fn) {
     }
     u32 f = g_func_hash[h].f;
 #if FAST_RT
-    if (UNLIKELY(g_fast) && g_func_fastbad && g_func_fastbad[f]) return fn; /* a member touches a sync range */
+    if (UNLIKELY(g_fast) && g_func_fastbad && g_func_fastbad[f] && (g_func_fastbad[f] == 1 || water_on())) return fn;
 #endif
     if (g_func_gen[f] != g_cpu.code_gen) {
         const RecompFunc *rf = &g_recomp_funcs[f];
@@ -823,7 +829,7 @@ const RecompFront *recomp_lookup_real(u32 pc, RecompFront *fe) {
     return lookup_blocks(pc, fe, &bi, &longest);
 }
 
-#if KEYMIX_BUILT
+#if KEYMIX_BUILT || FAST_RT
 /* What recomp_lookup_slow would give pc if no native stood in front of it, function-tier function included, into *fe
  * (as above): the other way of a native that the lookup gives out by a switch (core/keymix.h, a door). */
 void recomp_lookup_behind(u32 pc, RecompFront *fe) {
@@ -875,6 +881,9 @@ static const RecompFront *lookup_blocks(u32 pc, RecompFront *fe, u32 *bi, u32 *l
     if (UNLIKELY((pc & 0xFFFF0000u) == 0x8CED0000u) && movie_native_lookup(pc, fe)) { WH_FILL(fe, WH_MV); return fe; }
 #endif
     if (native_lookup(pc, fe)) { WH_FILL(fe, WH_NJ); return fe; } /* hand-written blocks win while their code matches */
+    if (objfar_lookup(pc, fe)) { WH_FILL(fe, WH_NAT); return fe; } /* the placed objects that are far away (objfar.c) */
+    if (trails_lookup(pc, fe)) { WH_FILL(fe, WH_NAT); return fe; } /* the glowing trails (trails.c) */
+    if (water_lookup(pc, fe)) { WH_FILL(fe, WH_NAT); return fe; } /* a sheet of water (water.c) */
     if (game_native_lookup(pc, fe)) { WH_FILL(fe, WH_NAT); return fe; } /* game_native.c */
     if (game_native2_lookup(pc, fe)) { WH_FILL(fe, WH_LM); return fe; } /* game_native2.c */
     if (matrix_native_lookup(pc, fe)) { WH_FILL(fe, WH_MX); return fe; } /* Ninja matrix functions (matrix_native.c) */
@@ -1026,6 +1035,7 @@ static int links_build(int first) {
                     const RecompFront *r = idle_skip_lookup(b->pc, &t) ? &t : lookup_blocks(b->pc, &t, &bi2, &longest);
                     if (!r || bi2 != bi || t.fn != b->fn) why = "a lookup gives another block (native or idle-skip entry)";
                     else if (func_pick(bi, b->fn) != b->fn) why = "a function-tier function stands in front of it";
+                    else if (water_stands(b->pc)) why = "a native can come to stand in front of it (water.c)";
                 }
             }
             if (!why) links_chunks(b->pc, b->bytes);
@@ -1334,12 +1344,13 @@ void recomp_fast_refresh(void) {
     for (unsigned f = 0; f < nf; f++) {
         const RecompFunc *rf = &g_recomp_funcs[f];
         u8 b = 0;
-        for (u32 j = 0; j < rf->nmem && !b; j++) {
+        for (u32 j = 0; j < rf->nmem && b != 1; j++) {
             const RecompFuncMember *mb = &g_recomp_func_members[rf->mem0 + j];
-            b = (u8)fast_sync_touch(mb->pc, mb->bytes);
+            if (fast_sync_touch(mb->pc, mb->bytes)) b = 1;
+            else if (j && water_stands(mb->pc)) b = 2;
         }
         g_func_fastbad[f] = b;
-        bad += b;
+        bad += b == 1;
     }
     static int logged;
     if (!logged++) dc_log("recomp: fast mode: %u of %u function-tier functions touch a sync range (refused)\n", bad, nf);

@@ -58,6 +58,9 @@
  *             differs (and entrance 0 where the character has no door record there);
  *             a request to a field writes entrance 0 with its other writes (only when
  *             it differs). Not for the warp bot's requests (door_step);
+ *   place     a row that begins at a place inside an act: the character's own start
+ *             of that act holds it from the request on until he has left the
+ *             level (place_step);
  *   redirect  the game asks for another level on the way: the destination
  *             is written again;
  *   landed    after began, the destination runs (level state 0xF) or starts
@@ -89,7 +92,8 @@
  *   commands (also fed to the machine again by the host's shadow check):
  *     warp: frame N req K char C chosen (applied at the story start)
  *     warp: frame N req K char C refused (why)
- *     warp: frame N req K armed level L act A char C at l,a mode M lstate S event E via V[ direct][ as C]
+ *     warp: frame N req K armed level L act A char C at l,a mode M lstate S event E via V[ direct][ place][ as C]
+ *       (L and A are the warp table's row; place: it begins at a place inside an act)
  *     warp: frame N req K refused level L act A via V[ direct] (why)
  *     warp: frame N req K cancelled by command | cancel ignored (why)
  *     warp: frame N lives refill on|off; extras on|off; upgrades on|off; upgrades after the first warp;
@@ -118,6 +122,8 @@
  *     warp: frame N req K failed (the game did not pause | the pause menu did not answer | the game left the level
  *       while pausing | the game did not stay paused | the game did not take the Quit)
  *     warp: frame N req K request level L act A how free|forced|redirect|start
+ *       (A is the act that is loaded; for a row that begins at a place inside an act the pokes start_x, start_y,
+ *       start_z and start_ang come first, and back:start_x ... when he has left the level)
  *     warp: frame N req K level change began (level state S)
  *     warp: frame N req K redirect (the game asked for L,A) | (the game asked for L,A in the fade)
  *     warp: frame N req K the game took another exit first (why: level state S, exit request V, game mode M):
@@ -225,7 +231,13 @@ static struct {
     /* the request */
     int state, via;
     u32 req;
-    int lv, act;   /* the target */
+    int lv, act;   /* the target: a row's act (warp_targets.h, WT_AGAIN) */
+    const WarpPlace *place; /* the target begins at this place inside an act, NULL at the act's own start */
+    struct {       /* the character's start in the game's table while it holds a place of ours (place_step) */
+        u32 row;   /* its address, 0: none */
+        int lv, going; /* its level; 1: the request that wrote it is still under way */
+        u32 old[4], val[4]; /* x, y, z, the angle: the game's and ours */
+    } pl;
     int dlv, dact; /* where the current leg goes (the field while routing) */
     int as;        /* the request's character (warp_arm_as), -1: the game's own */
     int as_start;  /* the armed warp waits for a story start, where the machine writes its character */
@@ -280,7 +292,7 @@ static struct {
     int movie_end;          /* the drive ends a story movie of its opening (warp_set_movie_end); 0 by default */
     SceneCtx sc;
     /* dry mode: what was "written" this boundary (the old value of a later write) */
-    struct { u32 addr; int size; u32 val; } ov[16];
+    struct { u32 addr; int size; u32 val; } ov[24];
     int nov;
 } W;
 
@@ -309,6 +321,8 @@ static int allowed(u32 a, int size) {
     if (size == 2 && (a == SA_V_LEVEL || a == SA_V_ACT)) return 1; /* title_start: SetLevelAndAct(0, 0) */
     if (size == 4 && a == SA_V_NO_FOLLOWER) return 1;
     if (size == 2 && a == SA_V_RINGS) return 1; /* boss_rings_step: 0 only */
+    if (size == 4 && a >= SA_STARTS && a < SA_STARTS_END && a % 4 == 0 && (a - SA_STARTS) % SA_START_ROW >= 4)
+        return 1; /* place_set: a start's place and angle, never its level and act */
     for (const WarpUpgrade *u = g_warp_upgrades; u->ch != 0xFF; u++)
         if (u->addr == a && u->size == size) return 1;
     return 0;
@@ -440,11 +454,36 @@ int warp_set_story_char(u32 frame, int ch) {
 
 int warp_arm(u32 frame, int lv, int act, int via) { return warp_arm_as(frame, lv, act, -1, via); }
 
+static int row_here(int ch, u32 lv, u32 act) {
+    WarpRestart r = {sa_rd16(SA_V_RESTART), sa_rd32(SA_V_RESTART + 8) == 1, {0, 0, 0}};
+    for (u32 i = 0; i < 3; i++) r.pos[i] = u2f(sa_rd32(SA_V_RESTART + 0xC + 4 * i));
+    return warp_row_act(ch, (int)lv, (int)act, &r);
+}
+int warp_here(void) { return row_here((int)sa_rd16(SA_V_CHAR), sa_rd16(SA_V_LEVEL), sa_rd16(SA_V_ACT)); }
+
+/* The rows that begin at a place inside an act are the player's (the Menu, a script): the warp bot and a script's
+ * direct warp go by the game's acts alone, as their recordings do. */
+static int places_on(int via) { return (via & WARP_VIA_MASK) != WARP_VIA_BOT && !(via & WARP_VIA_DIRECT); }
+
+/* in the target (lv, act) already: its act is the one he is in, and for a row that begins at a place the act he is in
+ * is also the one it begins in (on Ice Cap 3's snowboard its beginning lies behind him, in the act before) */
+static int in_row(int via, const WarpPlace *p, int ch, int lv, int act, u32 clv, u32 cact) {
+    if (clv != (u32)lv) return 0;
+    if (!places_on(via)) return cact == (u32)act;
+    return row_here(ch, clv, cact) == act && (!p || p->in == cact);
+}
+
+static int arm(u32 frame, int lv, int act, int as, int via, int places);
+int warp_arm_as(u32 frame, int lv, int act, int as, int via) { return arm(frame, lv, act, as, via, places_on(via)); }
+
 static void arrive(const Snap *s);
+/* the act the target's level load asks for */
+static int load_act(void) { return W.place ? W.place->in : W.act; }
 /* the request is in its target (not in a field on the way) and only waits for control there (landed_step) */
 static int landed_there(void) { return W.state == WARP_REQUESTED && W.landed && !W.routing; }
 
-int warp_arm_as(u32 frame, int lv, int act, int as, int via) {
+/* places: 0, the target's own start whatever the table says (a recording from before it had places) */
+static int arm(u32 frame, int lv, int act, int as, int via, int places) {
     u32 req = ++W.req_n;
     u32 mode = sa_rd32(SA_V_GAMEMODE), ls = sa_rd16(SA_V_LSTATE), clv = sa_rd16(SA_V_LEVEL), cact = sa_rd16(SA_V_ACT);
     u32 ch = sa_rd16(SA_V_CHAR);
@@ -452,9 +491,13 @@ int warp_arm_as(u32 frame, int lv, int act, int as, int via) {
     const char *direct = (via & WARP_VIA_DIRECT) ? " direct" : "";
     char ast[16] = "";
     if (as >= 0) snprintf(ast, sizeof ast, " as %d", as);
+    const int who = as >= 0 ? as : (int)ch;
+    const WarpPlace *place = places ? warp_place(who, lv, act) : NULL;
+    if (place && !sa_start_row(who, lv, place->in)) place = NULL; /* (never in the game: no start of the act to write to) */
+    const char *at = place ? " place" : "";
     int ref = WARP_REF_OK;
     if (W.ended) ref = WARP_REF_ENDED;
-    else if (lv < 0 || lv > MAX_LEVEL || act < 0 || act > 7) ref = WARP_REF_BAD_TARGET;
+    else if (lv < 0 || lv > MAX_LEVEL || act < 0 || (act > 7 && !place)) ref = WARP_REF_BAD_TARGET;
     else if (as >= 0 && !warp_char_name(as)) ref = WARP_REF_BAD_CHAR;
     else if (W.state != WARP_IDLE && !landed_there()) ref = WARP_REF_BUSY;
     else if (W.char_state == WARP_CHAR_RESTARTED) ref = WARP_REF_RESTARTED;
@@ -465,10 +508,10 @@ int warp_arm_as(u32 frame, int lv, int act, int as, int via) {
     else if (!in_level_mode(mode) || sa_rd32(SA_V_DEMO)) ref = WARP_REF_NOT_STORY; /* a title demo is no story */
     else if ((via & WARP_VIA_MASK) == WARP_VIA_MENU && !warp_target_offered(as >= 0 ? as : (int)ch, lv, act))
         ref = WARP_REF_NOT_OFFERED;
-    else if (clv == (u32)lv && cact == (u32)act && (as < 0 || (u32)as == ch)) ref = WARP_REF_THERE;
+    else if (in_row(via, place, (int)ch, lv, act, clv, cact) && (as < 0 || (u32)as == ch)) ref = WARP_REF_THERE;
     if (ref) {
-        wlog("warp: frame %u req %u refused level %d act %d via %s%s (%s)%s", (unsigned)frame, (unsigned)req, lv, act,
-             via_text(via), direct, warp_refusal_text(ref), ast);
+        wlog("warp: frame %u req %u refused level %d act %d via %s%s%s (%s)%s", (unsigned)frame, (unsigned)req, lv, act,
+             via_text(via), direct, at, warp_refusal_text(ref), ast);
         return -ref;
     }
     if (W.state == WARP_REQUESTED) { /* landed: the last warp ends here, as after START_LATE boundaries there */
@@ -486,7 +529,9 @@ int warp_arm_as(u32 frame, int lv, int act, int as, int via) {
     W.state = WARP_ARMED;
     W.req = req;
     W.lv = W.dlv = lv;
-    W.act = W.dact = act;
+    W.act = act;
+    W.place = place;
+    W.dact = load_act();
     W.as = as;
     W.as_start = as >= 0 && (u32)as != ch; /* another character: through the game's own story start */
     W.drive = W.as_start ? WARP_DRIVE_WAIT : WARP_DRIVE_NONE;
@@ -503,9 +548,9 @@ int warp_arm_as(u32 frame, int lv, int act, int as, int via) {
     W.routing = W.routed = 0;
     W.neutral = 0;
     W.armed_at = frame;
-    wlog("warp: frame %u req %u armed level %d act %d char %u at %u,%u mode %X lstate %X event %d via %s%s%s",
+    wlog("warp: frame %u req %u armed level %d act %d char %u at %u,%u mode %X lstate %X event %d via %s%s%s%s",
          (unsigned)frame, (unsigned)req, lv, act, (unsigned)ch, (unsigned)clv, (unsigned)cact, (unsigned)mode,
-         (unsigned)ls, (int)ev, via_text(via), direct, ast);
+         (unsigned)ls, (int)ev, via_text(via), direct, at, ast);
     return (int)req;
 }
 
@@ -667,8 +712,8 @@ static void request(const Snap *s, int how) {
     const SceneInfo *si = &s->si;
     if (!W.played) left_unplayed(" (another warp)");
     W.dlv = W.lv;
-    W.dact = W.act;
-    if (si->lv == (u32)W.lv && si->act == (u32)W.act && !W.routing) { /* the player walked in by themselves */
+    W.dact = load_act();
+    if (in_row(W.via, W.place, (int)s->ch, W.lv, W.act, si->lv, si->act) && !W.routing) { /* the player walked in by themselves */
         wlog("warp: frame %u req %u arrived level %u act %u char %u mode %X after 0 (already there)", (unsigned)W.frame,
              (unsigned)W.req, (unsigned)si->lv, (unsigned)si->act, (unsigned)s->ch, (unsigned)si->mode);
         finish(W.frame, WARP_OUT_ARRIVED);
@@ -680,7 +725,7 @@ static void request(const Snap *s, int how) {
         /* Only an adventure field's area changes directly. In a stage, a boss or a sub-game the game's act change
          * (level state 9 -> 4, no level load) starts none of the section's own tasks: Twinkle Park 2 from Twinkle
          * Park 1 had no ground (its block-mask task never ran), Ice Cap 2 from Ice Cap 3 dropped Sonic from the sky,
-         * the pinball table from Casinopolis 2 had no ball: such a warp goes through a field and a
+         * the pinball table from Casinopolis' sewers had no ball: such a warp goes through a field and a
          * level load of the target, as the game itself enters a section */
         int stage = t && t->cat != WT_FIELD;
         int direct = t && !stage && si->act < 8 && (t->direct_from & (1u << si->act));
@@ -706,12 +751,62 @@ static void request(const Snap *s, int how) {
     send_request(s, how);
 }
 
+/* ---- a place inside an act ----------------------------------------------------------------------------------
+ * A row of the table may begin at a place inside an act (warp_targets.h WarpPlace). The game itself puts the player at
+ * the beginning of a level load, in the game frame that also clears the restart point and the clock: at the restart
+ * point if it has one for the act, else at the character's own start of the act, a row of a table in main RAM
+ * (sawarp.h sa_start_row). It then puts the follower behind him, makes that place the restart point and starts the
+ * act's program, which looks where he is. So the machine writes the place and the direction into that row, with the
+ * request, and does nothing else: no boundary lies between the clearing and the placing, and a player moved afterwards
+ * would have been somewhere else first (the ground, the camera, the act's own first step).
+ *   place_set   with the request of the last leg (send_request), before its other writes;
+ *   place_step  the game's own values back, at the first boundary at which the request that wrote them is over and the
+ *               player is not in the level: it never got him there, or he has left the level, or the story.
+ * The row stays ours while he is in the level: GAME OVER's Continue loads the level once more, without a restart
+ * point, and is to begin where this section began. A death, the pause menu's Restart and a save point he touches go by
+ * the restart point, as in the game. The table is no part of the save. */
+static const char *const k_start_why[4] = {"start_x", "start_y", "start_z", "start_ang"};
+
+static void place_back(void) {
+    for (int i = 3; i >= 0; i--) {
+        const u32 a = W.pl.row + 4 + 4 * (u32)i;
+        if (W.pl.old[i] == W.pl.val[i] || rd(a, 4) != W.pl.val[i]) continue;
+        char why[24];
+        snprintf(why, sizeof why, "back:%s", k_start_why[i]);
+        poke(a, 4, W.pl.old[i], W.req, why);
+    }
+    W.pl.row = 0;
+}
+
+static void place_set(const Snap *s) {
+    if (W.pl.row) place_back(); /* (another place's: the level it belongs to is being left) */
+    const u32 row = sa_start_row((int)s->ch, W.dlv, W.dact);
+    if (!row) return;
+    W.pl.row = row;
+    W.pl.lv = W.dlv;
+    W.pl.going = 1;
+    for (u32 i = 0; i < 4; i++) {
+        const u32 a = row + 4 + 4 * i;
+        W.pl.old[i] = rd(a, 4);
+        W.pl.val[i] = i < 3 ? f2u(W.place->pos[i]) : W.place->ang;
+        if (W.pl.val[i] != W.pl.old[i]) poke(a, 4, W.pl.val[i], W.req, k_start_why[i]);
+    }
+}
+
+static void place_step(const Snap *s) {
+    if (!W.pl.row) return;
+    const int there = in_story(&s->si) && s->si.lv == (u32)W.pl.lv;
+    if (W.state != WARP_REQUESTED || W.routing) W.pl.going = 0; /* arrived, lost, failed, cancelled: over or waiting */
+    if (!there && !W.pl.going) place_back();
+}
+
 /* the request of the current leg (W.dlv, W.dact): its line and writes */
 static void send_request(const Snap *s, int how) {
     const SceneInfo *si = &s->si;
     wlog("warp: frame %u req %u request level %d act %d how %s", (unsigned)W.frame, (unsigned)W.req, W.dlv, W.dact,
          k_how[how]);
     W.nwr = 0;
+    if (W.place && !W.routing) place_set(s);
     poke_req(SA_V_NEXT_LEVEL, (u32)W.dlv, "next_level");
     poke_req(SA_V_NEXT_ACT, (u32)W.dact, "next_act");
     if (how != HOW_REDIRECT) poke_req(SA_V_EXIT_REQ, 3, "exit_req");
@@ -1283,7 +1378,7 @@ static void arrive(const Snap *s) {
         W.state = WARP_ARMED;
         W.armed_at = W.frame;
         W.dlv = W.lv;
-        W.dact = W.act;
+        W.dact = load_act();
         W.calm = W.noplay = W.fcalm = 0;
         W.wait = W.wait_logged = -1;
         W.neutral = 0;
@@ -1709,6 +1804,7 @@ void warp_boundary(u32 frame) {
     if (W.state != WARP_REQUESTED) gameplay_step(&s);
     if (W.state == WARP_ARMED) armed_step(&s);
     else if (W.state == WARP_REQUESTED) requested_step(&s);
+    place_step(&s);
     assist_step(&s);
     W.prev_mode = s.si.mode;
     W.have_prev = 1;
@@ -1936,7 +2032,7 @@ void warp_feed_command(const char *line) {
             const char *a = strstr(v, " as "); /* warp_arm_as: the line's last words */
             int as = -1;
             if (a && sscanf(a, " as %d", &as) != 1) as = -1;
-            warp_arm_as(fr, lv, act, as, via);
+            arm(fr, lv, act, as, via, strstr(v, " place") != NULL);
             return;
         }
         if (!strncmp(q, "cancelled by command", 20) || !strncmp(q, "cancel ignored", 14)) warp_cancel(fr);

@@ -1,10 +1,19 @@
 #pragma once
-/* Stereo 3D: the depth layers of the game's menus (docs/design/stereo-3d.md, "The menus").
+/* Stereo 3D: the game's menus (docs/design/stereo-3d.md, "The menus"). Of all their pages only the character select has
+ * depth, in the story and in Trial; the title and every other page lie on the screen, both eyes the same picture. With
+ * depth everywhere (0.5.1) the title strained the eyes of the one who played it.
  *
- * The game draws a menu page as flat layers, each at its own constant 1/w, one in front of the other, and a character
- * or the title's water as a model. The basic rule (pvr_s3d.h) puts every flat layer on the screen; this pass, run
- * after it for a picture of the menus, gives the layers depth, behind the screen only. It names no page, no picture
- * and no texture: a polygon's layer comes from what it is and how it lies among the picture's others.
+ * pvr_s3d_menu_picture is what the renderer calls: the game says whether its character select is there and how far away
+ * it draws that page (PvrS3dSel, read by pvr_s3d_post.h). Without it the whole picture is one flat layer. With it,
+ * pvr_s3d_menu_classes sorts the picture into layers, as below, and pvr_s3d_menu_only puts back on the screen all that
+ * is not the character select's: while it fades in over another page, or out under one, each page keeps its own depth
+ * from its first picture to its last, and nothing jumps.
+ *
+ * The layers. The game draws a menu page as flat layers, each at its own constant 1/w, one in front of the other, and a
+ * character or the title's water as a model. The basic rule (pvr_s3d.h) puts every flat layer on the screen; this pass,
+ * run after it, gives the layers depth, behind the screen only. It names no page, no picture and no texture (it was made
+ * for all pages and still tells the layers of all apart): a polygon's layer comes from what it is and how it lies among
+ * the picture's others.
  *   PVR_S3D_M_BACK   the backdrop: flat pieces of one 1/w that together cover the whole picture
  *   PVR_S3D_M_MESH   a model that reaches all four edges of the picture (the title's water)
  *   PVR_S3D_M_MODEL  any other model (the character of the character select); PVR_S3D_M_MODEL2 when at least half of
@@ -25,16 +34,16 @@
  *
  * The depth is a factor per class (t of pvr_s3d.h, 0 the screen, 1 infinity), the same in every picture, so a layer
  * keeps its place while a page fades, a window opens, a highlight pulses or the character is still being loaded. The
- * page's own layer lies a little behind the screen, because nothing may stand in front of the screen and the
- * character stands in front of the page: his t is PVR_S3D_MT_MODEL * (1 - PVR_S3D_M_ZC z), from the page's down to 0
- * (twice the PVR_S3D_M_ZC for PVR_S3D_M_MODEL2).
+ * page's own layer lies a little behind the screen, because the character stands in front of the page and may not
+ * stand in front of the screen (his arms would reach far out of it): his t is PVR_S3D_MT_MODEL * (1 - PVR_S3D_M_ZC z),
+ * from the page's down to 0 (twice the PVR_S3D_M_ZC for PVR_S3D_M_MODEL2).
  * No layer opens at a side edge of the picture: the layers that can reach one (the backdrop, the mesh, the far
  * pictures, the page) are widened about the picture's middle by the most they are moved (the vector's fourth number,
  * pvr_s3d_vectors), so they reach it in both eyes; a box that reaches one stays on the page. The pieces of one layer
  * move and grow as one, so they do not open at their seams.
  *
- * Pure functions of the picture, no state and no game memory, for the 3DS renderer (the class pass of its render
- * build), the PC's eye pictures and the tests alike. */
+ * Pure functions of the picture and of PvrS3dSel, no state and no game memory, for the 3DS renderer (the class pass of
+ * its render build), the PC's eye pictures and the tests alike. */
 #include "core/video/pvr_s3d.h"
 
 #define PVR_S3D_M_ZPAGE 1e-3f /* a flat 1/w up to here: a layer of the page */
@@ -48,6 +57,16 @@
 #define PVR_S3D_M_BOXES 8     /* the most panels a page has (the game's: 2 and one inside); one more lies on the page */
 #define PVR_S3D_M_WINS 4      /* the most windows farther away than PVR_S3D_M_ZWIN (the game's: 1); what lies on one
                                * more lies on the page */
+
+#define PVR_S3D_M_APART 500.0f /* the game draws the character select from the farthest view distance of all its pages,
+                                * the others from at least 1,000 nearer, and a page's pieces up to 14 nearer than it:
+                                * what lies within this of the character select's distance is its own */
+
+/* The character select as the game has it when a picture is posted (pvr_s3d_post.h pvr_s3d_sel_read). */
+typedef struct PvrS3dSel {
+    f32 z;   /* the view distance its page is drawn from (60000), 0: it is not there */
+    int win; /* it is the open page and has faded in: a pop-up window is its own */
+} PvrS3dSel;
 
 /* A flat piece: an upright rectangle of one 1/w (a quad). */
 typedef struct PvrS3dPiece {
@@ -263,4 +282,39 @@ static inline void pvr_s3d_menu_classes(PvrS3dMenu *m, const PvrVert *v, const u
         else if (m->nwin && pvr_s3d_menu_on_win(m, &v[t * 3], (e - t) * 3)) cls[pi] = PVR_S3D_SCREEN;
         else if (v[t * 3].z < zfar) cls[pi] = PVR_S3D_M_DEEP;
     }
+}
+
+/* 1 when 1/w z belongs to the page of the character select. */
+static inline int pvr_s3d_menu_sel(const PvrS3dSel *sel, f32 z) {
+    return z * (sel->z + PVR_S3D_M_APART) > 1.0f && z * (sel->z - PVR_S3D_M_APART) < 1.0f;
+}
+
+/* After pvr_s3d_menu_classes: only the character select keeps its layers, the rest of the picture lies on the screen.
+ * A flat layer is told by its distance; a model is the character, as no page that fades into or out of this one has any,
+ * and only while a layer of this page is in the picture; so is a window, when it is this page's. */
+static inline void pvr_s3d_menu_only(const PvrS3dSel *sel, const PvrVert *v, const u32 *tri_poly, u32 ntris, u32 np, u8 *cls) {
+    int there = 0;
+    for (u32 t = 0; t < ntris && tri_poly[t] < np && !there; t++) {
+        const u8 c = cls[tri_poly[t]];
+        there = c != PVR_S3D_SCREEN && c != PVR_S3D_M_MODEL && c != PVR_S3D_M_MODEL2 && pvr_s3d_menu_sel(sel, v[t * 3].z);
+    }
+    for (u32 t = 0; t < ntris && tri_poly[t] < np; t++) {
+        u8 *const c = &cls[tri_poly[t]];
+        if (*c == PVR_S3D_SCREEN) continue;
+        const int own = *c == PVR_S3D_M_MODEL || *c == PVR_S3D_M_MODEL2 ? 1 : *c == PVR_S3D_M_WIN ? sel->win : pvr_s3d_menu_sel(sel, v[t * 3].z);
+        if (!there || !own) *c = PVR_S3D_SCREEN;
+    }
+}
+
+/* The classes of a picture of the menus (the game's, pvr_s3d_menus): cls holds the basic rule's, one per polygon of np;
+ * the other arguments as pvr_s3d_menu_classes. */
+static inline void pvr_s3d_menu_picture(const PvrS3dSel *sel, const PvrVert *v, const u32 *tri_poly, u32 ntris,
+                                        const PvrPoly *polys, u32 np, f32 w, f32 h, u8 *cls) {
+    if (!(sel->z > 0.0f)) { /* the title, the main menu, the lists, Options, the instruction pages */
+        for (u32 i = 0; i < np; i++) cls[i] = PVR_S3D_SCREEN;
+        return;
+    }
+    PvrS3dMenu m;
+    pvr_s3d_menu_classes(&m, v, tri_poly, ntris, polys, np, w, h, cls);
+    pvr_s3d_menu_only(sel, v, tri_poly, ntris, np, cls);
 }

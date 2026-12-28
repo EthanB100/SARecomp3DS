@@ -503,9 +503,6 @@ static const SRow k_rows[] = {
      "Stretched fills the top screen; 4:3 keeps the Dreamcast's shape between black bars. Applies at the next start."},
     /* this row's help ends in a sentence of the 3D rule above (settings_help, s3d_help_ssaa) */
     {G_PICTURE, SK_SSAA, "Supersampling", OPT(o_off_on), "Smoother edges on the top screen; busy scenes run slower."},
-    /* only where this console can show the game in 3D (row_hidden): elsewhere the page has no such row */
-    {G_PICTURE, SK_STEREO_STRONG, "Stronger 3D", OPT(o_off_on),
-     "A deeper 3D effect while the 3D slider is up. It can strain your eyes more. Applies when you resume."},
     {G_PICTURE, SK_TEXT_FILTER, "Smooth text", OPT(o_on_off),
      "Subtitles and hint windows drawn smooth, or with sharp pixels. Shows when you resume."},
     {G_PICTURE, SK_MIPS, "Distant textures", OPT(o_mips),
@@ -527,10 +524,11 @@ static const SRow k_rows[] = {
     {G_SOUND, SK_BUTTONS, "Face buttons", OPT(o_buttons),
      "A,B jump: A and B jump, X and Y are the action button. By name: each button is the Dreamcast's of the same name. "
      "Applies when you resume."},
-    /* main.c arms the step at the first field with it On, then turns its policy on and off (lagstep_policy_enable) */
-    {G_GAME, SK_KEEP_SPEED, "Keep game speed", OPT(o_off_on),
-     "When the console cannot keep up, the game skips pictures so that it slows down less: fewer pictures a second, "
-     "but the game keeps closer to its real pace. 60 Hz only. Applies when you resume."},
+    /* main.c arms the step at the first field with it On, then turns its rule on and off (lagstep_clock_enable) */
+    {G_GAME, SK_KEEP_SPEED, "Keep game speed", OPT(o_on_off),
+     "On: where the console cannot keep up, the game skips single pictures, only as many as it needs, and slows down less "
+     "or not at all; motion can be less even there. Off: there it slows down. Not in Sky Chase, Twinkle Circuit, the "
+     "Chao gardens and races or 50 Hz. Applies when you resume."},
     /* the warp machine writes the game's "no follower now" word at each level start (playwarp.c data_cmd_tails):
      * live, it acts at the next one */
     {G_GAME, SK_TAILS_FOLLOWS, "Tails follows Sonic", OPT(o_off_on),
@@ -538,10 +536,12 @@ static const SRow k_rows[] = {
      "as in the original game. Applies at the next stage start."},
     /* the warp machine writes the ring count 0 at a boss's level start (playwarp.c data_cmd_boss_rings): live, it
      * acts at the next one. Super Sonic's 50 are the boss program's own, given later (warp.c boss_rings_step); the
-     * fights between two characters (Sonic against Knuckles, ...) take place in the fields and are no boss levels */
-    {G_GAME, SK_BOSS_RINGS, "Reset rings at bosses", OPT(o_off_on),
-     "Off: you keep your rings when you go to a boss, as on the Dreamcast. On: a boss starts with 0 rings; Super Sonic "
-     "still gets his 50, and fights between two characters do not change. Applies at the next boss."},
+     * fights between two characters (Sonic against Knuckles, ...) take place in the fields and are no boss levels, nor
+     * are Windy Valley, Red Mountain and Hot Shelter, where Gamma fights E-103, E-104 and E-105 */
+    {G_GAME, SK_BOSS_RINGS, "Reset rings at bosses", OPT(o_on_off),
+     "On: a boss starts with 0 rings; Super Sonic still gets his 50. Not in Trial, nor the three robots Gamma fights "
+     "inside a stage, nor fights between two characters. Off: you keep your rings when you go to a boss, as the "
+     "original game does. Applies at the next boss."},
     /* hwsys.c reads video= before the boot: the game picks its mode once, at its video init (main.c, "Video mode") */
     {G_GAME, SK_VIDEO, "Video mode", OPT(o_video),
      "60 Hz: up to 30 pictures a second in play. 50 Hz: the game's European mode, up to 25, motion less even; it "
@@ -559,9 +559,6 @@ static const SRow k_rows[] = {
     {G_LOG, KEY_INFO, "Log file", NULL, 0, NULL},
 };
 #define NROWS ((int)(sizeof k_rows / sizeof k_rows[0]))
-/* a row that this console has no use for is not in its page, nor in a "N changed" count: Stronger 3D where a start cannot
- * show 3D (a 2DS, a model that could not be read, 3D stopped for good by the guard) */
-static int row_hidden(const SRow *r) { return r->key == SK_STEREO_STRONG && !pvr_c3d_console_3d(); }
 /* a row's apply kind: its key's (the Log file row, information only, has none: next start) */
 static int row_when(const SRow *r) { return r->key >= 0 ? settings_apply(r->key) : W_NEXT; }
 
@@ -692,8 +689,7 @@ static void live_apply(int key, int v) {
     case SK_BOTTOM_FPS: bottom_c3d_set_fps(v); break;     /* sets g_cfg.bottom_fps and redraws the bottom screen */
     case SK_AUDIO_GAIN_DB: audio_set_gain_db(v); break;   /* one atomic store of the limiter's gain */
     case SK_BUTTONS: g_cfg.buttons = v; break;            /* map_buttons reads it every field */
-    case SK_STEREO_STRONG: g_cfg.stereo_strong = v; break; /* the next STARTRENDER asks (pvr_c3d.c s3d_cull_xpad) */
-    case SK_KEEP_SPEED: g_cfg.keep_speed = v; break;      /* main.c gives it to the lag step's policy every field */
+    case SK_KEEP_SPEED: g_cfg.keep_speed = v; break;      /* main.c gives it to the lag step's rule every field */
     case SK_TAILS_FOLLOWS:                                /* the warp machine, from the next level start (logged) */
         g_cfg.tails_follows = v;
         data_cmd_tails(M.frame, v);
@@ -815,7 +811,7 @@ static void settings_close(int ret) {
 static int group_changed(int g) {
     int changed = 0;
     for (int i = 0; i < NROWS; i++)
-        if (k_rows[i].grp == g && k_rows[i].key >= 0 && !(k_rows[i].key == SK_RECORD && !log_wanted()) && !row_hidden(&k_rows[i]))
+        if (k_rows[i].grp == g && k_rows[i].key >= 0 && !(k_rows[i].key == SK_RECORD && !log_wanted()))
             changed += row_changed(&k_rows[i]); /* a recording row that says "needs the log" shows no gold */
     return changed;
 }
@@ -845,7 +841,7 @@ static void build_group(Item *it, int *n, int g) {
     Item *x;
     for (int i = 0; i < NROWS; i++) {
         const SRow *r = &k_rows[i];
-        if (r->grp != g || row_hidden(r)) continue;
+        if (r->grp != g) continue;
         if (r->key == KEY_INFO) { /* the file the wanted log writes (from the next start, if that is when it changes) */
             if ((x = add(it, n, IT_INFO, i, 0, r->label)))
                 snprintf(x->value, sizeof x->value, "%s", log_wanted() ? "log.txt" : "none");
@@ -1230,10 +1226,11 @@ static void where_text(char *s, size_t n) {
     char t[64];
     u32 mode = sa_rd32(SA_V_GAMEMODE);
     if (mode == 4 || mode == 5) {
-        int lv = (int)sa_rd16(SA_V_LEVEL), act = (int)sa_rd16(SA_V_ACT), m = 0;
+        int lv = (int)sa_rd16(SA_V_LEVEL), act = warp_here(), m = 0; /* the Menu's row he is in */
         int k = warp_section((int)sa_rd16(SA_V_CHAR), lv, act, &m);
-        const char *nm = level_name(lv);
+        const char *nm = level_name(lv), *own = warp_section_name((int)sa_rd16(SA_V_CHAR), lv, act, WARP_NAME_BEHIND);
         if (lv >= 26 && lv <= 34) snprintf(t, sizeof t, "%s, area %d", nm ? nm : "a field", act + 1);
+        else if (own) snprintf(t, sizeof t, "%s, %s", nm ? nm : "a level", own); /* "Paused in Casinopolis, main hall" */
         else if (k && m > 1) snprintf(t, sizeof t, "%s, section %d", nm ? nm : "a level", k);
         else snprintf(t, sizeof t, "%s", nm ? nm : "a level");
     } else snprintf(t, sizeof t, "%s", mode == 0xA || mode == 0xB ? "the title menus" : mode == 0x10 ? "the story start" : "a load");
@@ -2330,7 +2327,7 @@ void warpmenu_badge(u32 frame) {
         col = 0xFFC34DFFu;
     }
 #if SETTINGS_ON
-    /* the update check's note ("Version 0.5.2 is out: see the Menu"), once a session, 6 s: only on a quiet line (never
+    /* the update check's note ("Version 0.5.3 is out: see the Menu"), once a session, 6 s: only on a quiet line (never
      * over a red line, any warp's line, a save note, or the scene skip's hint and note); it waits for such a moment,
      * and its 6 s start then */
     else if (!s[0]) {

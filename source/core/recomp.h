@@ -114,6 +114,8 @@ const RecompFront *recomp_lookup_slow(u32 pc);
 const RecompFront *recomp_lookup_fit(u32 pc, s32 budget);
 /* Forget every cached verdict (a store hit watched code). */
 void recomp_invalidate(void);
+/* What the look-up would give pc without the natives (keymix.c, water.c): the caller keeps it, by g_cpu.code_gen. */
+void recomp_lookup_behind(u32 pc, RecompFront *fe);
 
 /* Dispatcher fast path: a verified block for pc that fits in `budget`
  * instructions, or NULL. */

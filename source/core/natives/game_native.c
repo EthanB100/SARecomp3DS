@@ -26,6 +26,14 @@
 #include "core/natives/native_common.h"
 #include "core/natives/walkcf.h" /* the searches in closed form: the host's proof hooks (empty on the 3DS) */
 #include "core/natives/routines.h" /* the small routines answered with less work (g_routines) */
+#include "core/natives/water.h"
+#ifndef __3DS__ /* (the routines' own check has the interpreter make every piece as the game does) */
+#define PC_SHEET(c, obj, N, r6) (UNLIKELY(g_rt_check) ? 0u : water_make((c), (obj), (N), (r6)))
+#else
+#define PC_SHEET(c, obj, N, r6) water_make((c), (obj), (N), (r6))
+#endif
+#define PC_SHEET_MADE(obj, N) water_made((obj), (N))
+#define PC_LEFT_NODE(node) (WA_PLANT(25) ? 0u : (node))     /* (a planted fault) */
 #include "core/natives/pieces.h"
 #include "core/natives/lights.h"
 #include "core/keymix.h"           /* KEYMIX_BUILT: the doors of a mixed run */
@@ -2025,7 +2033,7 @@ steps:;
  * one pass: rt_far (routines.h). */
 #define CL_TOP 0x8C09133Eu
 
-static void gn_cull(Sh4 *restrict c) {
+void gn_cull(Sh4 *restrict c) {
     const s32 left0 = c->slice_left;
     if (UNLIKELY(c->fpscr & (FPSCR_PR | FPSCR_SZ))) { sh4_step1(c); return; }
     s32 left = left0;
@@ -2581,14 +2589,18 @@ static void gn_sprite(Sh4 *restrict c) {
 
 /* ---- 0x8C02907A: the level's pieces that can move, made into collision triangles (rt_pieces, pieces.h) ----
  *
- * One entry, which nothing in the generated code jumps to directly. After a piece that is left to the game the game's own code does
+ * One entry, which nothing in the generated code jumps to directly but the function of the routine around it, when the list of pieces is
+ * empty (a stage's first step). While the water is on that function is not used (recomp.c func_pick). After a piece that is left to the game the game's own code does
  * the rest of them: its loop's head and the places its calls come back to are targets of direct jumps, where no native may
  * stand (recomp.c links_build). */
 static void gn_pieces(Sh4 *restrict c) {
+    WA_WATCH(c, c->pc, WA_BEFORE);      /* (it may shorten the slice) */
     const s32 left0 = c->slice_left;
     s32 left = left0;
     u32 pc = c->pc;
+    water_pass(c);
     const s32 n = TEST_EXIT() ? 0 : RT_DO_PIECES(c, left, &pc);
+    WA_WATCH(c, pc, n ? WA_AFTER : WA_DECLINED);
     RT_NOTE(RTN_PIECES, (u32)n);
     left -= n;
     GN_EXIT(GN_PIECES);
@@ -2628,7 +2640,11 @@ KEYMIX_DOOR(gn_head, RTN_HEAD)
 KEYMIX_DOOR(gn_hcopy, RTN_HCOPY)
 KEYMIX_DOOR(gn_state, RTN_STATE)
 KEYMIX_DOOR(gn_sprite, RTN_SPRITE)
-KEYMIX_DOOR(gn_pieces, RTN_PIECES)
+static void gn_pieces_door(Sh4 *c) { /* (KEYMIX_DOOR; the sheets of water have to know of every making) */
+    if (g_routines & RTN_PIECES) RECOMP_MUSTTAIL return gn_pieces(c);
+    water_pass(c);
+    RECOMP_MUSTTAIL return keymix_behind(c);
+}
 KEYMIX_DOOR(gn_lights_queue, RTN_LIGHTS)
 KEYMIX_DOOR(gn_lights_reset, RTN_LIGHTS)
 KEYMIX_DOOR(gn_lights_matrices, RTN_LIGHTS)

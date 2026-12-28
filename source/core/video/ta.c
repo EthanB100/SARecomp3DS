@@ -1195,6 +1195,12 @@ static inline __attribute__((always_inline)) int strips_keep(TaCtx *cx, const u3
 
 int ta_z_has(u32 lo, u32 hi) { return lo >= g_cur->zlo && hi <= g_cur->zhi; }
 void ta_z_add(u32 z) { z_range(g_cur, z); }
+#ifndef __3DS__
+void ta_z_range(u32 r[2], int put) {
+    if (put) { g_cur->zlo = r[0]; g_cur->zhi = r[1]; }
+    else { r[0] = g_cur->zlo; r[1] = g_cur->zhi; }
+}
+#endif
 
 u32 (*ta_strips_room(u32 **len))[8] {
     TaCtx *const cx = g_cur;

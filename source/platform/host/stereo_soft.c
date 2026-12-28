@@ -30,11 +30,11 @@
  * The 3DS's 3D options (docs/design/stereo-3d.md), each mirroring a 3DS key; all off by default, and then every
  * picture is the basic one, bit for bit:
  *   SA_S3D_EX=1          the extended class rule, pvr_s3d_class_ex (stereo_cursor: the Sky Chase cursor; the
- *                        Game Instruction pages as menus; the menus' layers, core/video/pvr_s3d_menu.h) with
+ *                        Game Instruction pages as menus; the character select's layers, core/video/pvr_s3d_menu.h) with
  *                        SA_S3D_GLOW=0/1/2 (stereo_glow; 2: the sun's light at infinity in sun levels)
  *   SA_S3D_SPLIT=1       the cut at the pop-out limit (stereo_split), SA_S3D_SPLIT_EPS=px (stereo_split_eps, 0.12),
- *                        SA_S3D_SFULL=S the full strength the cut is made for (the game's 3D: 15; default: the largest of
- *                        SA_S3D_S)
+ *                        SA_S3D_SFULL=S the full strength the cut is made for (the game's 3D: 15 up to 15 px, else 21; default:
+ *                        the largest of SA_S3D_S)
  *   SA_S3D_LOOK=0/1/2    the look A, K or E (the game's 3D always uses K, by scene); the looks' other keys as
  *                        SA_S3D_<KEY> (SA_S3D_K_STAGE=25 is the 3DS's test key stereo_k_stage=25; SA_S3D_E_FRAC=60,
  *                        ...). The look is stepped at every render from the same RAM values the 3DS reads
@@ -265,10 +265,10 @@ static void stats(const PvrFrame *f, u32 np) {
         for (u32 i = 0; i < np; i++)
             g_cls[i] = g_ps[i].ntri ? (u8)pvr_s3d_class_ex(&f->verts[g_ps[i].t1 * 3], f->polys[i].isp, f->polys[i].tsp, &ci)
                                     : (u8)PVR_S3D_WORLD;
-        if (ci.menus) { /* the layers of the menus (core/video/pvr_s3d_menu.h) */
+        if (ci.menus) { /* the layers of the character select, all else flat (core/video/pvr_s3d_menu.h) */
             const u32 fh = (((tc >> 16) & 0xF) + 1) * 32;
-            PvrS3dMenu menu;
-            pvr_s3d_menu_classes(&menu, f->verts, f->tri_poly, f->ntris, f->polys, np, fw, fh > 480 ? 480.0f : (f32)fh, g_cls);
+            const PvrS3dSel sel = g_menus ? pvr_s3d_sel_read(g_ram, RAM_SIZE) : (PvrS3dSel){0.0f, 0};
+            pvr_s3d_menu_picture(&sel, f->verts, f->tri_poly, f->ntris, f->polys, np, fw, fh > 480 ? 480.0f : (f32)fh, g_cls);
         }
         return;
     }

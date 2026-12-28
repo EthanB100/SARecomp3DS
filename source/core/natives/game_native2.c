@@ -60,6 +60,7 @@
 #include "core/natives/ltclamp.h" /* lt_cvt: smallmodel.h */
 #include "core/video/drawglue.h"
 #include "core/whole.h" /* the called forms */
+#include "core/natives/tailsonce.h" /* the marks and the models of Tails' drawings */
 #ifndef __3DS__
 #include "platform/host/dnstats.h" /* SA_DN_STATS (host only) */
 #define DNX(...) __VA_ARGS__
@@ -1886,7 +1887,23 @@ G2_BLOCK(g2_model, G2_MODEL) {
                 return;
             }
         }
+#ifndef G2_SELFTEST
+        const int tails = TO_HERE(c, pc); /* tailsonce.h */
+        if (UNLIKELY(tails) && FITS(c->slice_left >= 6) && to_model(c)) { /* Tails lies there already */
+            c->r[0] = 1;
+            SETT(0);
+            c->pc = c->pr;
+            c->slice_left -= 6;
+            NATIVE_INSNS(c, 6);
+            G2_STAT(G2_MODEL, 6);
+            G2_CHAIN(c);
+            return;
+        }
+#endif
         if (LIKELY(md_run(c))) {
+#ifndef G2_SELFTEST
+            if (UNLIKELY(tails) && g_to.open) to_drew(c);
+#endif
             G2_CHAIN(c);
             return;
         }
@@ -2022,6 +2039,9 @@ out:
 
 G2_STAGE_BLOCK(g2_kctx, G2_KCTX) {
     const s32 left0 = c->slice_left;
+#ifndef G2_SELFTEST
+    TO_MARK(c, c->pc == 0x8C605D4Au);
+#endif
     if (LIKELY(ONEPASS_ON(ONEPASS_CONTEXT) && !TEST_EXIT())) {
         const s32 n = kx_copy(c, c->pc == 0x8C605D4Au, left0);
         if (LIKELY(n)) {
@@ -2689,6 +2709,7 @@ int game_native2_lookup(u32 pc, RecompFront *fe) {
         if (o) g_onepass = (int)strtol(o, NULL, 0) & ONEPASS_BUILT;
 #if DG_G2
         smc_env(); /* SA_SMALL_CHECK (platform/host/smallcheck.h) */
+        unc_env(); /* SA_UNSEEN_CHECK (platform/host/unseencheck.h) */
 #endif
     }
 #endif
@@ -2761,9 +2782,22 @@ static s32 g2c_asin(Sh4 *restrict c, s32 left) {
     G2C_DONE(G2_ASIN, left, n);
 }
 
+/* (game_native2.h) */
+int g2_arc_tan2(Sh4 *c) {
+    const s32 left = c->slice_left, v = g2c_atan2w(c, WHOLE_ROOM);
+    c->slice_left = left;
+    return v != WHOLE_REFUSED;
+}
+int g2_arc_sin(Sh4 *c) {
+    const s32 left = c->slice_left, v = g2c_asin(c, WHOLE_ROOM);
+    c->slice_left = left;
+    return v != WHOLE_REFUSED;
+}
+
 /* 0x8C605CEC and 0x8C605D4A (g2_kctx) */
 FORCEINLINE s32 g2c_kctx(Sh4 *restrict c, s32 left, const int restore) {
     if (UNLIKELY(!WHOLE_KEY(ONEPASS_ON(ONEPASS_CONTEXT)) || TEST_EXIT())) return WHOLE_REFUSED;
+    TO_MARK(c, restore);
     const s32 n = kx_copy(c, restore, left);
     if (UNLIKELY(!n)) return WHOLE_REFUSED;
     G2C_DONE(G2_KCTX, left, n);
@@ -2777,10 +2811,16 @@ static s32 g2c_kctx_store(Sh4 *restrict c, s32 left) { return g2c_kctx(c, left, 
 static __attribute__((noinline)) s32 g2c_model(Sh4 *restrict c, s32 left, u32 pc) {
     DNX(DN(DN_MD_RUN); DN(DN_MD_ENTRY);)
     if (UNLIKELY(!WHOLE_KEY(ONEPASS_ON(ONEPASS_MODEL)) || TEST_EXIT() || (c->fpscr & (FPSCR_PR | FPSCR_SZ)))) return WHOLE_REFUSED;
+    const int tails = TO_HERE(c, pc); /* tailsonce.h */
     if (pc != 0x8C037108u) {
         const u32 hidden = mem_read32(0x8C754E08u);     /* nothing is drawn while this word is set: rts */
         if (hidden && left >= 6) {
             c->r[0] = hidden;
+            SETT(0);
+            G2C_DONE(G2_MODEL, left, 6);
+        }
+        if (UNLIKELY(tails) && left >= 6 && to_model(c)) { /* Tails lies there already */
+            c->r[0] = 1;
             SETT(0);
             G2C_DONE(G2_MODEL, left, 6);
         }
@@ -2789,6 +2829,7 @@ static __attribute__((noinline)) s32 g2c_model(Sh4 *restrict c, s32 left, u32 pc
     c->pc = pc;
     c->slice_left = left;
     const int done = md_run(c);
+    if (UNLIKELY(tails) && g_to.open) to_drew(c);
     if (LIKELY(c->pc == ret)) return c->slice_left;
     return !done && c->pc == pc ? WHOLE_REFUSED : WHOLE_LEFT;
 }

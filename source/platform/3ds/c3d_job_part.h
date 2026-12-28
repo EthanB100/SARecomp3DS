@@ -146,6 +146,7 @@
 #pragma push_macro("g_top_mode")
 #pragma push_macro("g_s3d_dwell")
 #pragma push_macro("g_s3d_full")
+#pragma push_macro("g_s3d_ask")
 #pragma push_macro("s3d_full_want")
 #pragma push_macro("g_target_eye")
 #pragma push_macro("g_left_out")
@@ -413,6 +414,8 @@
 #define g_s3d_dwell C3D_JOB_PART_MUST_NOT_USE_g_s3d_dwell
 #undef g_s3d_full
 #define g_s3d_full C3D_JOB_PART_MUST_NOT_USE_g_s3d_full
+#undef g_s3d_ask
+#define g_s3d_ask C3D_JOB_PART_MUST_NOT_USE_g_s3d_ask
 #undef s3d_full_want
 #define s3d_full_want C3D_JOB_PART_MUST_NOT_USE_s3d_full_want
 #undef g_target_eye
@@ -559,6 +562,7 @@
 #pragma pop_macro("g_top_mode")
 #pragma pop_macro("g_s3d_dwell")
 #pragma pop_macro("g_s3d_full")
+#pragma pop_macro("g_s3d_ask")
 #pragma pop_macro("s3d_full_want")
 #pragma pop_macro("g_target_eye")
 #pragma pop_macro("g_left_out")

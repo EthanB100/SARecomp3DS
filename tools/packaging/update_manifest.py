@@ -38,7 +38,7 @@ print "OK" for.
         Signs the host checks' fixtures (tests/update/fixture-*.txt) with the test key (build/update-test-key/test.pem;
         the channel word "test", which a release app refuses). Ed25519 is deterministic: signed again with the same
         key they come out byte for byte the same.
-    update_manifest.py test-install --cia FILE [--cia-3d FILE] [--version 0.5.2] [--seq 13] --out PATH
+    update_manifest.py test-install --cia FILE [--cia-3d FILE] [--version 0.5.3] [--seq 13] --out PATH
         A test manifest for Update now (a test build with SA_UPDATE_TEST_INSTALL against update_server.py --cia):
         channel "test", the test key, each game's line naming FILE's real size and SHA-256 under the path
         vVERSION[-3d]/<name>.cia (the server serves --cia at every /download/ path). Serve it with update_server.py
@@ -629,7 +629,7 @@ def main():
     p = sub.add_parser("test-install")
     p.add_argument("--cia", required=True)
     p.add_argument("--cia-3d")
-    p.add_argument("--version", default="0.5.2")
+    p.add_argument("--version", default="0.5.3")
     p.add_argument("--seq", type=int, default=13)
     p.add_argument("--out", required=True)
     p.add_argument("--point", action="append", metavar="TEXT", help="a point for each game named (test only)")

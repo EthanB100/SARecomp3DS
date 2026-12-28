@@ -22,7 +22,7 @@ Example:
 
     sarecomp3ds-update 1 release
     seq 3
-    game sarecomp3ds 0.5.2 <size> <sha256> v0.5.2/sarecomp3ds.cia
+    game sarecomp3ds 0.5.3 <size> <sha256> v0.5.3/sarecomp3ds.cia
     point sarecomp3ds Faster update download
     point sarecomp3ds Check now in Settings > Game
     end
@@ -67,8 +67,8 @@ refuses when one is missing.
 
 ## On the page
 
-The points of this start's answer are listed under the first paragraph ("Sonic Adventure 0.5.2 is out. You have
-0.5.1."), one per line, each after a bullet (the system font's U+2022, or "-" without it). With points, the third
+The points of this start's answer are listed under the first paragraph ("Sonic Adventure 0.5.3 is out. You have
+0.5.2."), one per line, each after a bullet (the system font's U+2022, or "-" without it). With points, the third
 paragraph ("This page shows once for each new version. ...") is left out to make room. A page shown for an answer kept
 from an earlier start has no points and no Update now (update.txt keeps only the version).
 
@@ -87,7 +87,7 @@ a release, serve a test manifest (`update_manifest.py test-install ... --point .
 ### The row "What's new"
 
 It stands last, under Not now and Update now (or OK), only when this start's answer has notes for the game. Not now
-stays the row selected at first. A opens the page "What's new in 0.5.2": the notes in the text size 0.50, each after a
+stays the row selected at first. A opens the page "What's new in 0.5.3": the notes in the text size 0.50, each after a
 bullet, its further lines set in under the first. Up and Down scroll by one line while there is more, with a bar at the
 right as in long lists; B goes back to the update page, on the same row, with nothing chosen (`warpmenu.c`: `P_NOTES`,
 `notes_lines`). HOME works there as on the update page.
@@ -109,7 +109,7 @@ Before the first picture of the game, if the answer is there by then: once for e
 57 ms too late for that in three starts. So a late answer still shows its page at the same start, in a pause like the
 Menu's, as long as nothing is being played: in the black before the logo, at the logo, at the title and in its menus. A
 boot movie or a title demo is not interrupted; the page waits for the title. Once a story or a warp has begun, the line
-"Version 0.5.2 is out: see the Menu" comes instead, and the page at the next start. An answer kept from an earlier start
+"Version 0.5.3 is out: see the Menu" comes instead, and the page at the next start. An answer kept from an earlier start
 (update.txt) leaves this start's own time until the title, because only that one brings Update now and the points.
 
 Nothing ever waits for the answer, and a start without a page has no pause. The rule is `upd_place` (`update_core.c`) and
@@ -144,7 +144,7 @@ Checks: `tests/run.sh update_again update_check`.
 
 The points and notes are given to `set` with the version, one `--point` or `--note` each:
 
-    python -I tools/packaging/update_manifest.py set sarecomp3ds 0.5.2 --cia <dir>/sarecomp3ds.cia --tag v0.5.2 \
+    python -I tools/packaging/update_manifest.py set sarecomp3ds 0.5.3 --cia <dir>/sarecomp3ds.cia --tag v0.5.3 \
         --point "First change" --point "Second change" --note "The first change, told in full" --note "..."
 
 `set` replaces the game's earlier points and notes and keeps the other line's. The notice's second line, `sarecomp3ds-3d`,

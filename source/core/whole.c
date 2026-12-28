@@ -27,6 +27,7 @@ void whole_probe(u32 pc, RecompFront *fe) { (void)pc; (void)fe; }
 
 #else
 uintptr_t g_whole_floor = UINTPTR_MAX;
+s32 (*g_whole_near)(Sh4 *c, s32 left, u8 *sph, WholeFn fn);
 
 #ifndef __3DS__
 int (*g_whole_hook)(Sh4 *c, u32 i);

@@ -267,9 +267,9 @@ def names_key(text, k):
 
 
 quote("docs/CONFIG.md has its keys for tests (%d)" % len(keys), len(keys) >= 30 and keys >= {
-    "stripidx", "keymix", "card", "replay_any", "update_test_version", "stereo_force", "stereo_strong_px", "stereo_k_", "stereo"})
-quote("a key of the Menu or of another table is none for tests: %s" % (keys & {"stereo_strong", "tails_follows", "top800", "log"}),
-      not keys & {"stereo_strong", "tails_follows", "top800", "log"})
+    "stripidx", "keymix", "card", "replay_any", "update_test_version", "stereo_force", "stereo_k_", "stereo"})
+quote("a key of the Menu or of another table is none for tests: %s" % (keys & {"boss_rings", "tails_follows", "top800", "log"}),
+      not keys & {"boss_rings", "tails_follows", "top800", "log"})
 for k in keys:  # the rule itself: such a line would be found, and a plain sentence about the SD card is no key
     quote("a line that names `%s` would pass" % k, names_key("Set `%s%s=1` for more." % (k, "stage" if k[-1] == "_" else ""), k))
 quote("the words card and stereo alone are no keys", not any(names_key("The SD card, in stereo sound.", k) for k in WORDS))

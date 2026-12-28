@@ -218,7 +218,7 @@ def switches():
             if g not in first or g in OTHER:
                 continue
             e = re.sub(r"^replaying \? .* : (?=g_cfg\.\w+$)", "", e)  # (no replay)
-            e = re.sub(r"replog_trifar_state\((g_cfg\.\w+), replaying, \w+, (\d)\)", r"(\1 < 0 and \2 or \1)", e)  # -1: not named
+            e = re.sub(r"replog_(?:trifar|water)_state\((g_cfg\.\w+), replaying, \w+, (\w+)\)", r"(\1 < 0 and \2 or \1)", e)  # -1: not named
             e = re.sub(r"g_cfg\.(\w+)", lambda m: "(%s)" % cfg.get(m.group(1), "0"), e)
             v = number(e.replace(" and ", " && ").replace(" or ", " || "))
             if v is None:

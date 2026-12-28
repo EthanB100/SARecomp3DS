@@ -25,7 +25,8 @@
  *
  * The lag step's lines (core/fast/lagstep.h) the same way: the first "lag: mode M" line (have_lag, lag_mode), every
  * "lag: frame F want 1|0" (fed back with replog_lag_wants) and every "lag: field F line L on|off total N" (checked in
- * order with replog_lag_switch).
+ * order with replog_lag_switch). Mode 4 writes one line a lag picture, "lag: third F line L total N": the wish for field
+ * F and the decision to check, both.
  *
  * The fast runtime's proven waits (core/fast/fast.h): the first "fast: proven waits on|off" line (have_proven,
  * proven). A checkpoint hashes the CPU with its instruction count, which the rule changes inside a wait, so a replay
@@ -37,9 +38,20 @@
  * recording's state (replog_trifar_state). A key that names the other state holds, to compare the two on one recording;
  * the checkpoints then compare without the CPU's hash (replog_hash_ok).
  *
+ * The placed objects that are too far away (core/natives/objfar.h): the first "fast: objfar on|off" line (have_objfar,
+ * objfar; none: off), and all the rest as for the far triangles.
+ *
  * The work of the step that is not drawn (core/natives/hidden.h): the first "fast: hidden on|off" line (have_hidden,
  * hidden; none: off), and a replay runs in that state, for the same reason. In the other one some words of main RAM that
  * nothing reads are not the recording's either: the checkpoints then compare sound RAM alone.
+ *
+ * A model outside the picture left at once (core/natives/unseen.h): the first "fast: unseen on|off" line (have_unseen,
+ * unseen; none: off), and all the rest as for the step that is not drawn.
+ * Tails drawn once (core/natives/tailsonce.h): the first "fast: tails once on|off" line (have_tails_once, tails_once;
+ * none: off), and all the rest as for the step that is not drawn.
+ * The sheets of water (core/natives/water.h): the first "fast: water N" line (have_water, water: the parts that are on, 0 none; no
+ * line: none), and a replay runs with those (replog_water_state). With others the records lie in another order and dead words of
+ * the stack differ, which nothing reads: the checkpoints then compare sound RAM alone.
  *
  * The game's own Sound Output (core/hw/dc_hw.h dc_set_sound_output): the first "sound: output mono|stereo" line names the
  * choice the session started with (have_sound, sound: 1 mono); a log without it was made before the choice was kept:
@@ -88,7 +100,11 @@ typedef struct RepLog {
     u32 lsw_ok, lsw_bad;
     int have_proven, proven; /* the first "fast: proven waits on|off" line (core fast.h): the rule's state */
     int have_trifar, trifar; /* the first "fast: trifar on|off" line (core natives/trifar_guest.h) */
+    int have_objfar, objfar; /* the first "fast: objfar on|off" line (core natives/objfar.h) */
+    int have_unseen, unseen; /* the first "fast: unseen on|off" line (core natives/unseen.h) */
     int have_hidden, hidden; /* the first "fast: hidden on|off" line (core natives/hidden.h) */
+    int have_tails_once, tails_once; /* the first "fast: tails once on|off" line (core natives/tailsonce.h) */
+    int have_water, water;   /* the first "fast: water N" line (core natives/water.h): the parts that are on */
     int have_sound, sound;   /* the first "sound: output mono|stereo" line (core dc_hw.h): 1 mono */
     int have_busword, busword; /* the first "maple: busword on|off" line (core hw/dc_hw.h) */
     RepSkip *skip; /* the scene skips' records (sceneskip.h) */
@@ -132,7 +148,8 @@ void replog_finish(RepLog *r);
 /* The hash checkpoints of boundary `frame` (*n of them, 0 if none). Call with ascending frames. */
 const RepHash *replog_hashes(RepLog *r, u32 frame, u32 *n);
 /* One of them against this run's hashes: CPU, main RAM, sound RAM. without: 1 without the CPU's (this run counts other
- * instructions than the recorded one, as the state of the far triangles differs, and that hash has the count in it),
+ * instructions than the recorded one, as the state of the far triangles or of the far objects differs, and that hash has
+ * the count in it),
  * 2 without main RAM's too (the state of the work of the step that is not drawn differs). */
 static inline int replog_hash_ok(const RepHash *h, u32 cpu, u32 ram, u32 aram, int without) {
     return (without >= 1 || h->h[0] == cpu) && (without >= 2 || h->h[1] == ram) && h->h[2] == aram;
@@ -146,6 +163,11 @@ static inline int replog_trifar_state(int key, int replaying, int recorded, int 
 /* 1 for a replay in the other state than its recording's (what the checkpoints leave out: replog_hash_ok). */
 static inline int replog_trifar_no_cpu(int state, int replaying, int recorded) {
     return replaying && state != (recorded > 0);
+}
+/* The parts of the sheets of water (g_water), the same rule for a number: the key's (below 0: not named), in a replay the recording's (below 0:
+ * none, so 0), else dflt. */
+static inline int replog_water_state(int key, int replaying, int recorded, int dflt) {
+    return key >= 0 ? key : !replaying ? dflt : recorded > 0 ? recorded : 0;
 }
 /* Boundary `frame`: arrival checks, then the logged pokes. report() gets a line
  * (no newline) per arrival check and per bad poke (and, at the first call, a

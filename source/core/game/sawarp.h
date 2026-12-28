@@ -35,6 +35,14 @@ enum { SA_CHAR_SONIC = 0, SA_CHAR_TAILS = 2, SA_CHAR_KNUCKLES = 3, SA_CHAR_AMY =
  * then idle_skip_reset(). */
 void sa_write(u32 a, int size, u32 v);
 
+/* The game's start of (lv, act) for character ch: the address of its row in the character's start table {s16 level, s16
+ * act, f32 x, y, z, s32 y angle}, 0 without one. The six tables lie one behind the other from SA_STARTS to SA_STARTS_END,
+ * each ended by its row of level 43. A level load puts the player there when it has no restart point for the act. */
+#define SA_STARTS 0x8C19C438u
+#define SA_STARTS_END 0x8C19D964u
+#define SA_START_ROW 0x14u
+u32 sa_start_row(int ch, int lv, int act);
+
 /* the player can move: game mode 4/5, the level runs, control on, no event, no exit request */
 int sa_free_play(void);
 /* the game itself asks to leave the level (goal, beaten boss, a field exit, game over) */

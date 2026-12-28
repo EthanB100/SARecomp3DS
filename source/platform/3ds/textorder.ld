@@ -24,11 +24,15 @@
   /* HANDHOT-BEGIN: tools/layout/handorder.py, 237 functions (249408 bytes); profile weights play3b,az0001,attract1 */
   /* and by hand: four functions of the draw natives' second pass, each next to its caller or the
      path it replaces (cw_run, cw_close_pend, cw_send_each, lt_clamp_loop); what the strip submit in one piece calls
-     after it, with its form in parts and what is not sent (ta_tris_*, tx_steps, tx_out*; md_outside after md_draw);
+     after it, with its form in parts and what is not sent (ta_tris_*, tx_steps, tx_out*; md_outside, md_unseen and un_near
+     after md_draw);
      g2_normals next to gn_normals, whose work it takes over; ms_run, ms_fade, md_run and md_draw next to g2_mesh and
-     g2_model, the forms that go step by step at the end of the block; g2_walk_closed next to g2_walk, ar_atan2_short
-     next to g2_atan2w (the searches' forms that go pass by pass, *_steps, are not listed: next to no call takes them);
-     gn_range, gn_range_in, gn_path and rt_path_walk (game code before), each next to a native that runs as often;
+     g2_model, behind them what draws Tails once (tailsonce.o), the forms that go step by step at the end of the block;
+     g2_walk_closed next to g2_walk, ar_atan2_short next to g2_atan2w (the searches' forms that go pass by pass,
+     *_steps, are not listed: next to no call takes them);
+     gn_range, gn_range_in, gn_path and rt_path_walk (game code before), each next to a native that runs as often; behind
+     gn_cull the search that takes over most of its work (objfar.o), behind gn_range_in the glowing trails, whose steps end
+     with its question (trails.o);
      the sphere query's far triangles after the matrix push that calls them (mx_push_far, mx_push_loop, trifar_step,
      trifar_ahead; about 6 KB), before them the work of a step that is not drawn (ml_push_hid, mx_push_hid, hidden_step,
      hid_*), and the matrix library's leaves (matrix_leaf.o) in one piece before all that: the four ends that every
@@ -46,8 +50,23 @@
   *drawglue.o(.text.dg_run)
   *ta.o(.text.ta_strips)
   *game_native.o(.text.gn_cull)
+  *objfar.o(.text.of_two)
+  *objfar.o(.text.of_two_next)
+  *objfar.o(.text.of_two_back)
+  *objfar.o(.text.of_one)
+  *objfar.o(.text.of_one_next)
+  *objfar.o(.text.of_one_back)
+  *objfar.o(.text.of_go)
+  *objfar.o(.text.of_test)
+  *objfar.o(.text.of_decide)
   *game_native.o(.text.gn_range)
   *game_native.o(.text.gn_range_in)
+  *trails.o(.text.tr_outer_go)
+  *trails.o(.text.tr_inner_go)
+  *trails.o(.text.tr_poly_go)
+  *trails.o(.text.tr_tris_go)
+  *trails.o(.text.tr_tri_whole)
+  *trails.o(.text.tr_model_go)
   *mem.o(.text.mem_sq_flush)
   *ninja_native.o(.text.nj_clipper)
   *ninja_native.o(.text.nj_tex_strips)
@@ -70,6 +89,11 @@
   *game_native2.o(.text.md_run)
   *game_native2.o(.text.md_draw*)
   *game_native2.o(.text.md_outside)
+  *game_native2.o(.text.md_unseen)
+  *game_native2.o(.text.un_near)
+  *tailsonce.o(.text.to_model)
+  *tailsonce.o(.text.to_drew)
+  *tailsonce.o(.text.to_mark)
   *recomp.o(.text.recomp_lookup_slow)
   *matrix_leaf.o(.text.ml_end_ts)
   *matrix_leaf.o(.text.ml_end_t)

@@ -1,5 +1,131 @@
 # Changelog
 
+## 0.5.2 - 2026-12-28
+
+This version was played on a New 3DS XL for about ten minutes: with the 3D slider up the menus and the character select,
+Sonic's story in the Mystic Ruins and Station Square with five saves, the start of Ice Cap 3 as Sonic, and the fight
+with Chaos 4 as Tails, partly in 3D. After a new start the game loaded the last save as it was written. Before it, a
+test version was played for about ten minutes: the fight with Chaos 4 as Tails, Sky Deck 3 as Sonic and Twinkle Park 3
+as Amy. The hardware test of this version replayed a recording of five places on that console, and at all 41 checkpoints
+the game stood where it stands on the PC. The rest of what follows was checked on the PC, some of it in an emulator too.
+
+**Changed**
+
+- **The 3D is deeper.** What 0.5.1 had as the switch "Stronger 3D" is now simply how the 3D slider works, at every height
+  of it: 1.4 times as deep as 0.5.1 with the switch off, the character select included. The switch is gone from
+  Settings. If it strains your eyes, lower the slider: a little above the middle you have what used to be the most. All
+  the way down the picture is flat, as before, and so is Sky Chase.
+- **Of the game's menus only the character select is still in 3D,** in the story and in Trial. 0.5.1 had given depth to
+  the title screen and all the pages behind it, and in a test of 0.5.2 the title strained the eyes. The title is flat
+  now, and so are those pages and the instruction pages. The logo's shadow, which did not fit the logo in 0.5.1's 3D,
+  fits again.
+- **"Reset rings at bosses" is now On unless you turn it off.** You start a boss with 0 rings, and those you brought are
+  gone, also when you are back in the field after it. Super Sonic still gets his 50 against Perfect Chaos. You keep your
+  rings, On or Off:
+  - at the three robots that Gamma fights inside a stage: E-103 in Windy Valley, E-104 in Red Mountain and E-105 in Hot
+    Shelter;
+  - in the fights between two characters, such as Sonic against Knuckles;
+  - from one boss to the next in Trial.
+
+  The original game lets you keep your rings at every boss but Perfect Chaos. To have it that way, turn the setting off:
+  hold SELECT, then Settings > Game > Reset rings at bosses. Off stays off from then on. If you had turned it on and off
+  again in 0.5.1, turn it off once more: that version did not note the difference.
+- **"Keep game speed" leaves out far fewer pictures, and is now On unless you turn it off.** The setting is for places
+  where the console cannot keep up. Until now it went down to 20 pictures a second there at once, for at least 5
+  seconds. Now it skips single pictures, only as many as it needs. Where even 20 pictures a second are too many for the
+  console, the game still slows down, as before.
+
+  Two places on a New 3DS XL, each played once with it On and once Off, 3D slider down: against Chaos 4 as Tails the
+  game ran at full speed in 93 of 100 seconds with it On and in 76 with it Off; in Sky Deck 3 as Sonic in 87 and in 82.
+  The price is pictures: in Sky Deck 3 there were 28.6 a second instead of 29.2, and against Chaos 4, for 41 seconds with
+  the slider up, 27.0 (with it down 29.5, no fewer than with the setting Off). The motion can also be less even where the
+  console is only a little late.
+
+  It works only while you play: not in cutscenes or the title's demonstrations, nor in 50 Hz, Sky Chase, Twinkle
+  Circuit, the Chao gardens or the Chao races. In some of these it did until now. To turn it off: hold SELECT, then
+  Settings > Game > Keep game speed. Off stays off from then on. If you had turned it on and off again in 0.5.1, turn it
+  off once more: that version did not note the difference.
+- **The parts of Sonic's Casinopolis have names instead of numbers in the Warp menu:** Main hall, Sonic pinball table,
+  Nights pinball table and Sewers, in this order. In every other stage, and for every other character, the numbers
+  already followed the way through the stage and stay as they were; only Amy's Twinkle Park gets one more (below).
+- **A warp to Ice Cap 3 as Sonic begins in the cave, before the snowboard.** You start in the tunnel at the end of Ice
+  Cap 2 and run into the wooden barrier with the snowboard yourself, as when you play the stage from its beginning.
+  Before, the warp put you on the snowboard at once. If you lose a life or choose Restart in the first part of the
+  tunnel, you come back there; further on the game puts you on the snowboard, as it always has.
+- **Amy's Twinkle Park has a third section in the Warp menu:** the castle after the hall of mirrors, up to the balloon at
+  the end of the stage. The Menu also says section 3 when you get there by playing. If you lose a life or choose Restart
+  there, you come back to where the section begins.
+
+**Fixed**
+
+- **The progress bar begins and ends with your character's own part of the stage:**
+  - Amy in Twinkle Park: it stood at about a tenth when she reached the hall of mirrors and began again at just over
+    half when she came back to the castle. Now it starts empty in each of the three parts and is full at the end of each.
+  - Amy in Hot Shelter 1 and Gamma in Emerald Coast, Final Egg and Hot Shelter: it was far from full at the end.
+  - Sonic in Final Egg 1 and 2: it stood at 90 and 83 percent for half of the way or more.
+  - A save point you pass counts in every section, also on a ride such as the train in Gamma's Hot Shelter. In most
+    sections the bar did not see it.
+  - It still stands still for a while and then jumps in some places, for example in the hall of mirrors, on that train and
+    in Final Egg 1 and 2.
+- **The credits can be read in 3D.** With the 3D slider up, the lines of the staff roll lay far behind the picture in the
+  middle, their beginnings were cut off at the left, and now and then they jumped for a moment. The staff roll is flat
+  now. 0.5.0 and 0.5.1 have the fault. Seen and checked on the PC, in the staff roll that "Ending" on the character
+  select opens.
+- **The frame rate on the bottom screen could show 0.0 for one second**, once in many hours of play, when the console's
+  clock stepped back a little. The game itself was not slower then. Found by reading the program.
+
+**Faster**
+
+Measured on a New 3DS XL with a test version of 0.5.2: the console played the same recording once with the five changes
+below and once without them. The table has the main processor's time for a picture, in thousandths of a second; at full
+speed a picture may take 33.
+
+| Place | Without | With |
+|---|---|---|
+| Chaos 4 as Tails | 36.3 | 29.6 |
+| Windy Valley 3 as Tails | 28.0 | 22.0 |
+| Windy Valley 3 as Tails, holding his spin attack | 46.7 | 37.8 |
+| Chaos 4 as Sonic | 30.5 | 27.5 |
+| Sky Deck 3 as Sonic | 32.0 | 28.8 |
+| Sky Deck 3 as Sonic, charging the Light Speed Dash | 24.9 | 20.7 |
+| Twinkle Park 2 as Amy | 29.3 | 28.5 |
+| Hot Shelter 3 as Gamma | 36.2 | 34.4 |
+
+In play, with the 3D slider down and "Keep game speed" Off, the fight with Chaos 4 as Tails had 29.4 pictures a second,
+where a test version of 0.5.1 had 25.4 (30 is full speed); it ran at full speed in 76 of 100 seconds instead of 4. Sky
+Deck 3 as Sonic had 29.2 instead of 28.5, and full speed in 82 of 100 seconds instead of 66. These are single plays by one
+person, and no two are the same.
+
+How much of this each change brings is worked out on the PC from the program's own steps, unless the text says
+"measured":
+
+- **What lies outside the picture.** Where a whole model lies outside, 0.5.1 left its triangles out only at the very end.
+  Now neither its light nor its triangles are worked out. This saves about 1.4 thousandths of a second a picture in Sonic's
+  Sky Deck 3, and 0.7 on average over five of the slowest acts.
+- **Finding the objects near you.** In every step the game looks through the stage's whole list for those that are near you,
+  and in Tails' races for those near the other runner too. Now it passes over the ones that are far away; each object still
+  appears at the same moment. This saves about 1.8 thousandths of a second a picture in Tails' Windy Valley, and less
+  everywhere else.
+- **As Tails.** The game draws him three times in every picture: once as he is, and twice more, see-through, for the blur of
+  his turning tails. What lies hidden in the second and third drawing, nearly all of him, is left out now; the tails and
+  their blur stay. This saves about 1.5 thousandths of a second a picture in the fight with Chaos 4 and in Windy Valley. It
+  saves nothing while he is curled up, and Casinopolis stays as it was. Other see-through things can look a little
+  different for it, such as the lily pads in Chaos 4: of 550 pictures compared on the PC 172 changed, 148 of them towards
+  the Dreamcast's picture and 8 away from it.
+- **The water in the fight with Chaos 4.** To the game that water is two sheets of 330 triangles. It made both anew in every
+  step, and went through all of them whenever it asked what is under or around you. Now it keeps them, moves them up and
+  down, and looks only at those that can matter; the waves carry you as before. This saves about 2 thousandths of a second
+  a picture as Sonic and as Knuckles, and about 3 as Tails. In Hot Shelter, where there is such water too, it saves 0.3 at
+  most, and once or twice in a minute and a half one picture takes about 5 thousandths longer there.
+- **Holding Tails' spin attack, and charging Sonic's Light Speed Dash.** Both slow the game down while you hold the
+  button, for the trails behind Tails' two tails, for the lights that gather round Sonic and for the glow round him once
+  the dash is ready. These now take less time and look the same:
+  - Tails, holding the attack in Windy Valley and against Chaos 4: about 3 thousandths of a second less for each picture,
+    half of what holding it added. Measured in Windy Valley 3: about 4.
+  - Sonic in Windy Valley 1 and Speed Highway 1: about 5 thousandths less on average while the lights gather, about 8 at
+    their thickest, and about 3 while the dash is ready, two thirds of what that added. Measured in Sky Deck 3, from the
+    first light to the end: about 4 on average.
+
 ## 0.5.1 - 2026-12-27
 
 Played on a New 3DS XL before the release, for about 35 minutes: 19 acts of 10 stages, many of them only for a few

@@ -77,6 +77,19 @@
 #                      pictures are LAG_REPLAY_STEPS; the recording's third body fired in every lag picture
 #                      (missed 0), and the sound library's server ran about once a lag picture (SA_CALLS on the
 #                      interpreter's replay: the vsync countdown crosses 0 by a vsync)
+#     lag-clock        the rule of "Keep game speed" (mode 4, core/fast/lagstep.h): the third step for single pictures.
+#                      The fast boot, then a warp to Speed Highway act 1, where every order of five pictures with two and
+#                      three steps comes up (SA_LAGSTEP_PATTERN), and one to Sky Deck act 3, where the account decides on
+#                      simulated times (SA_LAGSTEP_SIM), 9,400 fields, recorded (SA_FRAMELOG); then replayed on both
+#                      engines: every "lag: third" line where it was (0 bad), state lines equal to the recording's, whose
+#                      last line is LAG_CLOCK_LAST and whose lag pictures are LAG_CLOCK_STEPS; the third body ran in every
+#                      one (missed 0), none outside play; and the sound library's server ran exactly once in every
+#                      picture of play (SA_CALLS on the interpreter's replay). Two planted faults: the recording with one
+#                      "lag: third" line left out, and with one a field later: both must be found. Then the warp bot in
+#                      Sky Chase, Twinkle Circuit, Sand Hill and the Chao gardens with the step wished for every picture:
+#                      it comes in Sand Hill's play and nowhere else, never outside play (SA_LAG_TRACE), and no wish
+#                      outlives its field. And the title left alone, with the same wish: its demonstration of Speed
+#                      Highway gets none, and Sonic comes through it without dying (with third steps he dies in it)
 #     movie-pace     the boot movies of play3b (800 fields) and movie1 (7,100) with SA_MOVIELOG, exact (on
 #                      FAST_REF_EXE when set) and fast: tools/reports/movie_pace.py's targets (movie length, at most one
 #                      field of instructions per movie field, renders every 2 fields, the same distinct pictures,
@@ -126,8 +139,8 @@
 #                      range of depths and the order; and the state lines but for the TA's column, and the registers. The
 #                      same by the job alone in an act with a scene whose last polygons lie outside: its list of polygons
 #                      ends sooner then, which is no difference. The control: with 200 dots instead the pictures must
-#                      differ. Then the same at the STARTRENDER with the sides of Stronger 3D (SA_OFFSCREEN_WIDE=1; 49.9
-#                      dots at the left and right, 31.9 above and below), where the narrow sides must differ. Needs no
+#                      differ. Then the same at the STARTRENDER with the wide sides, for 3D above 15 px (SA_OFFSCREEN_WIDE=1;
+#                      49.9 dots at the left and right, 31.9 above and below), where the narrow sides must differ. Needs no
 #                      private file; run it after any change to the model draw's natives, the near clip, the TA's strips or
 #                      the PC's check of the job
 #   optional, the warp machine:
@@ -151,6 +164,17 @@
 #                      and at his first control (Super Sonic: his own 50); off, 48. The state lines with the setting on
 #                      equal those of the game entered with 0 rings, but for the fields of each load; the recordings
 #                      replayed with the shadow check on both engines; tools/reports/boss_rings_ab.py. No private file
+#     section-order    the section numbers a player reads (core/game/warp_targets.c) against the game: seven sessions in
+#                      fast mode in which the player is put at the game's own stage doors and act gates (SA_TEST_GO "a")
+#                      and the game takes him on: a door leads to section 1, a gate to an act not seen yet to a higher
+#                      number, and the progress bar there begins at its start; tools/reports/section_order.py. No
+#                      private file
+#     start-inside     the Menu's rows that begin at a place inside an act (core/game/warp.c, WarpPlace) in fast mode:
+#                      Ice Cap 3 as Sonic and Twinkle Park 3 as Amy from a stage, the same stage's other sections, a
+#                      field and a Chao Garden; there a death, Restart, GAME OVER's Continue and Quit; on foot from the
+#                      end of the cave to the wood, and the board after it; the bar, full at Amy's balloon, the
+#                      numbers, the start table put back; the recordings replayed with the shadow check on both engines;
+#                      tools/reports/start_inside.py. No private file
 #     proven-waits     the fast runtime's proven waits (core/fast/fast.c, docs/design/fast-runtime.md "Waits the
 #                      table does not list"): the second Chao garden entry of a session (a blank card, Sonic's story,
 #                      a warp as Tails through the Station Square garden and back as Sonic through it, 6,500 fields,
@@ -181,6 +205,14 @@
 #                      Sonic and as Gamma, with the rule off and on: the same warpbot lines, and on every field main
 #                      RAM, sound RAM, pc, the TA stream, ex and the registers without the instruction count
 #                      (SA_STATELOG_REGS) equal; candidates stepped over. Needs no private file
+#     objfar           the placed objects that are far away (core/natives/objfar.h, docs/design/natives.md), which the apps
+#                      pass over (config objfar) and this runner only with SA_OBJFAR=1: sessions of the warp bot in fast
+#                      mode, races and stages with Tails as the player, and Sonic's with changes of act, the rule off, on, and
+#                      turned on or off with every other speed switch from picture to picture (SA_KEYMIX=1): the same warpbot
+#                      lines, main, video and sound RAM equal after every step (SA_STEPHASH); then with the game's own search
+#                      beside every answer (SA_OBJFAR_CHECK=1) while the player is carried through the stage and thrown
+#                      about, the other one comes and goes, objects are killed and the stage starts again: 0 mismatches;
+#                      then six planted faults (SA_OBJFAR_PLANT 1, 3 to 6 and 13: each found). Needs no private file
 #     hidden           the drawing work of a step that is not drawn (core/natives/hidden.h, docs/design/natives.md),
 #                      which the apps leave out (config hidden_draw) and this runner only with SA_HIDDEN=1: every row of
 #                      the table with its stage's program loaded, on forged registers, stacks and object trees, against
@@ -194,6 +226,30 @@
 #                      other speed switch turned on or off from picture to picture (SA_KEYMIX=1); the tenth planted
 #                      fault (5, the drawn step's pieces left out too) differs. Needs the disc (python, NumPy), no
 #                      private file
+#     tails-once       Tails drawn once (core/natives/tailsonce.h, docs/design/natives.md), as the apps have it (config
+#                      tails_once) and this runner only with SA_TAILS_ONCE=1: sessions of the warp bot in fast mode with
+#                      Tails as the player and with him following, the rule off, on, and turned on or off with every other
+#                      speed switch from picture to picture (SA_KEYMIX=1): the same warpbot lines, the game's memory equal
+#                      after every step (SA_STEPHASH), every picture the same but for see-through triangles that lie on
+#                      one that hides them, corner for corner, with its texture and colour (SA_TAILS_LISTS,
+#                      tools/research/tailsonce.py), the data of every model left out those of the first drawing
+#                      (SA_TAILS_CHECK=1); then two planted faults (SA_TAILS_PLANT 1: the blur of the tails goes too, 3: the body
+#                      of the curled-up Tails goes once), each found in the pictures; tests/run.sh tailsonce has the others.
+#                      One session more runs both ways with the apps' other rules on. Needs no private file
+#     water            a level's sheet of water as one thing (core/natives/water.h, docs/design/natives.md), which the apps
+#                      do (config water) and this runner only with SA_WATER=31: sessions of the warp bot in fast mode in the
+#                      fight with the fourth Chaos, as Tails (who flies), Sonic (who dies and starts again) and Knuckles, in
+#                      Hot Shelter as Gamma, Amy and Big (where routines of the game read the records), and
+#                      on into another stage or the same one again, with it off, on, and on with the dead words of the stack spoilt behind every
+#                      answer and in the records that wait for their heights: the same warpbot lines, and main RAM
+#                      without the stacks and the pieces' records equal at every making (SA_WATER_DIGEST); the same with sheets that change under the table (SA_WATER_BEND: points
+#                      moved, pieces turned, pieces that leave and come back) off against on; with every other speed switch
+#                      turned on or off from picture to picture (SA_KEYMIX=1) the same warpbot lines; the interpreter beside
+#                      every answer, with forged questions (SA_WATER_CHECK, SA_WATER_FORGE): 0 mismatches, also where
+#                      the near list hands the game back in the middle (full, or its slice nearly over); then the fight
+#                      won, as Sonic: his bot's session recorded and played back with Chaos' health at 1 (SA_WATER_WIN=1),
+#                      and the stage behind it, off and on: memory and every picture equal; 26 planted
+#                      faults (SA_WATER_PLANT: each found). Needs no private file
 #     whole-shadow     the routines of the game translated in one piece (core/whole.h, docs/TESTING.md "Whole functions"),
 #                      on a runner of a set that has them (--exe): the warp bot through five acts in fast mode with the
 #                      functions off (SA_WHOLE=0), on, and on with a leave forced at one test in twenty
@@ -221,6 +277,14 @@
 #   --si FILE    the 5,600-field reference state lines (default build/host/si.txt; missing: g5600 checks the last
 #                line only)
 #   --si-fast FILE  the same in fast mode (default build/host/si_fast.txt; missing: g5600-fast writes it)
+#   --with "SA_X=1 SA_Y=1"  these switches in every run of the gates (a gate's own setting of the same name wins). The caller's
+#                own SA_* variables never reach a run, so this is the only way to run a gate with a speed switch of the fast
+#                engine on (the apps have them on, the PC runner off). Such a switch changes the instruction count, and
+#                some leave words unwritten that nobody reads: the state lines are then compared without the CPU's hash and
+#                the TA's bytes, main RAM without those words (SA_UNSEEN_MASK, SA_HIDDEN_MASK, SA_TAILS_MASK,
+#                SA_WATER_MASK), and with each other
+#                only, not with the lines written down. The interpreter never has the switches: it is the reference.
+#                The line of a gate says how often each switch had something to do. For the fast gates
 #   --both       every state line by both hashes, the lines' own and the one they had before it (SA_STATELOG=both), and
 #                every expected last line by both (a run that carries the references from one hash to the other)
 #                The hash of the state lines changed once (core/hw/statehash.h). A runner prints "statelog: hash 3" when
@@ -245,6 +309,7 @@ SI=$REPO/build/host/si.txt
 SI_FAST=$REPO/build/host/si_fast.txt
 JOBS=1
 BOTH=
+WITH=()
 EXE=
 REF=
 GATES=()
@@ -253,6 +318,7 @@ while [ $# -gt 0 ]; do
     --exe) EXE=$2; shift 2 ;;
     --jobs) JOBS=$2; shift 2 ;;
     --both) BOTH=1; shift ;;
+    --with) read -r -a WITH <<< "$2"; shift 2 ;;
     --out) OUTDIR=$2; shift 2 ;;
     --ref) REF=$2; shift 2 ;;
     --trace) TRACE=$2; shift 2 ;;
@@ -263,6 +329,12 @@ while [ $# -gt 0 ]; do
     *) GATES+=("$1"); shift ;;
     esac
 done
+for v in "${WITH[@]}"; do case $v in SA_*=*) ;; *) echo "gates.sh: --with \"SA_X=1 ...\", not $v" >&2; exit 64 ;; esac; done
+WITH_OFF=() # the same switches off, for a run beside the interpreter
+for v in "${WITH[@]}"; do WITH_OFF+=("${v%%=*}=0"); done
+case " ${WITH[*]} " in *" SA_TAILS_ONCE=1 "*) WITH+=(SA_TAILS_MASK=1) ;; esac
+case " ${WITH[*]} " in *" SA_WATER="[1-9]*) WITH+=(SA_WATER_MASK=1) ;; esac
+[ ${#WITH[@]} = 0 ] || WITH+=(SA_UNSEEN_MASK=1 SA_HIDDEN_MASK=1)
 case $JOBS in ''|*[!0-9]*|0) echo "gates.sh: --jobs N: N runs at once" >&2; exit 64 ;; esac
 [ ${#GATES[@]} -gt 0 ] || GATES=(g5600 replay replay-pf bot warp-script g5600-fps60 fps60-replay)
 # the expected last lines the caller set (they win over both tables below)
@@ -310,6 +382,18 @@ LAG_FROM=500 # armed before field 500, as the play app arms it when the player t
 # the recording's last state line and its lag pictures (lag-replay): a change that moves the lag pictures' state fails
 LAG_REPLAY_LAST=${LAG_REPLAY_LAST:-"state 9399 99737448 8AE23A6E EA3A075E pc 8C051794 ta 3F2E2D51 ex 88D05BB3"}
 LAG_REPLAY_STEPS=${LAG_REPLAY_STEPS:-358}
+# lag-clock: the places, the pictures' pattern (every order of five) until LAG_CLOCK_SIM_FROM, then the account at a
+# console's speed (SA_LAGSTEP_SIM). The last state line and the lag pictures are the reference
+LAG_CLOCK_SCRIPT="3000:warp 4,0;6000:warp 6,2"
+LAG_CLOCK_PATTERN="00000100011001010011101011011111"
+LAG_CLOCK_SIM_FROM=6000
+LAG_CLOCK_SIM=${LAG_CLOCK_SIM:-100}
+LAG_CLOCK_LAST=${LAG_CLOCK_LAST:-"state 9399 6305978F 5FABA52A 4F7389DC pc 8C0517FA ta E4509059 ex 7BDD8B33"}
+LAG_CLOCK_STEPS=${LAG_CLOCK_STEPS:-999}
+# and the places with a pace of their own, by the warp bot, with Sand Hill (38) between them as the control
+LAG_CLOCK_BOT="0:36,0@200;37,0@200;35,0@200;38,0@200;39,0@200;40,0@200;41,0@200"
+LAG_CLOCK_BOT_FIELDS=9000
+LAG_CLOCK_DEMO_FIELDS=17500 # the title's first demonstration ends before field 17,500
 WARP_SCRIPT="1100:char 3;12000:warp 5,2;16000:warp 7,1;20000:warp 16,0;24000:warp 26,1"
 WARP_SCRIPT_REPLAY=${WARP_SCRIPT_REPLAY:-"replay: OK, 21 of 21 checkpoints match, 18 pokes (0 bad), 4 arrivals (0 bad)"}
 # warp-as: warps as Big (Twinkle Park), back as Sonic (Emerald Coast), as Knuckles (Casinopolis); and no card
@@ -330,6 +414,18 @@ TRIFAR_BOTS="sonic|0:6,2@1500;2,1@1500;10,1@1500 gamma|6:10,2@1500;2,0@1500"
 # hidden: as Sonic in Speed Highway act 3, Windy Valley acts 2 and 1, Final Egg act 2, Lost World act 1, Emerald Coast
 # act 2 and Station Square, as Gamma in Final Egg act 3 and Windy Valley act 1
 HIDDEN_BOTS="sonic|0:4,2@1200;2,1@1200;2,0@600;10,1@1200;7,0@600;1,1@600;26,1@500 gamma|6:10,2@1200;2,0@1200"
+# objfar: Windy Valley act 3, Ice Cap, Casinopolis and Sky Deck as Tails; Emerald Coast act 1 into act 2, Windy Valley,
+# Speed Highway act 3 and Red Mountain as Sonic
+OBJFAR_BOTS="tails|2:2,2@1200;8,2@1200;9,0@600;6,0@1200 sonic|0:1,0@1500;2,1@900;4,2@900;5,0@900"
+# tails-once: as Tails in Windy Valley act 3, Chaos 4, Emerald Coast act 1 (water), Sand Hill (the board) and the Mystic
+# Ruins; and Sonic with him following in Speed Highway act 3 and Windy Valley act 2
+TAILS_BOTS="acts|2:2,2@1200;17,0@1200;1,0@600;38,0@600;33,0@400 follows|0:4,2@900;2,1@900"
+# and as Tails with the apps' other rules on in both runs, in the 50 Hz mode
+TAILS_BOTS="$TAILS_BOTS all|2:2,2@2000;17,0@1500|SA_VIDEO=50,SA_BOT_SEED=39,SA_TRIFAR=1,SA_OBJFAR=1,SA_HIDDEN=1,SA_OFFSCREEN=7,SA_UNSEEN=1,SA_WATER=31"
+# water: the fourth Chaos as Tails, then Windy Valley act 3 (he flies there too), as Sonic, then Speed Highway act 2, and as
+# Knuckles; Hot Shelter as Gamma, Amy and Big: a sheet moves there too, routines of the game read its records, and an object of
+# Big's keeps registers that nobody set
+WATER_BOTS="tails|2:17,0@1500;2,2@600 sonic|0:17,0@1500;4,1@600 knuckles|3:17,0@900;17,0@600 gamma|6:12,2@900 amy|5:12,0@900 big|7:12,0@900"
 # pairs-forge: Sky Deck act 3, Speed Highway act 3, Windy Valley act 2 and Final Egg act 2
 PAIRS_BOT="0:6,2@600;4,2@600;2,1@600;10,1@600"
 
@@ -429,6 +525,7 @@ lines_for() { if [ $HASH = new ] && [ -s "$1" ] && ! new_hash "$1"; then echo SA
 # si_same RUN FILE COPY: the run's state lines equal the reference lines in FILE, by FILE's hash
 si_same() {
     grep '^state ' "$2" > "$3"
+    [ ${#WITH[@]} = 0 ] || return 0 # (--with: another hash of main RAM)
     if [ $HASH = new ] && ! new_hash "$2"; then
         same "$1/old.txt" "$3" || return 1
         case $1 in */fast-probe/*) return 0 ;; esac
@@ -441,6 +538,7 @@ si_same() {
 # written down), that one is $VAR_OLD
 last_is() {
     local o=${2}_OLD
+    [ ${#WITH[@]} = 0 ] || return 0
     [ -s "$1/old.txt" ] || { [ -n "${!2}" ] && [ "$(last_state "$1")" = "${!2}" ]; return; }
     [ "$(tail -1 "$1/old.txt")" = "${!o}" ] && { [ -z "${!2}" ] || [ "$(last_state "$1")" = "${!2}" ]; }
 }
@@ -448,6 +546,7 @@ last_was() { echo "last line '$(last_state "$1")'$([ ! -s "$1/old.txt" ] || echo
 
 HELD=
 lock_take() {
+    local l # (the gates have an l of their own)
     [ -n "$GATE_LOCKS" ] || return 0
     while :; do
         for l in $GATE_LOCKS; do
@@ -497,10 +596,11 @@ run1() {
     if [ -n "$BOTH" ] || by_old "${v%%/*}"; then set -- "${@/#SA_STATELOG=1/SA_STATELOG=both}"; fi
     lock_take
     local t0=$SECONDS
-    (cd "$d" && env "${clean[@]}" "$@" "${RUN_EXE:-$EXE}" "${RUN_CONTENT:-$CONTENT_W}" "$GDI_W" "$n" > out.txt 2>&1)
+    (cd "$d" && env "${clean[@]}" "${WITH[@]}" "$@" "${RUN_EXE:-$EXE}" "${RUN_CONTENT:-$CONTENT_W}" "$GDI_W" "$n" > out.txt 2>&1)
     local rc=$?
     lock_give
-    grep '^state ' "$d/out.txt" > "$d/state.txt"
+    if [ ${#WITH[@]} = 0 ]; then grep '^state ' "$d/out.txt" > "$d/state.txt"
+    else sed -n 's/^\(state [0-9]* \)[0-9A-F]* \(.*\) ta [0-9A-F]* /\1- \2 ta - /p' "$d/out.txt" > "$d/state.txt"; fi
     ! grep -q '^oldstate ' "$d/out.txt" || sed -n 's/^oldstate /state /p' "$d/out.txt" > "$d/old.txt"
     echo "$rc" > "$d/rc"
     echo "  ${d#$OUTDIR/}: exit $rc, $(wc -l < "$d/state.txt") state lines, $((SECONDS - t0)) s" >&2
@@ -552,8 +652,14 @@ ok() {
              "GATES_ALLOW_EMPTY=1 accepts it)"
         return
     fi
-    echo "OK   $*${EMPTY:+ (GATES_ALLOW_EMPTY: no recompiled blocks in$EMPTY)}"
+    echo "OK   $*${EMPTY:+ (GATES_ALLOW_EMPTY: no recompiled blocks in$EMPTY)}$([ ${#WITH[@]} = 0 ] || with_said "${1%%:*}")"
     EMPTY=
+}
+# with_said GATE: --with's switches, and what the runs' last lines say of them
+with_said() {
+    echo -n " | with ${WITH[*]}: compared without the CPU's hash and the TA's bytes, not with written lines;" \
+        "$(find "$OUTDIR/$1" -name out.txt -exec grep -ahoE '^fast: [a-z_]+: [1-9][0-9]* [a-z ]+' {} + | tr -d '\r' |
+            awk '{ k = $2; n[k]++; s[k] += $3; $1 = $2 = $3 = ""; w[k] = $0 } END { for (k in n) printf "%s %d runs, %d%s; ", k, n[k], s[k], w[k] }')"
 }
 fail() { echo "FAIL $*${GONE:+; the 3DS would have ended the game:$GONE}"; FAILS=$((FAILS + 1)); EMPTY=; HUNG=; GONE=; CUT=; }
 SKIPS=0   # gates skipped: a private input is missing
@@ -869,6 +975,72 @@ gate_warp_as() {
     else fail "warp-as:${why#;}"; fi
 }
 
+# section-order: the characters' ways through their stages, by the game's own doors ("a" after a town) and gates ("a" in a
+# stage), against the section numbers a player reads (core/game/warp_targets.c). The places are gates in the stages' code
+# and entries of the disc's SET lists. Not walked: Windy Valley 1 to 2 and Sky Deck (a whirlwind that takes seconds, cannons
+# to break), Casinopolis back into its hall. NAME|CHARACTER|FIELDS (at most; the list's end ends a session)|PLACES
+SECTION_ORDER_SESSIONS=("amy|5|8000|26,5;a3,1:855.3,50,1767.8;a3,2:80,0,-300;a3,1:350,100,550;w12,0;a12,1:2126.1,45,-673.4;w10,0"
+    "casino|0|10000|26,1;a9,0:-644,0,880;a9,2:314.8,-190,136.7;a9,1:137,-60,64;w9,0;a9,3:-132.7,-190,314.5;a9,1:-430,-300,100"
+    "sonic|0|14000|26,5;a3,0:855.3,50,1767.8;a3,1:-6550,-6720,23320;w1,0;a1,1:5746,406,655;w2,1;a2,2:-25,2260,40;w4,0;a4,1:4002,-1500,4750;a4,2:290,-19185,0;w5,0;a5,1:-3667,5,-2319;w7,0;a7,1:6111,-2445,1333;a7,2:6441,-2421,1162;w8,0;a8,1:1082,336,356;a8,2:481,366,-202;w10,0;a10,1:978.2,342,-472.4;a10,2:1058.8,-1850,-853.2"
+    "tails|2|5000|26,1;a9,1:-644,0,880"
+    "knuckles|3|6000|26,1;a9,0:-644,0,880;26,0;a4,2:270,2,234"
+    "gamma|6|5000|26,4;a1,0:-585.8,0,2132.1"
+    "big|7|6000|26,5;a3,1:855.3,50,1767.8;26,4;a1,2:-585.8,0,2132.1")
+gate_section_order() {
+    local g=$OUTDIR/section-order s name ch fields places l args=()
+    for s in "${SECTION_ORDER_SESSIONS[@]}"; do
+        IFS='|' read -r name ch fields places <<< "$s"
+        args+=("$name=$places")
+        side "$g/$name" $fields SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_UPGRADES=2 \
+            SA_SKIP=1 SA_SKIP_AUTO=30 SA_WARP_SCRIPT="1100:char $ch" SA_TEST_GO="$places" SA_FRAMELOG=. SA_NO_RENDER=1 \
+            SA_PROGRESS_LOG=progress.txt
+    done
+    ended
+    l=$(python -I "$(cygpath -m "$REPO/tools/reports/section_order.py")" "$(cygpath -m "$g")" "${args[@]}" 2>&1 | tail -1)
+    case $l in "OK   "*) ok "${l#OK   }" ;; *) fail "${l#FAIL }" ;; esac
+}
+
+# start-inside: the Menu's rows that begin at a place inside an act (core/game/warp_targets.h WarpPlace), and the act's own
+# start before and after them; once by the Menu's own warp (m), the rest by a script's (w).
+# NAME|CHARACTER|FIELDS (at most; the list's end ends a session)|LIVES REFILLED|PLACES
+START_INSIDE_WOOD="r8,2:481,366,-202;r8,2:430,363,-110;r8,2:300,380,-60;r8,2:145,390,-38"
+START_INSIDE_SESSIONS=("sonic|0|12000|1|w4,0;m8,2;k8,1;t8,1;w8,1;w8,2;$START_INSIDE_WOOD;k8,2;w8,2;q33,1"
+    "over|0|9000|0|39,0;w8,2;o8,1;$START_INSIDE_WOOD;o8,1;w8,0;w8,2;26,1"
+    "amy|5|12000|1|w3,17;k3,1;w3,1;a3,2:80,0,-300;a3,1:350,100,550;w3,1;w3,17;t3,1;w3,2;w3,17;q26,5;w3,17;a3,1:495,300,-370")
+gate_start_inside() {
+    local g=$OUTDIR/start-inside why= s name ch fields lives places k l lw args=()
+    for s in "${START_INSIDE_SESSIONS[@]}"; do
+        IFS='|' read -r name ch fields lives places <<< "$s"
+        args+=("$name=$places")
+        side "$g/$name" $fields SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_UPGRADES=2 \
+            SA_WARP_LIVES=$lives SA_SKIP=1 SA_SKIP_AUTO=30 SA_WARP_SCRIPT="1100:char $ch" SA_TEST_GO="$places" \
+            SA_GO_LOG=2 SA_FRAMELOG=. SA_STATELOG=1 SA_NO_RENDER=1 SA_PROGRESS_LOG=progress.txt
+    done
+    ended
+    l=$(python -I "$(cygpath -m "$REPO/tools/reports/start_inside.py")" "$(cygpath -m "$g")" "${args[@]}" 2>&1 | tail -1)
+    case $l in "OK   "*) ;; *) why="; ${l#FAIL start-inside: }" ;; esac
+    for s in "${START_INSIDE_SESSIONS[@]}"; do
+        name=${s%%|*}
+        lw=$(cygpath -m "$g/$name/log.txt")
+        fields=$(wc -l < "$g/$name/state.txt") # the session ended with its list
+        side "$g/$name/recomp" $fields SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1
+        side "$g/$name/interp" $fields SA_REPLAY="$lw" SA_WARP_SHADOW=1 SA_STATELOG=1 SA_NO_RENDER=1 SA_NO_RECOMP=1
+    done
+    ended
+    for s in "${START_INSIDE_SESSIONS[@]}"; do
+        name=${s%%|*}
+        for k in recomp interp; do
+            replay_line "$g/$name/$k" | grep -q '^replay: OK' ||
+                why="$why; $name/$k: $(replay_line "$g/$name/$k") (exit $(rc_of "$g/$name/$k"))"
+            grep -q '^shadow: OK, [1-9]' "$g/$name/$k/out.txt" ||
+                why="$why; $name/$k: $(grep -m1 '^shadow: ' "$g/$name/$k/out.txt")"
+            lines_same "$g/$name" "$g/$name/$k" || why="$why; $name/$k: state lines != the recording's"
+        done
+    done
+    if [ -z "$why" ]; then ok "${l#OK   }; the ${#args[@]} recordings replayed: recompiled == interpreter, shadow OK"
+    else fail "start-inside:${why#;}"; fi
+}
+
 # boss-rings: the setting "Reset rings at bosses" (core/game/warp.c boss_rings_step) at every boss of every story, by a
 # level change as the story makes it ("s": by the story itself) and by a warp ("w"); in the first session
 # Knuckles stays with Chaos 2, stands still, dies and starts again. NAME|CHARACTER|FIELDS (at most; the list's end ends a session)|PLACES
@@ -1085,7 +1257,7 @@ gate_offscreen() {
     side "$g/last-on" 200000 "${e[@]}" "${u[@]}" "${j[@]}" SA_OFFSCREEN=7
     side "$g/wide-off" 200000 "${e[@]}" "${c[@]}"
     run "$g/wide-on" 200000 "${e[@]}" "${c[@]}" SA_OFFSCREEN=7
-    # Stronger 3D: the left and the right side 50 dots out, and what the narrow ones leave out must show in that measure
+    # 3D above 15 px: the left and the right side 50 dots out, and what the narrow ones leave out must show in that measure
     local t=(SA_PVRHASH=pictures.txt SA_PVRHASH_IN=49.9x31.9)
     side "$g/strong-off" 200000 "${e[@]}" "${w[@]}" "${t[@]}"
     side "$g/strong-on" 200000 "${e[@]}" "${w[@]}" "${t[@]}" SA_OFFSCREEN=7 SA_OFFSCREEN_WIDE=1
@@ -1116,8 +1288,8 @@ gate_offscreen() {
     # the control: with a margin of 200 dots what is not sent counts as inside, so the comparison must see that it is missing
     same "$g/wide-off/common.txt" "$g/wide-on/common.txt" || why="$why; wide: the game differs"
     ! same "$g/wide-off/inside.txt" "$g/wide-on/inside.txt" || why="$why; the control: pictures without what lies near the edges are equal"
-    same "$g/strong-off/inside.txt" "$g/strong-on/inside.txt" || why="$why; the sides of Stronger 3D: the pictures on != off"
-    ! same "$g/strong-off/inside.txt" "$g/strong-narrow/inside.txt" || why="$why; the sides of Stronger 3D: the narrow ones do as well"
+    same "$g/strong-off/inside.txt" "$g/strong-on/inside.txt" || why="$why; the wide sides: the pictures on != off"
+    ! same "$g/strong-off/inside.txt" "$g/strong-narrow/inside.txt" || why="$why; the wide sides: the narrow ones do as well"
     for k in on job-on job-index job-mixed strong-on; do
         l=$(sed -n 's/^offscreen: \([0-9]*\) models left out, \([0-9]*\) triangles of them; \([0-9]*\) triangles cut .*; \([0-9]*\) pictures of another size.*/\1 \2 \3 \4/p' \
             "$g/$k/out.txt")
@@ -1131,8 +1303,77 @@ gate_offscreen() {
         ok "offscreen: $1 models with $2 triangles and $3 cut triangles not sent, all outside: what is inside $n pictures is equal," \
            "at the STARTRENDER and drawn by the job alone, there also by index and with $m switches mixed; the game equal" \
            "($(grep -c '^state ' "$g/on/common.txt") state lines without the TA's column); the control differs;" \
-           "Stronger 3D's sides: $l"
+           "the wide sides: $l"
     else fail "offscreen:${why#;}"; fi
+}
+
+# unseen: a model outside the picture left at once (core/natives/unseen.h). Shadowed: every such model of a session drawn both
+# ways, each planted fault found. Then sessions beside the one that draws them all, with the words that differ by design out of
+# the state lines (SA_UNSEEN_MASK, SA_HIDDEN_MASK): the game and what is inside the pictures equal, also with the switches
+# mixed and with those left-out words filled with rubbish; and two with nearly every model put beside the picture (empty ones)
+UNSEEN_BOTS="sonic|0:6,2@900;10,1@900;4,2@900 windy|0:2,0@600;2,1@600;5,0@600 gamma|6:10,2@900;2,0@900 carrier|0:29,3@250;29,4@250"
+# and one with the apps' other rules on in all its runs, the wide sides, the 50 Hz mode and Keep game speed: the
+# other gates run with this rule off
+UNSEEN_BOTS="$UNSEEN_BOTS all|0:6,2@1500;18,0@900;17,0@700;4,1@700;29,3@500|SA_TRIFAR=1,SA_OBJFAR=1,SA_HIDDEN=1,SA_WATER=31,SA_WATER_MASK=1,SA_OFFSCREEN_WIDE=1,SA_VIDEO=50,SA_LAGSTEP=1"
+UNSEEN_MIN=1000         # models left by each session, at least
+gate_unseen() {
+    local g=$OUTDIR/unseen why= x k n name sum res= found= e t=(SA_PVRHASH=pictures.txt SA_PVRHASH_IN=49.9x31.9p)
+    e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_NO_RENDER=1 SA_BOT_LIVES=1 SA_OFFSCREEN=7)
+    mkdir -p "$g"
+    for k in 1 2 4 5 6 7 8 9 10 11 12 13 14 15; do # 3: tests/run.sh unseen
+        side "$g/plant$k" 200000 "${e[@]}" SA_WARP="0:6,2@200" SA_UNSEEN_CHECK=100000 SA_UNSEEN_PLANT=$k
+    done
+    # 16 needs a model of more than 512 points at the near plane: outside on the Egg Carrier, where this bot turns past one
+    side "$g/plant16" 200000 "${e[@]}" SA_WARP="0:29,3@250;29,4@250" SA_BOT_SEED=4 SA_UNSEEN_CHECK=100000 SA_UNSEEN_PLANT=16
+    ended
+    for k in 1 2 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+        sum=$(sed -n 's/^unseen check: .* RAM), \([0-9]*\) wrong.*/\1/p' "$g/plant$k/out.txt")
+        [ "${sum:-0}" -gt 0 ] || why="$why; the planted fault $k is not found"
+        found="$found $sum"
+    done
+    for x in $UNSEEN_BOTS; do
+        IFS='|' read -r name k n <<< "$x"
+        IFS=, read -r -a x <<< "$n"
+        x+=(SA_WARP="$k")
+        side "$g/$name-check" 200000 "${e[@]}" "${x[@]}" SA_UNSEEN_CHECK=100
+        x+=(SA_STATELOG=1 SA_STATELOG_REGS=1 SA_UNSEEN_MASK=1 SA_HIDDEN_MASK=1 "${t[@]}")
+        side "$g/$name-off" 200000 "${e[@]}" "${x[@]}"
+        side "$g/$name-on" 200000 "${e[@]}" "${x[@]}" SA_UNSEEN=1
+        side "$g/$name-wide" 200000 "${e[@]}" "${x[@]}" SA_OFFSCREEN_WIDE=1
+        side "$g/$name-mixed" 200000 "${e[@]}" "${x[@]}" SA_OFFSCREEN_WIDE=1 SA_UNSEEN=1 SA_KEYMIX=1
+        side "$g/$name-poison" 200000 "${e[@]}" "${x[@]}" SA_UNSEEN=1 SA_UNSEEN_POISON=1
+        side "$g/$name-storm0" 200000 "${e[@]}" "${x[@]}" SA_UNSEEN_STORM=1
+        side "$g/$name-storm" 200000 "${e[@]}" "${x[@]}" SA_UNSEEN=1 SA_UNSEEN_STORM=1
+        ended
+        for k in off on wide mixed poison storm0 storm; do # without the CPU's hash, which has the instruction count in it, and the TA's bytes
+            sed -n 's/^\(state [0-9]* \)[0-9A-F]* \(.*\) ta [0-9A-F]* /\1\2 /p;/^regs /p' "$g/$name-$k/out.txt" > "$g/$name-$k/common.txt"
+            cut -d' ' -f1-10 "$g/$name-$k/pictures.txt" > "$g/$name-$k/inside.txt" 2>/dev/null
+            [ "$(rc_of "$g/$name-$k")" = 0 ] && bot_done "$g/$name-$k" || why="$why; $name $k: $(bot_said "$g/$name-$k")"
+            [ $k = off ] && continue
+            if [ $k = storm0 ]; then # the storm moves the points itself: with the rule off it is the storm's own reference
+                ! same "$g/$name-off/inside.txt" "$g/$name-$k/inside.txt" || why="$why; $name: the empty pictures are equal to the full ones"
+                continue
+            fi
+            [ $k = wide ] && continue # mixed's reference: the mixer has offscreen off too, which leaves out from 32 dots on
+            case $k in storm) n=storm0 ;; mixed) n=wide ;; *) n=off ;; esac
+            same "$g/$name-$n/common.txt" "$g/$name-$k/common.txt" ||
+                why="$why; $name: $n and $k differ from $(diff "$g/$name-$n/common.txt" "$g/$name-$k/common.txt" | grep -m1 -o '^[<>] [a-z]* [0-9]*')"
+            same "$g/$name-$n/inside.txt" "$g/$name-$k/inside.txt" || why="$why; $name: the pictures of $n and $k differ"
+        done
+        n=$(wc -l < "$g/$name-off/inside.txt" 2>/dev/null)
+        [ "${n:-0}" -gt 500 ] || why="$why; $name: ${n:-no} pictures"
+        grep -q '^fast: unseen' "$g/$name-off/out.txt" && why="$why; $name off: ran with the rule on"
+        grep -q '^keymix: pattern .* unseen' "$g/$name-mixed/out.txt" && grep -q '^keymix: OK: ' "$g/$name-mixed/out.txt" ||
+            why="$why; $name mixed: $(grep -m1 '^keymix: FAULT' "$g/$name-mixed/out.txt" || echo the rule was not mixed)"
+        sum=$(sed -n 's/^unseen check: \([1-9][0-9]*\) compared ([1-9][0-9]* with all of RAM), 0 wrong; 0 not to their end.*/\1/p' "$g/$name-check/out.txt")
+        [ "$(rc_of "$g/$name-check")" = 0 ] && [ -n "$sum" ] ||
+            why="$why; $name: $(grep -m1 '^unseen check: ' "$g/$name-check/out.txt" || echo no line of the check)"
+        k=$(sed -n 's/^fast: unseen: \([0-9]*\) models left at once.*/\1/p' "$g/$name-on/out.txt")
+        [ "${k:-0}" -ge $UNSEEN_MIN ] || why="$why; $name: ${k:-no} models left at once"
+        res="$res; $name: ${k:-0} left at once in $n pictures, ${sum:-0} compared, $(grep -c '^state ' "$g/$name-on/common.txt") fields equal"
+    done
+    if [ -z "$why" ]; then ok "unseen: 0 wrong; planted faults found (${found# })$res"
+    else fail "unseen:${why#;}"; fi
 }
 
 SKIP_SESSION=(SA_RTC_BASE=2400000000 SA_VMU=fresh SA_PRESS_START40=1 SA_WARP_SCRIPT="1100:char 5" SA_WARP_LIVES=0
@@ -1546,6 +1787,97 @@ gate_lag_replay() {
     else fail "lag-replay:${why#;}"; fi
 }
 
+gate_lag_clock() {
+    local g=$OUTDIR/lag-clock why= rec=$OUTDIR/lag-clock/record k l
+    mkdir -p "$g"
+    run "$rec" $LAG_FIELDS SA_FAST=1 SA_RTC_BASE=2400000000 SA_PRESS_START40=1 SA_VMU=fresh SA_NO_RENDER=1 SA_STATELOG=1 \
+        SA_WARP_SCRIPT="$LAG_CLOCK_SCRIPT" SA_LAGSTEP=4 SA_LAGSTEP_FROM=$LAG_FROM SA_LAGSTEP_SIM=$LAG_CLOCK_SIM \
+        SA_LAGSTEP_PATTERN="$LAG_CLOCK_PATTERN@$LAG_CLOCK_SIM_FROM" SA_FRAMELOG=.
+    local lw=$rec/log.txt
+    # the faults: the 40th lag picture's line left out; the same line a field later
+    awk '/^lag: third / && ++n == 40 { next } { print }' "$lw" > "$g/lost.txt"
+    awk '/^lag: third / && ++n == 40 { $3++ } { print }' "$lw" > "$g/moved.txt"
+    side "$g/recomp" $LAG_FIELDS SA_REPLAY="$(cygpath -m "$lw")" SA_STATELOG=1 SA_NO_RENDER=1
+    side "$g/plant-lost" $LAG_FIELDS SA_REPLAY="$(cygpath -m "$g/lost.txt")" SA_STATELOG=1 SA_NO_RENDER=1
+    side "$g/plant-moved" $LAG_FIELDS SA_REPLAY="$(cygpath -m "$g/moved.txt")" SA_STATELOG=1 SA_NO_RENDER=1
+    run "$g/interp" $LAG_FIELDS SA_REPLAY="$(cygpath -m "$lw")" SA_STATELOG=1 SA_NO_RENDER=1 SA_NO_RECOMP=1 \
+        SA_CALLS=8C643ED8 SA_CALLS_MAX=100000 SA_LAG_TRACE=1
+    run "$g/places" $LAG_CLOCK_BOT_FIELDS SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_NO_RENDER=1 SA_LAGSTEP=4 \
+        SA_LAGSTEP_PATTERN=1 SA_LAG_TRACE=1 SA_WARP="$LAG_CLOCK_BOT"
+    run "$g/demo" $LAG_CLOCK_DEMO_FIELDS SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_NO_RENDER=1 SA_LAGSTEP=4 \
+        SA_LAGSTEP_PATTERN=1 SA_LAG_TRACE=1
+    local endl steps fired missed nl own demo old
+    # a cadence line comes after its field and only when something changed: a picture's line is right when the game was in
+    # play before its field, or came into play in it ("frame F + 1")
+    own=$(awk '
+        function list(l) { return l == 35 || l == 36 || l == 37 || (l >= 39 && l <= 42) }
+        $1 == "cadence:" { if (wait && !($3 + 0 == wait && $21 == 1)) bad++
+                           wait = 0; lv = $11 + 0; play = $21 + 0; if ($15 == "F") seen[lv] = 1 }
+        $1 == "lag:" && $2 == "third" { if (wait) bad++; wait = play ? 0 : $3 + 1; n[lv]++; if (list(lv)) bad++ }
+        END { if (wait) bad++; for (l = 35; l <= 41; l++) s += seen[l]; printf "%d %d %d", bad, n[38], s }' "$g/places/out.txt")
+    case $own in "0 "[1-9][0-9]*" 7") ;;
+        *) why="$why; places with a pace of their own: wrong pictures, Sand Hill's lag pictures, places seen: $own (want 0, 10+, 7)" ;;
+    esac
+    bot_done "$g/places" || why="$why; places: $(bot_said "$g/places")"
+    # the demonstration: its third steps, Sonic's deaths (level state 6), times the act began to run, times he came to its end
+    demo=$(awk '$1 == "lag:" && $2 == "third" { n++ }
+                $1 == "cadence:" && $23 == 1 && $9 == 4 && $11 == 4 { if ($15 == "6") d++; if ($15 == "F") r++; if ($15 == "D") e++ }
+                END { printf "%d %d %d %d", n, d, r, e }' "$g/demo/out.txt")
+    [ "$demo" = "0 0 1 1" ] ||
+        why="$why; the title's demonstration of Speed Highway: third steps, deaths, starts, ends: $demo (want 0 0 1 1)"
+    old=$(cat "$g/places/out.txt" "$g/demo/out.txt" | grep -c '^lagtrace: .* want 1')
+    [ "$old" = 0 ] || why="$why; after $old fields a wish of a field before still stood"
+    endl=$(grep -m1 '^lag: end ' "$rec/out.txt")
+    steps=$(echo "$endl" | sed -n 's/.* steps \([0-9]*\) .*/\1/p')
+    fired=$(echo "$endl" | sed -n 's/.* fired \([0-9]*\) .*/\1/p')
+    missed=$(echo "$endl" | sed -n 's/.* missed \([0-9]*\) .*/\1/p')
+    nl=$(grep -c '^lag: third ' "$lw")
+    [ -n "$steps" ] && [ "$steps" -ge 300 ] && [ "$fired" = "$steps" ] && [ "$missed" = 0 ] && [ "$nl" = "$steps" ] ||
+        why="$why; recording: ${endl:-no lag: end line}, $nl lines (want 300+ steps, all fired, 0 missed, a line each)"
+    grep -q '^lag: mode 4 effective 4 code ok step 2' "$lw" && [ "$(grep -c '^lag: mode ' "$lw")" = 1 ] ||
+        why="$why; recording: not one mode 4 line"
+    ! grep -q '^lag: f' "$lw" || why="$why; recording: a line of the older rules: $(grep -m1 '^lag: f' "$lw")"
+    # (with the apps' other rules on, --with, too: every picture of Sky Deck act 3 is late enough on the simulated console
+    # with them as well. A rule that leaves out so much that one is not would move the number, not the game: the simulated
+    # times are the CPU's instructions)
+    [ "$steps" = "$LAG_CLOCK_STEPS" ] || why="$why; recording: $steps lag pictures (the reference: $LAG_CLOCK_STEPS)"
+    [ "$(wc -l < "$rec/state.txt")" -eq $LAG_FIELDS ] || why="$why; recording: $(wc -l < "$rec/state.txt") state lines"
+    [ ${#WITH[@]} != 0 ] || [ "$(tail -1 "$rec/state.txt")" = "$LAG_CLOCK_LAST" ] || # (--with: another hash of main RAM)
+        why="$why; recording: $(tail -1 "$rec/state.txt") (the reference: $LAG_CLOCK_LAST)"
+    for k in recomp interp; do
+        l=$(replay_line "$g/$k")
+        case $l in "replay: OK"*"lag switches (0 bad)"*) ;;
+            *) why="$why; $k: ${l:-no verdict (exit $(rc_of "$g/$k"))}" ;; esac
+        lines_same "$rec" "$g/$k" || why="$why; $k state lines != the recording's"
+    done
+    for k in lost moved; do
+        grep -q 'replay lag MISMATCH' "$g/plant-$k/out.txt" && [ "$(rc_of "$g/plant-$k")" != 0 ] ||
+            why="$why; the planted fault '$k' was not found"
+    done
+    # the sound server picture by picture: a picture's decision raises the count of pictures in its first field; its server's
+    # run lies between that field's end and the end of the next picture's first field. Pictures that follow each other
+    # at once (2 fields, or 3 with the step) must have exactly one; by kind, and by the kind of the one before
+    local srv
+    srv=$(awk '
+        $1 == "lagtrace:" { for (i = 2; i < NF; i++) { if ($i == "steps") s = $(i + 1) + 0; if ($i == "pictures") p = $(i + 1) + 0 }
+                            f = $3 + 0; if (p == lp + 1 && lp >= 0) { n++; at[n] = f; third[n] = s > ls } lp = p; ls = s }
+        $1 == "call:" && $6 == "8C643ED8" { c[$3 + 0]++ }
+        BEGIN { lp = -1 }
+        END { for (i = 2; i < n; i++) if (at[i + 1] - at[i] == 2 + third[i]) {
+                  r = 0; for (f = at[i] + 1; f <= at[i + 1]; f++) r += c[f]
+                  k = (third[i - 1] ? 3 : 2) "" (third[i] ? 3 : 2); all[k]++; if (r != 1) { bad++; if (!first) first = at[i] } }
+              printf "%d %d %d %d %d %d", bad, first, all["22"], all["23"], all["32"], all["33"] }' "$g/interp/out.txt")
+    set -- $srv
+    [ "${1:-1}" = 0 ] && [ "${3:-0}" -ge 100 ] && [ "${4:-0}" -ge 50 ] && [ "${5:-0}" -ge 50 ] && [ "${6:-0}" -ge 50 ] ||
+        why="$why; pictures without exactly one run of the sound server: ${1:-?} (first in field ${2:-?}); pictures seen 2 after 2: ${3:-0}, 3 after 2: ${4:-0}, 2 after 3: ${5:-0}, 3 after 3: ${6:-0}"
+    if [ -z "$why" ]; then
+        ok "lag-clock: mode 4, $steps lag pictures, a line each, all fired; the sound server once in each picture" \
+           "(2 steps after 2: $3, 3 after 2: $4, 2 after 3: $5, 3 after 3: $6); both planted faults found;" \
+           "none in the places with a pace of their own (Sand Hill $(echo $own | cut -d' ' -f2)) and in the title's demonstration;" \
+           "$(replay_line "$g/recomp" | sed 's/ \[.*//'); state lines equal on both engines ($LAG_FIELDS)"
+    else fail "lag-clock:${why#;}"; fi
+}
+
 gate_movie_pace() {
     local g=$OUTDIR/movie-pace why= x n name
     need movie-pace "$TRACE/play3b_log.txt" "$TRACE/movie1_log.txt" || return
@@ -1663,6 +1995,79 @@ gate_called_forms() { # the natives' called forms: samples beside the interprete
     else fail "called-forms:${why#;}"; fi
 }
 
+gate_water() { # a sheet of water as one thing: sessions off and on, on spoilt words and bent sheets, the interpreter beside it, planted faults
+    local g=$OUTDIR/water why= x k name sum on part res= found= e how kept
+    mkdir -p "$g"
+    for x in $WATER_BOTS; do
+        name=${x%%|*}
+        e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_NO_RENDER=1 SA_BOT_LIVES=1 SA_WARP="${x#*|}")
+        side "$g/$name-off" 1000000 "${e[@]}" SA_WATER_DIGEST=digest.txt
+        side "$g/$name-on" 1000000 "${e[@]}" SA_WATER_DIGEST=digest.txt SA_WATER=31 SA_WATER_JUNK=1
+        side "$g/$name-bentoff" 1000000 "${e[@]}" SA_WATER_DIGEST=digest.txt SA_WATER_BEND=53
+        side "$g/$name-benton" 1000000 "${e[@]}" SA_WATER_DIGEST=digest.txt SA_WATER_BEND=53 SA_WATER=31 SA_WATER_JUNK=1
+        side "$g/$name-mixed" 1000000 "${e[@]}" SA_WATER=31 SA_KEYMIX=1
+        run "$g/$name-check" 1000000 "${e[@]}" SA_WATER=31 SA_WATER_CHECK=1 SA_WATER_FORGE=3 SA_WATER_BEND=151 SA_WATER_JUNK=1
+        for k in off on mixed; do
+            bot_lines "$g/$name-$k"
+            bot_done "$g/$name-$k" || why="$why; $name $k: $(bot_said "$g/$name-$k")"
+            [ "$(rc_of "$g/$name-$k")" = 0 ] || why="$why; $name $k: exit $(rc_of "$g/$name-$k")"
+            [ $k = off ] || same "$g/$name-off/warpbot_common.txt" "$g/$name-$k/warpbot_common.txt" || why="$why; $name $k: warpbot lines differ"
+        done
+        same "$g/$name-off/digest.txt" "$g/$name-on/digest.txt" ||
+            why="$why; $name: another game from making $(diff "$g/$name-off/digest.txt" "$g/$name-on/digest.txt" | grep -m1 -o '^[0-9]*') on"
+        same "$g/$name-bentoff/digest.txt" "$g/$name-benton/digest.txt" ||
+            why="$why; $name, bent sheets: another game from making $(diff "$g/$name-bentoff/digest.txt" "$g/$name-benton/digest.txt" | grep -m1 -o '^[0-9]*') on"
+        same "$g/$name-off/digest.txt" "$g/$name-bentoff/digest.txt" && why="$why; $name: the bends changed nothing"
+        grep -q '^fast: water' "$g/$name-off/out.txt" && why="$why; $name off: ran with it on"
+        on=$(sed -n 's/^water: key 31, .* sheets renewed \([1-9][0-9]*\), near lists [1-9].*/\1/p' "$g/$name-on/out.txt")
+        part=$(sed -n 's/^water: key [0-9]*, .* sheets renewed \([1-9][0-9]*\), .*/\1/p' "$g/$name-mixed/out.txt")
+        [ -n "$on" ] && [ -n "$part" ] && [ "$part" -lt "$on" ] || why="$why; $name: ${on:-no} sheets renewed, ${part:-none} while mixed"
+        grep -q '^keymix: pattern .* water' "$g/$name-mixed/out.txt" && grep -q '^keymix: OK: ' "$g/$name-mixed/out.txt" ||
+            why="$why; $name mixed: $(grep -m1 '^keymix: FAULT' "$g/$name-mixed/out.txt" || echo it was not mixed)"
+        sum=$(sed -n 's/^water check: \(OK\|FAULT\): \([1-9][0-9]* answers, [1-9][0-9]* forged, [0-9]* mismatches\).*/\2/p' "$g/$name-check/out.txt")
+        [ "$(rc_of "$g/$name-check")" = 0 ] && case $sum in *", 0 mismatches") ;; *) false ;; esac ||
+            why="$why; $name beside the interpreter: exit $(rc_of "$g/$name-check"), ${sum:-no summary line}"
+        grep -q '^water check: near lists handed back in the middle: [1-9][0-9]* full, [1-9][0-9]* behind the call, [1-9]' "$g/$name-check/out.txt" ||
+            why="$why; $name: an exit in the middle of the near list was never reached"
+        [ $name != tails ] || grep -q '^water check: [1-9][0-9]* forged flights refused' "$g/$name-check/out.txt" ||
+            why="$why; $name: no forged question of a flight was answered"
+        res="$res; $name $(wc -l < "$g/$name-on/digest.txt") makings equal, $on sheets renewed ($part while mixed), $sum"
+        rm -f "$g/$name"-*/digest.txt
+    done
+    # the fight to its end, and what comes after it
+    e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_NO_RENDER=1)
+    # (seed 9: with many others the bot never hits him. If the game's course changes and it says "not won", look for another seed)
+    run "$g/won-record" 1000000 "${e[@]}" SA_BOT_LIVES=1 SA_BOT_SEED=9 SA_WARP="0:17,0@5200" SA_FRAMELOG=.
+    for k in off on; do
+        x=0; [ $k = off ] || x=31
+        side "$g/won-$k" 12000 "${e[@]}" SA_REPLAY="$(cygpath -m "$g/won-record/log.txt")" SA_WATER_WIN=1 SA_WATER=$x \
+            SA_WATER_DIGEST=digest.txt SA_PVRHASH=pictures.txt
+    done
+    ended
+    sum=$(sed -n 's/^water fight: won at making \([0-9]*\), then level \([0-9]*\) act [0-9]*.*/\1 \2/p' "$g/won-on/out.txt")
+    [ -n "$sum" ] && [ "$sum" = "$(sed -n 's/^water fight: won at making \([0-9]*\), then level \([0-9]*\) act [0-9]*.*/\1 \2/p' "$g/won-off/out.txt")" ] ||
+        why="$why; the fight's end: $(grep -m1 '^water fight: ' "$g/won-on/out.txt" || echo no line of it), with it off: $(grep -m1 '^water fight: ' "$g/won-off/out.txt" || echo none)"
+    for k in digest pictures; do
+        [ -s "$g/won-off/$k.txt" ] && same "$g/won-off/$k.txt" "$g/won-on/$k.txt" || why="$why; the fight won: another $k file"
+    done
+    res="$res; the fight won at making ${sum%% *}, then level ${sum##* }: $(wc -l < "$g/won-on/digest.txt") makings and $(wc -l < "$g/won-on/pictures.txt") pictures equal"
+    e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_NO_RENDER=1 SA_BOT_LIVES=1 SA_WARP="2:17,0@1500" SA_WATER=31 SA_WATER_CHECK=1)
+    kept=$EMPTY
+    for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26; do
+        case $k in 8|12|13) how="SA_WATER_BEND=61" ;; 3|20|24|26) how="SA_WATER_FORGE=3" ;; 7) how="SA_WATER_FORGE=12" ;; 16) how="SA_WARP=2:9,0@1500" ;; 17) how="SA_WARP=2:17,0@300;4,1@300" ;; *) how="SA_WATER_SEED=1" ;; esac
+        side "$g/plant$k" 1000000 "${e[@]}" $how SA_WATER_PLANT=$k
+    done
+    ended
+    EMPTY=$kept # (these runs end at the fault, before a run's "recomp blocks" line)
+    for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26; do
+        [ "$(rc_of "$g/plant$k")" = 9 ] && grep -q "^water check: FAULT: the planted fault $k is found" "$g/plant$k/out.txt" ||
+            why="$why; the planted fault $k is not found"
+        found="$found $k"
+    done
+    if [ -z "$why" ]; then ok "water: the same game$res; planted faults found (${found# })"
+    else fail "water:${why#;}"; fi
+}
+
 gate_trifar() { # the sphere query's far triangles: forged cases, planted faults, sessions with the rule off and on
     local g=$OUTDIR/trifar why= x k name sum res= found= e
     mkdir -p "$g"
@@ -1704,6 +2109,56 @@ gate_trifar() { # the sphere query's far triangles: forged cases, planted faults
     else fail "trifar:${why#;}"; fi
 }
 
+gate_objfar() { # the placed objects that are far away: sessions off, on and mixed, then the game's search beside it, planted faults
+    local g=$OUTDIR/objfar why= x k name sum left part res= found= e st said
+    st=$(cygpath -m "$REPO/tools/research/stephash_cmp.py")
+    mkdir -p "$g"
+    for x in $OBJFAR_BOTS; do
+        name=${x%%|*}
+        e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_NO_RENDER=1 SA_BOT_LIVES=1 SA_WARP="${x#*|}")
+        side "$g/$name-off" 1000000 "${e[@]}" SA_STEPHASH=steps.txt
+        side "$g/$name-on" 1000000 "${e[@]}" SA_STEPHASH=steps.txt SA_OBJFAR=1
+        side "$g/$name-mixed" 1000000 "${e[@]}" SA_STEPHASH=steps.txt SA_OBJFAR=1 SA_KEYMIX=1
+        run "$g/$name-check" 1000000 "${e[@]}" SA_OBJFAR=1 SA_OBJFAR_CHECK=1 SA_OBJFAR_TOUR=9 SA_OBJFAR_JUMP=457 SA_OBJFAR_JUMP2=337 \
+            SA_OBJFAR_HIDE=501 SA_OBJFAR_KILL=61 SA_OBJFAR_RESTART=1201 SA_OBJFAR_SEED=101
+        for k in off on mixed; do
+            bot_lines "$g/$name-$k"
+            bot_done "$g/$name-$k" || why="$why; $name $k: $(bot_said "$g/$name-$k")"
+            [ "$(rc_of "$g/$name-$k")" = 0 ] || why="$why; $name $k: exit $(rc_of "$g/$name-$k")"
+            [ $k != off ] || continue
+            same "$g/$name-off/warpbot_common.txt" "$g/$name-$k/warpbot_common.txt" || why="$why; $name $k: warpbot lines differ"
+            python -I "$st" "$(cygpath -m "$g/$name-off/steps.txt")" "$(cygpath -m "$g/$name-$k/steps.txt")" > "$g/$name-$k/steps.cmp" 2>&1 ||
+                why="$why; $name: another game with the rule $k ($g/$name-$k/steps.cmp)"
+        done
+        grep -q '^fast: objfar on' "$g/$name-off/out.txt" && why="$why; $name off: ran with the rule on"
+        grep -q '^keymix: pattern .* objfar' "$g/$name-mixed/out.txt" && grep -q '^keymix: OK: ' "$g/$name-mixed/out.txt" ||
+            why="$why; $name mixed: $(grep -m1 '^keymix: FAULT' "$g/$name-mixed/out.txt" || echo the rule was not mixed)"
+        left=$(sed -n 's/^fast: objfar: \([1-9][0-9]*\) placed objects passed over, .*/\1/p' "$g/$name-on/out.txt")
+        part=$(sed -n 's/^fast: objfar: \([1-9][0-9]*\) placed objects passed over, .*/\1/p' "$g/$name-mixed/out.txt")
+        [ -n "$left" ] && [ -n "$part" ] && [ "$part" -lt "$left" ] || why="$why; $name: ${left:-no} places passed over, ${part:-none} while mixed"
+        said=$(grep '^objfar check: \(OK\|FAULT\)' "$g/$name-check/out.txt" | tr -d '\r')
+        [ "$(rc_of "$g/$name-check")" = 0 ] && case $said in "objfar check: OK: "*) ;; *) false ;; esac ||
+            why="$why; $name beside the game's search: exit $(rc_of "$g/$name-check"), ${said:-no summary line}"
+        bot_done "$g/$name-check" || why="$why; $name beside the game's search: $(bot_said "$g/$name-check")"
+        grep -q '^objfar check: [1-9][0-9]* jumps, .*, [1-9][0-9]* places killed, [1-9][0-9]* restarts' "$g/$name-check/out.txt" ||
+            why="$why; $name beside the game's search: nothing was thrown, killed or started again"
+        res="$res; $name $(grep -c '^E ' "$g/$name-on/steps.txt") steps equal, ${left:-no} places passed over ($part while mixed), ${said#objfar check: OK: }"
+        # in the races a step without the other player hides 3 and 13, so an act of Sonic's that changes finds those. Fault 2 alone
+        # harms no real stage: the reset comes at each start, and another list has another length or table (tests/run.sh objfar finds it)
+        [ $name != tails ] || for k in 1 3 4 5 6 13; do
+            case $k in 3|13) x="0:1,0@1500" ;; *) x="2:2,2@900;8,2@900" ;; esac
+            run "$g/plant$k" 1000000 "${e[@]}" SA_WARP="$x" SA_OBJFAR=1 SA_OBJFAR_CHECK=1 SA_OBJFAR_TOUR=9 \
+                SA_OBJFAR_JUMP=457 SA_OBJFAR_JUMP2=337 SA_OBJFAR_HIDE=501 SA_OBJFAR_KILL=61 SA_OBJFAR_RESTART=401 SA_OBJFAR_PLANT=$k
+            sum=$(sed -n 's/^objfar check: FAULT: .* \([1-9][0-9]*\) mismatches.*/\1/p' "$g/plant$k/out.txt")
+            [ "$(rc_of "$g/plant$k")" = 8 ] && [ -n "$sum" ] || why="$why; the planted fault $k is not found"
+            found="$found ${sum:-0}"
+        done
+        rm -f "$g/$name"-*/steps.txt
+    done
+    if [ -z "$why" ]; then ok "objfar: the same game$res; planted faults found (${found# })"
+    else fail "objfar:${why#;}"; fi
+}
+
 gate_hidden() { # the work of a step that is not drawn: every row forged, planted faults, sessions shadowed, off and on
     local g=$OUTDIR/hidden why= x k name sum res= found= e img part
     mkdir -p "$g"
@@ -1729,7 +2184,7 @@ gate_hidden() { # the work of a step that is not drawn: every row forged, plante
     EMPTY= # as walk-fuzz: these runs exit after boot, before the run's "recomp blocks" line
     for x in $HIDDEN_BOTS; do
         name=${x%%|*}
-        e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_NO_RENDER=1 SA_BOT_LIVES=1 SA_WARP="${x#*|}")
+        e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_NO_RENDER=1 SA_BOT_LIVES=1 SA_WARP="${x#*|}")
         run "$g/$name-shadow" 1000000 "${e[@]}" SA_NO_RECOMP=1 SA_HIDDEN_SHADOW=1
         sum=$(grep -m1 '^hidden shadow: [0-9]* mismatches' "$g/$name-shadow/out.txt")
         [ "$(rc_of "$g/$name-shadow")" = 0 ] && case $sum in "hidden shadow: 0 mismatches:"*) ;; *) false ;; esac ||
@@ -1745,6 +2200,8 @@ gate_hidden() { # the work of a step that is not drawn: every row forged, plante
             sed -n 's/^\(state [0-9]* \)[0-9A-F]* /\1/p;/^regs /p' "$g/$name-$k/out.txt" > "$g/$name-$k/common.txt"
             bot_lines "$g/$name-$k"
         done
+        # --with: the mixed run turns those switches over too, and what a model left out sends to the TA with them
+        [ ${#WITH[@]} = 0 ] || for k in off on mixed drawn; do sed -i 's/ ta [0-9A-F]*//' "$g/$name-$k/common.txt"; done
         for k in off on mixed; do
             bot_done "$g/$name-$k" || why="$why; $name $k: $(bot_said "$g/$name-$k")"
             [ $k = off ] || same "$g/$name-off/common.txt" "$g/$name-$k/common.txt" ||
@@ -1770,6 +2227,66 @@ gate_hidden() { # the work of a step that is not drawn: every row forged, plante
     else fail "hidden:${why#;}"; fi
 }
 
+gate_tails_once() { # Tails drawn once: sessions with him, the rule off, on and mixed, then planted faults
+    local g=$OUTDIR/tails-once why= x k ks name sum lists res= found= e more n
+    local cmp st
+    cmp=$(cygpath -m "$REPO/tools/research/tailsonce.py")
+    st=$(cygpath -m "$REPO/tools/research/stephash_cmp.py")
+    mkdir -p "$g"
+    for x in $TAILS_BOTS; do
+        IFS='|' read -r name x sum <<< "$x"
+        IFS=, read -r -a more <<< "$sum"
+        e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_NO_RENDER=1 SA_BOT_LIVES=1 SA_STEPHASH=steps.txt SA_TAILS_LISTS=lists.bin
+           SA_WARP="$x" "${more[@]}")
+        case $name in follows) e+=(SA_WARP_FOLLOWER=1) ;; esac
+        ks="off on mixed"
+        [ $name != all ] || ks="off on" # mixed, those rules would change the pictures too
+        side "$g/$name-off" 1000000 "${e[@]}"
+        side "$g/$name-on" 1000000 "${e[@]}" SA_TAILS_ONCE=1 SA_TAILS_CHECK=1
+        [ $name = all ] || side "$g/$name-mixed" 1000000 "${e[@]}" SA_TAILS_ONCE=1 SA_KEYMIX=1
+        ended
+        for k in $ks; do
+            bot_lines "$g/$name-$k"
+            bot_done "$g/$name-$k" || why="$why; $name $k: $(bot_said "$g/$name-$k")"
+            [ "$(rc_of "$g/$name-$k")" = 0 ] || why="$why; $name $k: exit $(rc_of "$g/$name-$k")"
+            [ $k != off ] || continue
+            same "$g/$name-off/warpbot_common.txt" "$g/$name-$k/warpbot_common.txt" || why="$why; $name $k: warpbot lines differ"
+            python -I "$st" "$(cygpath -m "$g/$name-off/steps.txt")" "$(cygpath -m "$g/$name-$k/steps.txt")" > "$g/$name-$k/steps.cmp" 2>&1 ||
+                why="$why; $name: another game with the rule $k ($g/$name-$k/steps.cmp)"
+            python -I "$cmp" "$(cygpath -m "$g/$name-off/lists.bin")" "$(cygpath -m "$g/$name-$k/lists.bin")" > "$g/$name-$k/lists.cmp" 2>&1 ||
+                why="$why; $name $k: $(tail -1 "$g/$name-$k/lists.cmp" | tr -d '\r')"
+        done
+        grep -q '^fast: tails once on' "$g/$name-off/out.txt" && why="$why; $name off: ran with the rule on"
+        grep -q '^tails check: OK' "$g/$name-on/out.txt" || why="$why; $name on: $(grep -m1 '^tails check' "$g/$name-on/out.txt" || echo no check)"
+        sum=$(sed -n 's/^fast: tails once: \([1-9][0-9]*\) models left out, .*/\1/p' "$g/$name-on/out.txt")
+        if [ $name = all ]; then
+            [ -n "$sum" ] || why="$why; $name: no models left out"
+            for k in "trifar on" "unseen on" "hidden on" "objfar on" "water 31"; do
+                grep -q "^fast: $k" "$g/$name-on/out.txt" || why="$why; $name: no line fast: $k"
+            done
+            res="$res; $name $(grep -c '^E ' "$g/$name-on/steps.txt") steps, ${sum:-no} models left out"
+            rm -f "$g/$name"-*/lists.bin
+            continue
+        fi
+        grep -q '^keymix: pattern .* tails_once' "$g/$name-mixed/out.txt" && grep -q '^keymix: OK: ' "$g/$name-mixed/out.txt" ||
+            why="$why; $name mixed: $(grep -m1 '^keymix: FAULT' "$g/$name-mixed/out.txt" || echo the rule was not mixed)"
+        n=$(sed -n 's/^fast: tails once: \([1-9][0-9]*\) models left out, .*/\1/p' "$g/$name-mixed/out.txt")
+        # as a follower he is drawn once by the game itself, but while he spins his tails
+        [ $name = follows ] || { [ -n "$sum" ] && [ -n "$n" ] && [ "$n" -lt "$sum" ]; } ||
+            why="$why; $name: ${sum:-no} models left out, ${n:-none} while mixed"
+        res="$res; $name $(grep -c '^E ' "$g/$name-on/steps.txt") steps, ${sum:-no} models left out (${n:-none} while mixed)"
+        [ $name != acts ] || for k in 1 3; do
+            run "$g/plant$k" 1000000 "${e[@]}" SA_TAILS_ONCE=1 SA_TAILS_PLANT=$k
+            python -I "$cmp" "$(cygpath -m "$g/$name-off/lists.bin")" "$(cygpath -m "$g/plant$k/lists.bin")" > "$g/plant$k/lists.cmp" 2>&1
+            case $? in 1) found="$found $k" ;; *) why="$why; the planted fault $k is not found" ;; esac
+            rm -f "$g/plant$k/lists.bin" "$g/plant$k/steps.txt"
+        done
+        rm -f "$g/$name"-*/lists.bin # hundreds of MB
+    done
+    if [ -z "$why" ]; then ok "tails-once: the same game, the pictures without the copies$res; planted faults found (${found# })"
+    else fail "tails-once:${why#;}"; fi
+}
+
 # whole-shadow: the routines translated in one piece: Sonic in Sky Deck act 3, Final Egg act 2, Speed Highway act 3, Windy
 # Valley act 2 and Red Mountain act 1
 WHOLE_CHAIN=${WHOLE_CHAIN:-"0:6,2@400;10,1@400;4,2@400;2,1@400;5,0@400"}
@@ -1784,9 +2301,14 @@ gate_whole_shadow() {
     local g=$OUTDIR/whole-shadow why= k l n m w
     local e=(SA_FAST=1 SA_RTC_BASE=2400000000 SA_VMU=fresh SA_WARP="$WHOLE_CHAIN" SA_BOT_LIVES=1 SA_STATELOG=1
              SA_NO_RENDER=1)
+    # --with: beside the interpreter the switches are off, for it never has them. And beside the blocks no storm: a slice that
+    # ends inside a model makes its native give way to the game's own code there, which leaves nothing out (without the storm the
+    # leaves, and the run force, are the functions' ways out with the switches on)
+    local apps=("${WHOLE_APPS[@]}" "${WHOLE_CHECK[@]}" SA_WHOLE_REF=1)
+    [ ${#WITH[@]} = 0 ] || apps+=(SA_WHOLE_STORM=0)
     if [ -n "${SA_WHOLE_PLANT+x}" ]; then
-        run "$g/plant" 200000 "${e[@]}" "${WHOLE_CHECK[@]}" SA_WHOLE_END=1 SA_WHOLE_PLANT="$SA_WHOLE_PLANT"
-        [ "$(rc_of "$g/plant")" != 0 ] || run "$g/plant" 200000 "${e[@]}" "${WHOLE_APPS[@]}" "${WHOLE_CHECK[@]}" SA_WHOLE_REF=1 \
+        run "$g/plant" 200000 "${e[@]}" "${WITH_OFF[@]}" "${WHOLE_CHECK[@]}" SA_WHOLE_END=1 SA_WHOLE_PLANT="$SA_WHOLE_PLANT"
+        [ "$(rc_of "$g/plant")" != 0 ] || run "$g/plant" 200000 "${e[@]}" "${apps[@]}" \
             SA_WHOLE_END=1 SA_WHOLE_PLANT="$SA_WHOLE_PLANT"
         whole_say "$g/plant"
         if [ "$(rc_of "$g/plant")" = 0 ]; then ok "whole-shadow: SA_WHOLE_PLANT=$SA_WHOLE_PLANT: nothing found"
@@ -1800,9 +2322,9 @@ gate_whole_shadow() {
     fi
     side "$g/off" 200000 "${e[@]}" "${WHOLE_APPS[@]}" SA_STATELOG_REGS=1 SA_PVRHASH=pictures.txt SA_WHOLE=0
     side "$g/force" 200000 "${e[@]}" "${WHOLE_APPS[@]}" SA_STATELOG_REGS=1 SA_PVRHASH=pictures.txt SA_WHOLE_FORCE=20:7
-    side "$g/plain" 200000 "${e[@]}" SA_WHOLE=0 # the interpreter's side has no such switches: check is compared with this one
-    side "$g/check" 200000 "${e[@]}" "${WHOLE_CHECK[@]}"
-    side "$g/check-apps" 200000 "${e[@]}" "${WHOLE_APPS[@]}" "${WHOLE_CHECK[@]}" SA_WHOLE_REF=1
+    side "$g/plain" 200000 "${e[@]}" "${WITH_OFF[@]}" SA_WHOLE=0 # the interpreter's side has no such switches: check is compared with this one
+    side "$g/check" 200000 "${e[@]}" "${WITH_OFF[@]}" "${WHOLE_CHECK[@]}"
+    side "$g/check-apps" 200000 "${e[@]}" "${apps[@]}"
     ended
     for k in on off force check-apps plain check; do
         bot_done "$g/$k" || why="$why; $k: $(bot_said "$g/$k")"
@@ -1867,22 +2389,29 @@ for gt in "${GATES[@]}"; do
     fast-replay) gate_fast_replay ;;
     fast-probe) gate_fast_probe ;;
     lag-replay) gate_lag_replay ;;
+    lag-clock) gate_lag_clock ;;
     g5600-50) gate_g5600_50 ;;
     g5600-fast-50) gate_g5600_fast_50 ;;
     warp-script-50) gate_warp_script_50 ;;
     warp-as) gate_warp_as ;;
     boss-rings) gate_boss_rings ;;
+    section-order) gate_section_order ;;
+    start-inside) gate_start_inside ;;
     proven-waits) gate_proven_waits ;;
     stripjob) gate_stripjob ;;
     stripidx) gate_stripidx ;;
     offscreen) gate_offscreen ;;
+    unseen) gate_unseen ;;
     movie-pace) gate_movie_pace ;;
     native-exits) gate_test_build native-exits -DNATIVE_TEST_EXITS ;;
     native-selftest) gate_test_build native-selftest -DNATIVE_SELFTEST ;;
     walk-fuzz) gate_walk_fuzz ;;
     called-forms) gate_called_forms ;;
     trifar) gate_trifar ;;
+    objfar) gate_objfar ;;
     hidden) gate_hidden ;;
+    tails-once) gate_tails_once ;;
+    water) gate_water ;;
     whole-shadow) gate_whole_shadow ;;
     pairs-forge) gate_pairs_forge ;;
     scene-skip) gate_scene_skip ;;

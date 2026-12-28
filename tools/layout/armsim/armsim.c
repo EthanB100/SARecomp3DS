@@ -4,10 +4,12 @@
  * usage: armsim APP.elf OUT [-at FILE] [-map FILE]... [-ends] [-set NAME=VALUE]... NAME.cap...
  *
  * Each .cap (SA_CAPTURE, source/platform/host/capture.c; tools/layout/captures.py) is the machine at the start of one of
- * the game's picture functions: 0x8C04CA40 (stages, fights) or 0x8C04DA20 (towns). The function runs to its return twice,
- * so that the lookup tables and the caches are warm in the second run, the one counted. A capture may also stand at the
+ * the game's picture functions: 0x8C04CA40 (stages, fights) or 0x8C04DA20 (towns). The function runs to its return RUNS
+ * times, so that the lookup tables, the caches and what a native learned of the game's pieces (natives/water.c, over the
+ * first few steps) are warm in the last run, the one counted. Main RAM is put back before each run, but for the pieces'
+ * triangles: the game's next step finds those as the step before left them. A capture may also stand at the
  * entry of a routine that the main loop calls beside the picture, or at an interrupt's way in (SA_CAPTURE_OUTSIDE): then
- * its head names the address, the devices' state comes with it, and the caches are emptied before the second run, as the
+ * its head names the address, the devices' state comes with it, it runs twice, and the caches are emptied before the second run, as the
  * picture before it leaves nothing of such code there. For each capture:
  *   OUT/NAME.cnt   u32 pairs: address of a code word, how often it was fetched (-at: only for the addresses in FILE)
  *   OUT/NAME.edg   one line for each caller and callee: "CALLER CALLEE times" (addresses of the functions)
@@ -148,6 +150,10 @@ static u32 *g_at, g_nat;
 static u8 ram0[16 << 20], ram1[16 << 20];
 #define CPU_N 0x148
 
+#define RUNS 5                /* (the water's price stands still from the fifth run on) */
+#define NODES_AT 0x02D540u     /* the lists of the pieces' triangles (natives/water.c, WA_RECS) and their pool (WA_POOL) */
+#define POOL_AT 0x6BB1BCu
+
 static void run_cap(const char *path, const char *out, int ends) {
     static int first = 1;
     u32 h[8]; u8 C0[CPU_N], Q0[64]; static u8 P0[65536];
@@ -187,8 +193,15 @@ static void run_cap(const char *path, const char *out, int ends) {
     }
     int st = 0; u32 used = 0;
     u64 n0 = 0, dm0 = 0, da0 = 0;
-    for (int pass = 0; pass < 2; pass++) {
-        if (pass) for (u32 k = 0; k < 256; k++) memcpy(PG(ram_at + (k << 16)), ram0 + (k << 16), 65536);
+    const int run0 = outside ? RUNS - 2 : 0;
+    for (int run = run0; run < RUNS; run++) {
+        const int pass = run == RUNS - 1;
+        if (run > run0) {
+            static u8 nodes[0x420], pool[0x83B7C];
+            if (!outside) { rdb(ram_at + NODES_AT, nodes, sizeof nodes); rdb(ram_at + POOL_AT, pool, sizeof pool); }
+            for (u32 k = 0; k < 256; k++) memcpy(PG(ram_at + (k << 16)), ram0 + (k << 16), 65536);
+            if (!outside) { wrb(ram_at + NODES_AT, nodes, sizeof nodes); wrb(ram_at + POOL_AT, pool, sizeof pool); }
+        }
         for (int i = 0; i < nhw; i++) wrb(hwst[i].a, hwst[i].d, hwst[i].n);
         for (int i = 0; i < ndev; i++) wrb(dev[i].a, dev[i].d, dev[i].n);
         setv("g_last_sync", ~0u); setv("g_park_pc", ~0u); setv("g_skip_pc", ~0u);
@@ -308,7 +321,7 @@ int main(int argc, char **argv) {
      * does not have is passed over */
     static const struct { const char *n; u32 v; } on[] = {{"g_ta_tsort", 2}, {"g_ta_tlocal", 2}, {"g_cwi_on", 1}, {"g_aica_bulk", 1}, {"g_ta_pld", 1}, {"g_clinks_on", 1},
         {"g_drawglue", 1}, {"g_trifar_on", 1}, {"g_ta_stripjob", 0}, {"g_ta_defer", 1}, {"g_ta_job_deferred", 1}, {"g_recomp_func_enabled", 1}, {"g_whole_on", 1},
-        {"g_hidden_on", 1}, {"g_offscreen", 7}, {"g_whole_floor", 0x30001000u}}; /* what whole_host_stack() sets in the app: without it no whole function calls another */
+        {"g_hidden_on", 1}, {"g_objfar_on", 1}, {"g_offscreen", 7}, {"g_unseen_on", 1}, {"g_tails_once", 1}, {"g_water", 31}, {"g_whole_floor", 0x30001000u}}; /* what whole_host_stack() sets in the app: without it no whole function calls another */
     for (u32 k = 0; k < sizeof on / sizeof *on; k++) setv(on[k].n, on[k].v);
     call("recomp_rl_set", 1);
     for (int k = 0; k < nset; k++) { char *v = strchr(set[k], '='); *v = 0; po32(sym(set[k]), (u32)strtol(v + 1, NULL, 0)); }

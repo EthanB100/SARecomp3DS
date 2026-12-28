@@ -86,38 +86,39 @@ pixel with a flat and a 3D run. On a New 3DS XL the change was seen in play, wit
 
 The captured PowerVR2 frame is drawn twice in one GPU frame, into a left and a right 240x400 target. A second vertex
 program (`pvr_gpu3d.v.pica`: `pvr_gpu.v.pica` plus the shift) moves each vertex sideways by S t, where S is the
-strength in pixels at infinity and t comes from the TA's own 1/w. The 3D slider sets S: 4.5 pixels just above its
-bottom, 15 at its top, in a straight line between, or 1.4 times as much with Stronger 3D (below) (`pvr_s3d_slider_px`;
-at the bottom the picture is flat, and a small hysteresis keeps a slider resting near the bottom from switching). With
+strength in pixels at infinity and t comes from the TA's own 1/w. The 3D slider sets S: 6.3 pixels just above its
+bottom, 21 at its top, in a straight line between (`pvr_s3d_slider_px`; at the bottom the picture is flat, and a small hysteresis keeps a slider resting near the bottom from switching). With
 `colofs=1` the program is `pvr_gpu3d_rgb.v.pica`, the same with the offset colour in its own red, green and blue
 ([rendering.md](rendering.md), "The offset colour"):
 
 - far points move apart (behind the screen), points at the screen distance Zc stay, and nearer points stay on the
   screen plane: the game has no pop-out (P = 0). The shader and the cut still take P (`pvr_s3d_pop_eff`, never more
   than 6 pixels) for the PC tools and the tests, which compare pictures with a pop-out;
-- every picture is classed and cut for the slider's top, 15 pixels (`PVR_S3D_S_MAX`; 21 with Stronger 3D), and is never
-  shown above the strength it was cut for (`pvr_s3d_present_px`);
+- every picture is classed and cut for a full strength (below), 15 pixels or the slider's top, 21, and is never shown
+  above the strength it was cut for (`pvr_s3d_present_px`);
 - the eye is a uniform, so the right eye's command words are a copy of the left eye's (`stereo_list=1`);
 - a frame with nothing that moves, and every frame that is not a pair, is drawn by the normal program and code.
 
 The formula, its constants and the strength filter (a dead band, so a resting slider does not flicker) are in
 `pvr_s3d.h`.
 
-### Stronger 3D
+### The full strength
 
-The one 3D setting (Settings > Picture, key `stereo_strong`, Off by default; no row where a start of this console cannot
-show 3D). On multiplies the slider's whole line by 1.4: 6.3 pixels just above the bottom to 21 at the top
-(`PVR_S3D_STRONG_PX`; the test key `stereo_strong_px` tries 15 to 24). Off gives the old line to the bit. Nothing else
-changes: the same classes and screen distances, the same near limit, no pop-out, Sky Chase flat.
-
-The setting is changed in the Menu, while pictures made for the old strength are still on their way. So one value, the
-full strength in force (`s3d_plan.h` `s3d_full_step`), takes one step at every STARTRENDER, before anything reads it, and
-everything follows it: the class pass and the cut, the slider's line, the filter, the draw order's margin, the limit of
-`stereo_force`. The render job keeps the value its picture was cut for, and no picture is shown above that. A lower
+A picture is made before it is known how deep it will be shown, as the slider can move in between. So one value, the
+full strength in force (`s3d_plan.h` `s3d_full_step`), takes one step at every STARTRENDER, before anything but the
+slider's sample reads it, and everything follows it: the class pass and the cut, the filter, the draw order's margin, the
+limit of `stereo_force`. It is 15 pixels (`PVR_S3D_S_NARROW`) while the slider asks for no more than that, which is up to
+about three fifths of its way, and 21 (`PVR_S3D_S_MAX`) above; it goes back when the slider asks for less than 14.5
+(`pvr_s3d_full`). The render job keeps the value its picture was cut for, and no picture is shown above that. A lower
 strength counts at once. A higher one counts from the third STARTRENDER on, because the game leaves out what lies beside
 the picture while it draws ([natives.md](natives.md), "What lies outside the picture"): at up to 15 pixels the 32 dots
 beyond a side are enough, for more the sides are moved to 50 dots (`g_off_wide`), and the pictures before the third may
-have been sent with the narrow ones.
+have been sent with the narrow ones. So a slider pushed up quickly stands at 15 pixels for two pictures.
+
+The two steps are there for the flat picture: with the slider down the full strength is 15 pixels and the sides are the
+narrow ones, so the game sends for it exactly what it sent before 21 pixels existed, and nobody pays for a depth that is
+not shown. Up to 0.5.1 the slider's top was 15 pixels (just above the bottom 4.5); 0.5.1 had this line as a setting,
+Stronger 3D.
 
 ## Flat layers
 
@@ -131,29 +132,55 @@ Each polygon gets a class from its first triangle and one game fact (the game is
   Valley and Sky Chase act 1 outside events; `0` leaves them all on the screen plane.
 
 The Sky Chase lock-on cursor stays at its own depth (a rule without use while Sky Chase is shown flat, above); the Game
-Instruction pages count as menus. In the menus a second pass gives the flat layers depth of their own:
+Instruction pages count as menus. In the menus a second pass follows:
 
 ## The menus (`pvr_s3d_menu.h`)
 
-A menu page is a pile of flat pictures. The game gives each its own 1/w only to sort them: all lie at view distances of
-53,000 to 60,000, two apart, so the depth shift would send all of them to infinity together, and the basic rule keeps
-them on the screen. For a picture of the menus, `pvr_s3d_menu_classes` runs after the basic rule and sorts the polygons
-into layers by what they are and how they lie among the others. It names no page and no picture:
+**Only the character select has depth**, in the story and in Trial. The title, every other page behind it and the Game
+Instruction pages lie on the screen: such a picture is one flat layer, drawn once for both eyes. 0.5.1 gave every page
+depth, and a first version of 0.5.2 let the title's logo and two pages come nearer; on a New 3DS XL the title strained
+the eyes quickly (2026-12-28), while the character select was found good and stays exactly as it was in that version.
+
+- **The page is known by the game's own state**, not by what is drawn. When a picture is posted, `pvr_s3d_sel_read`
+  (`pvr_s3d_post.h`) reads the data of the task that runs the menus: the page that is open, the one that fades out, the last
+  one that has faded in; and from the character select's own task the view distance it draws its page from (60,000). No
+  task, another page, or the menus not loaded: no page with depth.
+- **Which polygon is the character select's** is told by that distance: every other page is drawn from at least 1,000 nearer,
+  and a page's pieces lie within 14 of its distance. A model is the character: no page that fades into this one or out of it
+  has any. A pop-up window belongs to the character select only while that is the open page and has faded in; before and
+  after, it is another page's.
+- **While one page fades into another**, a sixth of a second at most in which both are drawn, the depth goes with the page:
+  the character select has its full depth from its first, still transparent picture to its last one, and the other page lies
+  on the screen all the time. Nothing changes its place, so nothing jumps.
+- With the slider up the flat pages stay at 400 dots across like everything in 3D: the screen would have to change its mode
+  in the middle of a fade.
+- Counted on 93 recorded walks through the menus, 260,900 pictures: in the 51,022 with the character select every layer of
+  it is the one of the version that was found good, and in no picture anything else has depth.
+
+### The layers of the character select
+
+A menu page is a pile of flat pictures. The game gives each its own 1/w only to sort them: all pages lie at view distances
+of 50,000 to 60,000, their pieces two apart, so the depth shift would send all of them to infinity together, and the basic
+rule keeps them on the screen. When the character select is in the picture, `pvr_s3d_menu_classes` runs after the basic rule
+and sorts the polygons into layers by what they are and how they lie among the others. It names no page and no picture, and
+it still knows the layers of every page, as it did when all had depth; `pvr_s3d_menu_only` then puts everything that is not
+the character select's back on the screen, so of the table only backdrop, page, model, window and what lies on a window are
+seen:
 
 | Layer | What it is | t | Pixels an eye at the slider's top |
 |---|---|---|---|
-| backdrop | flat pieces of one 1/w that together cover the whole picture: the sky, the logo picture | 0.96 | 14.4 |
-| mesh | a model that reaches all four sides of the picture: the title's water | 1.20 (1 - 13/w), 0.85 to 0.77 | 12.7 to 11.6 |
-| far picture | flat layers behind the panels; without a panel or a backdrop, those with less than 2/3 of another one's 1/w: the pictures of the instruction pages | 0.67 | 10 |
-| panel | a box with round corners. The game draws each one alike: 7 pieces of one 1/w, the corners first. A box that lies in another one's place, in front of it, or that touches a side of the picture belongs to the page | 0.45 | 6.8 |
-| page | everything else on the page: texts, buttons, icons, bands | 0.29 | 4.4 |
-| model | the character: 0.67 (1 - 15/w); a large one, which the game shows from twice as far, 0.67 (1 - 30/w) | 0.29 to 0 | 4.4 to 0 |
-| window | the panel of a pop-up window (a box with 1/w over 0.001) and its shadow | 0.08 | 1.2 |
-| screen | what lies on a window; everything with 1/w 0.3 and more (the title's logo) | 0 | 0 |
+| backdrop | flat pieces of one 1/w that together cover the whole picture: the sky, the logo picture | 0.96 | 20.2 |
+| mesh | a model that reaches all four sides of the picture: the title's water | 1.20 (1 - 13/w), 0.85 to 0.77 | 17.8 to 16.2 |
+| far picture | flat layers behind the panels; without a panel or a backdrop, those with less than 2/3 of another one's 1/w: the pictures of the instruction pages | 0.67 | 14.1 |
+| panel | a box with round corners. The game draws each one alike: 7 pieces of one 1/w, the corners first. A box that lies in another one's place, in front of it, or that touches a side of the picture belongs to the page | 0.45 | 9.5 |
+| page | everything else on the page: texts, buttons, icons, bands | 0.29 | 6.1 |
+| model | the character: 0.67 (1 - 15/w); a large one, which the game shows from twice as far, 0.67 (1 - 30/w) | 0.29 to 0 | 6.1 to 0 |
+| window | the panel of a pop-up window (a box with 1/w over 0.001) and its shadow | 0.08 | 1.7 |
+| screen | what lies on a window; everything with 1/w 0.3 and more | 0 | 0 |
 
-- **The page lies a little behind the screen**, not on it: nothing comes out of the screen, so the character can stand
-  in front of his ring only if the ring moves back. Every page has the same depths, so nothing jumps when one page fades
-  into another, a window opens or the character is still being loaded.
+- **The page lies a little behind the screen**, not on it: the character may not come out of the screen, so he can stand
+  in front of his ring only if the ring moves back. The page keeps its depth while it fades, a window opens or the character
+  is still being loaded.
 - **What lies on a window** is found in two ways, because the game puts its windows at two distances. Most stand 20 units
   away: nothing else flat has a 1/w from 0.055 to 0.3, so all of that lies on them. "Game / Cancel" at the end of the
   instruction pages stands 100 units away, farther than the title of its page: there a piece lies on the window when it is
@@ -163,21 +190,18 @@ into layers by what they are and how they lie among the others. It names no page
   ones all. The nearest corner does not tell them apart: once chosen, Big's rod and E-102's arm come as near as Sonic
   stands, and a figure that changed its kind would jump from in front of its ring to behind it.
 - **No layer opens at a side.** A layer that can reach a side of the picture is drawn wider about the picture's middle by
-  the most that it moves (7.2% for the backdrop at the slider's top). The shader has no number for that: the renderer
+  the most that it moves (10.1% for the backdrop at the slider's top). The shader has no number for that: the renderer
   sends the picture's placement again (`xform`, `kpos`) where a layer is as wide as another number than the last one, and
   puts it back at the end (`cmd_place_wide`). Pictures that are not of the menus send none of it.
 - The pieces of one layer move and grow as one, so they do not open at their seams, and a text is never moved apart from
   its button. A page of which nothing is recognised is one layer.
-- Menu pages were drawn once for both eyes before they had layers; now they are drawn twice, as the title and the
-  character select always were. The menus' polygons are not cut (below). Some triangles of E-102 and Big cross the bend
-  where their depth reaches the screen; what lies inside one of them is at most 0.4 pixels off (0.5 with Stronger 3D).
+- The menus' polygons are not cut (below). Some triangles of E-102 and Big cross the bend
+  where their depth reaches the screen; what lies inside one of them is at most 0.5 pixels off.
 - The pause box over a stage, the results, GAME OVER and the Chao Garden's pages are not pictures of the menus. Their
   boxes and texts stay on the screen, and the stage behind them has its own depth.
-- Known fault: on the title page the logo stands on the screen, but its shadow does not go with it. Seen on a New 3DS XL
-  (2026-12-26): it looks flat, or much deeper than the logo.
-- The layers go by the strength in force, as everything in 3D does: with Stronger 3D 1.4 times the pixels of the table
-  (the backdrop 20.2), and the checks hold them up to 24.
-- `SA_S3D_EX=1` gives the PC's two-eye pictures the same layers.
+- The layers go by the strength in force, as everything in 3D does; the checks hold them up to 24 pixels.
+- `SA_S3D_EX=1` gives the PC's two-eye pictures the same rule.
+- Host test `s3d_menu`.
 
 ## Where the screen sits (`pvr_s3d_look.h`)
 
@@ -210,20 +234,20 @@ gives pieces the GPU draws exactly.
 `tests/s3d_brute.h` checks the cutter against an independent double-precision computation (`tests/run.sh s3d_cut
 s3d_cutloop`). On the census's 14,470 kept frames (`tools/research/s3d_cutproof.py run ... --s 15`, 14 looks, once with
 the stretched picture and once with `--w 320` for Shape = 4:3) no picture has a seam or passes a budget at 15 pixels,
-the strength the game cuts every picture for with Stronger 3D off. The largest error left with the game's look (by
+the lower of the two strengths the game cuts pictures for. The largest error left with the game's look (by
 scene, no pop-out) is 0.5 pixels per eye in both shapes, nearly all of it in the title's and menus' backdrop (502
-pictures), whose threshold steps up (runs from before the menus had layers, which are not cut); over all looks it is at
-most 0.95 pixels per eye. At 21 pixels (Stronger 3D) the same holds: no seam, no budget passed, the same 0.5 pixels
+pictures), whose threshold steps up (runs from before 0.5.1; the menus are not cut any more); over all looks it is at
+most 0.95 pixels per eye. At 21 pixels, the other, the same holds: no seam, no budget passed, the same 0.5 pixels
 with the game's look, and at most 309 cut triangles and 1,485 vertices. Runs at 6, 12, 18 and 24 pixels for the PC
 tools passed the same way; at 24 the largest error with the game's look is 1 pixel.
 
 ## Edges
 
-The eyes show the full picture: with nothing in front of the screen there is no frame in front to draw (the PC tools'
-pop-out has one, `pvr_s3d_win_px`). In pair frames the draw order's off-screen cull of
+The eyes show the full picture: nothing stands in front of the screen, so there is no
+frame in front to draw (the PC tools' pop-out has one, `pvr_s3d_win_px`). In pair frames the draw order's off-screen cull of
 translucent triangles is widened by the largest shift (`core/video/ta_cull.h`, asked at STARTRENDER through
-`g_ta_cull_xpad`), so a triangle just beyond a side edge is not lost. The layers of the menus are widened instead
-(above).
+`g_ta_cull_xpad`), so a triangle just beyond a side edge is not lost. The layers of the character select are widened
+instead (above).
 
 ## The guard
 
@@ -240,12 +264,11 @@ only on a console whose model was read as one with a 3D screen.
 
 ## Settings
 
-There is no setting for 3D on or off or for the 800 dots: the slider alone chooses. Stronger 3D (above) only sets how
-strong 3D is. The help of Settings > Picture's Supersampling says that with the slider up the game draws without it
+There is no setting for 3D or for the 800 dots: the slider alone chooses. The help of Settings > Picture's Supersampling says that with the slider up the game draws without it
 (with `ssaa3d=0`: that the slider does nothing while it is on), chosen by the decision's own rule (`s3d_help_ssaa`),
 and only where a start can show 3D. The other 3D keys are `config.txt` test keys ([CONFIG.md](../CONFIG.md), "3D").
-The rows of the separate 3D game (3D, and earlier Depth, Pop-out and Screen) are gone: a `stereo` line in
-`settings.txt` is ignored and dropped at its next save, and the other keys are ignored and named in the log.
+The rows of the separate 3D game (3D, and earlier Depth, Pop-out and Screen) and 0.5.1's Stronger 3D are gone: a `stereo` or
+`stereo_strong` line in `settings.txt` is ignored and dropped at its next save; the log names every such key.
 
 ## Cost
 
@@ -262,16 +285,25 @@ average about 5% slower with the slider at the top than with it all the way down
 With all of 0.5.0's speed work this is not measured. If 3D takes the same time as before, it is a larger share now that
 a picture takes less.
 
+All of that was measured when 15 pixels was the top. The step to 21 was counted in an emulator with 0.5.1's setting on and
+off, over 5,900 fields with the slider at the top: about 0.05 ms more a picture on the main thread, 0.04 ms in the
+render job and 0.04 ms of the graphics chip, 0.7% more triangles (the wide sides) and 1.1% more corners. On a console no
+same view was timed at both strengths.
+
+In the menus the state of the character select is read at the post (at most nine words of main RAM), and its layers are
+found with the other classes in the render job on core 2, only with the slider up. A page without depth is drawn for one
+eye, half of what 0.5.1 drew there.
+
 ## Known limits
 
-- Nothing comes out of the screen: models and cutscene close-ups nearer than the screen distance sit flat on the
-  screen plane.
+- Nothing comes out of the screen: models and cutscene close-ups nearer than the screen distance sit flat on the screen
+  plane.
 - A layer may be misclassified in scenes not yet looked at in 3D.
 - One eye sees past the side of the flat picture, and in a few places the game draws nothing there: a black strip at the
-  side of one eye, with the slider at its top up to 14 pixels wide and with Stronger 3D up to 19. Seen on the Egg
+  side of one eye, with the slider at its top up to 19 pixels wide. Seen on the Egg
   Carrier's deck (the fights with E-101 mkII and ZERO, scenes around Chaos 6), in the first scene in Station Square and
-  at single moments in Red Mountain and Windy Valley; at a few moments only with Stronger 3D. Of 2,437 kept pictures 15
-  miss more than 1% of the strip that only one eye sees, 19 with Stronger 3D.
+  at single moments in Red Mountain and Windy Valley. Of 2,437 kept pictures 19 miss more than 1% of the strip that only
+  one eye sees (15 at a strength of 15 pixels).
 - With `stereo_glow=1` (the default) every additive near layer goes to infinity, so: in the Chaos 0 and Chaos 2
   arenas the lamp and searchlight flares sit behind the walls they light; the sun's frame-wide glow stays on the
   glass while its disc goes far; one flare piece can jump in depth for a single picture. `stereo_glow=2` limits

@@ -1,15 +1,21 @@
-/* Stereo 3D in the game's menus: the layers of a page (source/core/video/pvr_s3d_menu.h) and where they stand
- * (pvr_s3d.h pvr_s3d_vectors, pvr_s3d_wide).
+/* Stereo 3D in the game's menus: which page has depth, its layers (source/core/video/pvr_s3d_menu.h) and where they stand
+ * (pvr_s3d.h pvr_s3d_vectors, pvr_s3d_wide), and how the game is asked for it (pvr_s3d_post.h pvr_s3d_sel_read).
  *
  * The pages here are made up, with the build and the 1/w of the game's own: the backdrop of 8 tiles of 256, a title
  * band, boxes with round corners of 7 pieces, texts and buttons on them, a window with its shadow, the far window of the
  * instruction pages, a character as near and as far as each of the game's in every pose measured, the title's water, the
  * pictures of the instruction pages. Checked:
+ *  - only the character select has depth: without it every page is one flat layer, the title's water and a page's models
+ *    included; with it, alone, with its character, with a window of its own, each of its layers is what the layer rule
+ *    says; while another page fades into it or out of it, in both orders, that one stays flat and this one keeps its depth;
+ *    a model or a window without the character select's own layers in the picture has none;
+ *  - the game's state: the page that is open and the one that fades out, in a made up main RAM; no task, a pointer that is
+ *    none, another page, a distance that is none give no page;
  *  - every layer of every page is what it should be, in any place on the picture and in any state of its opening;
  *  - no layer changes while a window opens, a page fades into another one, the character is still missing or reaches out
  *    with an arm or a rod, a highlight pulses, or one instruction picture fades into the next;
  *  - what lies on a window is never behind its panel, and what lies beside it stays on the page;
- *  - at every strength up to 24 px nothing stands in front of the screen, the layers stand one behind the other in the
+ *  - at every strength up to 24 px nothing stands in front of the screen; the layers stand one behind the other in the
  *    order backdrop, water, far picture, panel, page, window, and the character is between the page and the screen;
  *  - a layer over the whole picture covers it in both eyes, at both widths of the picture (400 and 320 dots), and the
  *    pieces of a layer stay closed at their seams;
@@ -17,8 +23,9 @@
  *    before the menus had layers;
  *  - random pictures: classes in range, polygons without triangles and near layers left alone, no write past the end, and
  *    on the screen exactly what a slow search of its own finds on a window.
- * tests/run.sh also builds it against copies of the two headers with one fault each: every copy must fail. */
+ * tests/run.sh also builds it against copies of the headers with one fault each: every copy must fail. */
 #include "core/video/pvr_s3d_menu.h"
+#include "core/video/pvr_s3d_post.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -117,8 +124,8 @@ static void figure(const f32 (*q)[2], int n, int want) {
 
 /* the picture's classes as the renderer makes them: the basic rule, then the menus' */
 static PvrS3dMenu g_m;
-static void classify(void) {
-    const PvrS3dClassIn ci = {1, pvr_s3d_zn_eff(0.0f, 15.0f, 40.0f), 640.0f, 1, 0, 1};
+static void basic(void) {
+    const PvrS3dClassIn ci = {1, pvr_s3d_zn_eff(0.0f, PVR_S3D_S_MAX, 40.0f), 640.0f, 1, 0, 1};
     memset(g_got, PVR_S3D_WORLD, sizeof g_got);
     for (u32 t = 0, prev = ~0u; t < g_nt; t++) {
         const u32 pi = g_tp[t];
@@ -127,16 +134,21 @@ static void classify(void) {
         const int c = pvr_s3d_class_ex(&g_v[t * 3], g_p[pi].isp, g_p[pi].tsp, &ci);
         g_got[pi] = (u8)(c == PVR_S3D_FRONT ? PVR_S3D_SCREEN : c);
     }
+}
+static void classify(void) {
+    basic();
     pvr_s3d_menu_classes(&g_m, g_v, g_tp, g_nt, g_p, g_np, 640.0f, 480.0f, g_got);
 }
 static void page(const char *what, f32 arg) {
     classify();
     for (u32 i = 0; i < g_np; i++)
-        CHECK(g_want[i] == ANY || g_got[i] == g_want[i], "%s (%g): polygon %u is %u, should be %u", what, (double)arg, i, g_got[i], g_want[i]);
+        CHECK(g_got[i] < PVR_S3D_NCLASS && (g_want[i] == ANY || g_got[i] == g_want[i]), "%s (%g): polygon %u is %u, should be %u", what, (double)arg, i, g_got[i], g_want[i]);
 }
 
-/* the game's own numbers: page layers from 1/60,000 on, each 2 nearer than the last one */
-static f32 layer(int k) { return 1.0f / (60000.0f - 2.0f * (f32)k); }
+/* the game's own numbers: page layers from 1/60,000 on (the character select's; g_dist: another page's), each 2 nearer than
+ * the last one */
+static f32 g_dist = 60000.0f;
+static f32 layer(int k) { return 1.0f / (g_dist - 2.0f * (f32)k); }
 static void title_band(int want) {
     quad(0, 32, 256, 64, layer(20), 0x400, want);
     quad(256, 32, 560, 64, layer(20), 0x400, want);
@@ -298,7 +310,7 @@ static void pages(void) {
             figure(f[i].q, f[i].n, f[i].cls);
             page(f[i].who, 0);
             f32 v[PVR_S3D_NCLASS][4];
-            pvr_s3d_vectors(15.0f, 1, 40.0f, 0.0f, 1.0f, 0, v);
+            pvr_s3d_vectors(PVR_S3D_S_MAX, 1, 40.0f, 0.0f, 1.0f, 0, v);
             const f32 mid = f[i].q[0][0] < 0.5f && f[i].q[1][0] == 0.5f ? f[i].q[1][1] : f[i].q[2][1];
             CHECK(pvr_s3d_eval(v[g_got[g_np - 1]], mid) > 0.85f * pvr_s3d_eval(v[PVR_S3D_M_PAGE], 1e-4f), "%s: does not stand before the page",
                   f[i].who);
@@ -363,6 +375,151 @@ static void pages(void) {
     }
 }
 
+/* ---- only the character select has depth ---- */
+/* the picture as the renderer classes it; what: 0 all of it on the screen, else as g_want says */
+static void whole(const PvrS3dSel *sel, int depth, const char *what, f32 arg) {
+    basic();
+    pvr_s3d_menu_picture(sel, g_v, g_tp, g_nt, g_p, g_np, 640.0f, 480.0f, g_got);
+    for (u32 i = 0; i < g_np; i++)
+        CHECK(g_got[i] == (depth ? g_want[i] : PVR_S3D_SCREEN), "%s (%g): polygon %u is %u, should be %u", what, (double)arg, i, g_got[i],
+              depth ? g_want[i] : 0);
+    CHECK(g_got[g_np] == PVR_S3D_WORLD, "%s: written past the end", what);
+}
+static void flat_from(u32 a, u32 b) { memset(g_want + a, PVR_S3D_SCREEN, b - a); }
+/* the pages of g_dist appended to the picture that is there: k 0 a list as the main menu or Options has it, 1 also a panel */
+static void other_page(int k) {
+    const u32 a = g_np;
+    sky(layer(2));
+    title_band(0);
+    if (k) box(54, 88, 588, 390, 16, layer(3), 0);
+    for (int i = 0; i < 5; i++) quad(100, 100 + (f32)i * 50, 540, 140 + (f32)i * 50, layer(4 + i % 3), 0x400, 0);
+    flat_from(a, g_np);
+}
+static void only_one_page(void) {
+    const PvrS3dSel none = {0.0f, 0}, fading = {60000.0f, 0}, open = {60000.0f, 1};
+    title();
+    whole(&none, 0, "the title", 0);
+    options(0, 0, 1);
+    whole(&none, 0, "Options, a window", 0);
+    for (int pics = 0; pics <= 2; pics++) {
+        instruction(pics, 1.0f);
+        far_window(0, 240, 1);
+        whole(&none, 0, "an instruction page", (f32)pics);
+    }
+    character(1, 0.0376f, 0.0586f, 0);
+    poly(0x400, 0), g_p[g_np - 1].tsp = 4u << 29 | 1u << 26; /* a light over it */
+    tri(100, 100, 0.5f, 200, 100, 0.5f, 100, 200, 0.5f);
+    whole(&none, 0, "a page with a figure that is not the character select", 0);
+    for (int w = 0; w < 2; w++) {
+        const PvrS3dSel *const s = w ? &open : &fading;
+        character(0, 0, 0, 0);
+        whole(s, 1, "the character select, no character yet", (f32)w);
+        character(1, 0.0376f, 0.0586f, PVR_S3D_M_MODEL);
+        whole(s, 1, "the character select", (f32)w);
+        character(1, 0.0185f, 0.0330f, PVR_S3D_M_MODEL2);
+        const u32 a = g_np;
+        window(40, 140, 600, 220);
+        if (!w) flat_from(a, g_np); /* it has not faded in, or fades out: the window is another page's */
+        whole(s, 1, "the character select, a window", (f32)w);
+    }
+    static const f32 at[] = {59000.0f, 58000.0f, 57000.0f, 53000.0f, 51000.0f, 61000.0f}; /* the other pages' distances; none is
+                                                                                          * farther in the game */
+    for (int i = 0; i < 6; i++)
+        for (int k = 0; k < 2; k++)
+            for (int first = 0; first < 2; first++)
+                for (int there = 0; there < 2; there++) {
+                    if (first) { /* the other page's polygons before this one's */
+                        start();
+                        g_dist = at[i];
+                        other_page(k);
+                        g_dist = 60000.0f;
+                        const u32 b = g_np;
+                        sky(layer(2));
+                        title_band(PVR_S3D_M_PAGE);
+                        quad(164, 90, 460, 400, layer(3), 0x400, PVR_S3D_M_PAGE);
+                        if (there) model(240, 80, 400, 340, 0.0376f, 0.0586f, 12, PVR_S3D_M_MODEL);
+                        CHECK(b > 8, "the other page is empty");
+                    } else {
+                        character(there, 0.0376f, 0.0586f, PVR_S3D_M_MODEL);
+                        g_dist = at[i];
+                        other_page(k);
+                        g_dist = 60000.0f;
+                    }
+                    const u32 a = g_np; /* the other page's window goes out over this one that comes */
+                    window(200, 136, 430, 336);
+                    flat_from(a, g_np);
+                    whole(&fading, 1, "another page and the character select", at[i]);
+                }
+    for (int i = 0; i < 6; i++) { /* the game's state stays for a moment, and the picture has none of its layers */
+        start();
+        g_dist = at[i];
+        other_page(1);
+        g_dist = 60000.0f;
+        model(240, 80, 400, 340, 0.0376f, 0.0586f, 12, 0);
+        window(200, 136, 430, 336);
+        whole(&open, 0, "another page alone", at[i]);
+    }
+    character(1, 0.0376f, 0.0586f, PVR_S3D_M_MODEL); /* the picture's end before its polygons' */
+    basic();
+    const u32 np = g_np / 2;
+    memset(g_got + np, 77, sizeof g_got - np);
+    pvr_s3d_menu_picture(&open, g_v, g_tp, g_nt, g_p, np, 640.0f, 480.0f, g_got);
+    for (u32 i = np; i < sizeof g_got; i++) CHECK(g_got[i] == 77, "written past the end: %u", i);
+}
+
+/* ---- the game's state ---- */
+#define RAM 0x1000000u
+static void w32(u8 *r, u32 a, u32 v) { memcpy(r + (a & (RAM - 1)), &v, 4); }
+static void game_state(void) {
+    u8 *const r = calloc(1, RAM);
+    if (!r) { CHECK(0, "no memory"); return; }
+    enum { MT = 0x8C400100, MD = 0x8C400200, ST = 0x8C500100, SD = 0x8C500200 };
+    PvrS3dSel s = pvr_s3d_sel_read(r, RAM);
+    CHECK(s.z == 0.0f && !s.win, "empty memory");
+    union { f32 f; u32 u; } b;
+    b.f = 60000.0f;
+#define SET() (w32(r, 0x8C960AE8, MT), w32(r, MT + 0x2C, MD), w32(r, 0x8C960DC0, ST), w32(r, ST + 0x2C, SD), w32(r, SD + 0xC, b.u))
+    SET();
+    for (u32 open = 0; open <= 16; open++)
+        for (u32 last = 0; last <= 16; last++)
+            for (u32 shown = 0; shown <= 16; shown++) {
+                w32(r, MD + 4, open), w32(r, MD + 8, last), w32(r, MD + 12, shown);
+                s = pvr_s3d_sel_read(r, RAM);
+                CHECK(s.z == (open == 1 || last == 1 ? 60000.0f : 0.0f) && s.win == (open == 1 && shown == 1), "open %u, before %u, faded in %u: %g %d",
+                      open, last, shown, (double)s.z, s.win);
+            }
+    w32(r, MD + 4, 1), w32(r, MD + 8, 7), w32(r, MD + 12, 1);
+    static const u32 where[4] = {0x8C960AE8, MT + 0x2C, 0x8C960DC0, ST + 0x2C};
+    static const u32 no[] = {0, 0xFFFFFFFFu, 0x3F800000u, 0x8D000000u, 0x8C400101u, 0x8C400102u, 0x0B000000u, 0xA05F8000u};
+    for (int k = 0; k < 4; k++)
+        for (int i = 0; i < (int)(sizeof no / sizeof *no); i++) {
+            SET();
+            w32(r, where[k], no[i]);
+            s = pvr_s3d_sel_read(r, RAM);
+            CHECK(s.z == 0.0f && !s.win, "the pointer %d as %08X", k, no[i]);
+        }
+    static const u32 to[4] = {MT, MD, ST, SD}, area[] = {0x80000000u, 0x8D000000u, 0x8BC00000u, 0xFF000000u};
+    for (int k = 0; k < 4; k++)
+        for (int i = 0; i < 4; i++) { /* outside main RAM, and its low bits name the right place */
+            SET();
+            w32(r, where[k], (area[i] & 0xFF000000u) | (to[k] & 0xFFFFFFu));
+            s = pvr_s3d_sel_read(r, RAM);
+            CHECK(s.z == 0.0f && !s.win, "the pointer %d into %08X", k, area[i]);
+        }
+    static const u32 dist[] = {0, 0x7FC00000u, 0x7F800000u, 0xC76A6000u, 0x3F800000u, 0x43FA0000u, 0x4B000000u}; /* NaN, inf, -60000, 1, 500, 8M */
+    for (int i = 0; i < (int)(sizeof dist / sizeof *dist); i++) {
+        SET();
+        w32(r, SD + 0xC, dist[i]);
+        s = pvr_s3d_sel_read(r, RAM);
+        CHECK(s.z == 0.0f && !s.win, "the distance %08X", dist[i]);
+    }
+    SET();
+    w32(r, 0x8C960AE8, 0x0C400100), w32(r, MT + 0x2C, 0xAC400200); /* the same memory by its other names */
+    s = pvr_s3d_sel_read(r, RAM);
+    CHECK(s.z == 60000.0f && s.win, "the memory's other names");
+    free(r);
+}
+
 /* ---- where the layers stand ---- */
 static f32 shift(const f32 vec[4], f32 z, int eye) { return -200.0f * pvr_s3d_eval(vec, z) * (f32)eye; } /* px behind the screen */
 static void depths(void) {
@@ -377,6 +534,11 @@ static void depths(void) {
             CHECK(back > deep && deep > panel && panel > pg && pg > win && win > 0.0f, "S %g: the order of the layers", (double)s);
             CHECK(back <= s && shift(v[PVR_S3D_SCREEN], 0.08f, eye) == 0.0f, "S %g: the backdrop's and the screen's place", (double)s);
             CHECK(back - panel > 0.25f * s, "S %g: the backdrop is clearly behind a panel", (double)s);
+            for (int c = 0; c < PVR_S3D_NCLASS; c++)
+                for (int k = 0; k <= 100; k++) {
+                    const f32 z = 1e-5f * powf(10.0f, (f32)k * 0.08f);
+                    CHECK(shift(v[c], z, eye) >= 0.0f, "S %g: class %d at %g stands in front of the screen", (double)s, c, (double)z);
+                }
             f32 last = 1e9f;
             for (f32 z = 0.0227f; z <= 0.0273f; z += 0.0002f) {
                 const f32 m = shift(v[PVR_S3D_M_MESH], z, eye);
@@ -528,6 +690,8 @@ static void random_pictures(int count) {
 
 int main(void) {
     pages();
+    only_one_page();
+    game_state();
     depths();
     edges();
     random_pictures(20000);

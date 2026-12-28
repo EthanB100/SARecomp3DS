@@ -10,6 +10,9 @@
  * (host: SA_NO_NATIVE=1) turns them off at run time. */
 
 int game_native_lookup(u32 pc, RecompFront *fe);
+/* the search over the placed objects with one player, 0x8C09133E, 0x8C0914BA, 0x8C0914BE, 0x8C0914C2: also called by
+ * objfar.c, which stands in front of it, when it leaves a search to the game */
+void gn_cull(Sh4 *c);
 
 /* 1 (default): the collision world routine 0x8C028EC2's two loops answer their list searches from an index, exactly
  * as the walks would (game_native.c gn_cwa/gn_cwb; cwindex). 0: the walks (gn_lista, gn_listb).

@@ -19,7 +19,7 @@
  *   0x8C78C548 u32  playertwp[0], the player's work record: +9 u8 character
  *                   (0 Sonic, 2 Tails, 3 Knuckles, 5 Amy, 6 E-102, 7 Big),
  *                   +0x20 f32 x, y, z
- *   0x8C78C4D0      restart record: +1 u8 level, +2 u8 act, +8 u32 1 = valid,
+ *   0x8C78C4D0      restart record: +0 u16 level << 8 | act, +2 u8 the save time's minutes, +8 u32 1 = valid,
  *                   +0xC f32 x, y, z: the level's start until a save point is
  *                   touched, then (about 6 units from) that save point
  *   0x8C79A30C u32  the stage's object list {u32 count, u32 entries}; entries
@@ -42,9 +42,16 @@
  * differently in Twinkle Park, so the function decides) to the goal: the
  * capsule (main 0x8C062580) or the stage object that releases it ("O BZ" in
  * Emerald Coast, "O KAOSE" in Windy Valley, Ice Cap and Casinopolis,
- * "C RELEASE" in Final Egg), Amy's balloon (main 0x8C059D60) for Amy, the
- * kart ride's "O CART STOPPER" (Twinkle Park act 1), or a hand-made exit for
- * an act that ends in stage code (Emerald Coast act 1 so far). A goal object
+ * "C RELEASE" in Final Egg), Amy's balloon (main 0x8C059D60) for Amy,
+ * Froggy, a freed robot or the last target for Gamma (gamma_goal), the
+ * kart ride's "O CART STOPPER" (Twinkle Park act 1).
+ * Where the act goes on into another one for this character the way there is
+ * the goal, before any of these: the act's "C SCENECHANGER" to another act of
+ * the stage, or a hand-made exit where only stage code knows it (k_exit).
+ * Amy comes back to Twinkle Park act 2 from the hall of mirrors: then the
+ * route begins where she comes in and ends at her balloon. A warp may begin at
+ * the end of an act, on the way into the next (Sonic's Ice Cap 3): that act's
+ * save points lie behind him, and the bar shows none. A goal object
  * more than 2,000 units from every course object and
  * save point is not on the course (Speed Highway act 1's capsule lies 19,000
  * units below the stage). The SET list's order is not the course's: the save
@@ -101,6 +108,7 @@
 #include "core/game/place_names.h"
 #include "core/game/sa_vars.h"
 #include "core/game/scene.h"
+#include "core/game/warp_targets.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -265,6 +273,10 @@ static int v_ok(V3 v) {
 static struct {
     int built, valid;
     s32 level, act, ch;
+    s32 came;              /* the act of this stage he came from, -1 none, or put back to this act's front since */
+    s32 part;              /* 1: the act's second part, after that one (second_part) */
+    s32 behind;            /* 1: he began at the act's end, on the way to the next (warp_starts_behind): its save points lie
+                            * behind him, and the bar shows none */
     u32 objlist, set_first, set_count;
     V3 start;              /* the act's start position */
     u32 npts;              /* route points: the start first (a race path: its first point), the goal last */
@@ -323,17 +335,40 @@ static int start_pos(s32 ch, s32 lv, s32 act, V3 *out) {
 
 /* The restart record's position if it is valid for (level, act). */
 static int restart_pos(s32 lv, s32 act, V3 *out) {
-    if (!ram_ok(SA_V_RESTART, 0x18) || rd32(SA_V_RESTART + 8) != 1 || (s32)rd8(SA_V_RESTART + 1) != lv ||
-        (s32)rd8(SA_V_RESTART + 2) != act)
-        return 0;
+    if (!ram_ok(SA_V_RESTART, 0x18) || rd32(SA_V_RESTART + 8) != 1 || rd16(SA_V_RESTART) != (u32)(lv << 8 | act)) return 0;
     *out = rdv(SA_V_RESTART + 0xC);
     return v_ok(*out);
 }
 
-/* Act exits in stage code (no SET object marks them): level, act, point. */
-static const struct { s16 level, act; f32 x, y, z; } k_exit[] = {
-    {1, 0, 5746.0f, 406.0f, 655.0f}, /* Emerald Coast act 1: the act changes within 22 units of it */
+/* Act exits in stage code (no SET object marks them): level, act, the act it leads to, for whom, 1 = an act the game
+ * comes back to from there, and then plays to its own goal (the player keeps his place, so the point of the exit he
+ * comes by is where he comes in); the point. */
+static const struct { s16 level, act, to, ch, once; f32 x, y, z; } k_exit[] = {
+    {1, 0, 1, 0, 0, 5746.0f, 406.0f, 655.0f}, /* Emerald Coast act 1: the act changes within 22 units of it */
+    {3, 1, 2, 5, 1, 80.0f, 0.0f, -300.0f},    /* Twinkle Park act 2: the castle's door to the hall of mirrors (50) */
+    {3, 2, 1, 5, 0, 350.0f, 100.0f, 550.0f},  /* act 3: the hall's way out, back to act 2 (36) */
 };
+#define NEXIT ((int)(sizeof k_exit / sizeof k_exit[0]))
+
+/* the exit of (lv, act) for ch, into act to (-1: any); -1 none */
+static int exit_find(s32 ch, s32 lv, s32 act, s32 to) {
+    for (int i = 0; i < NEXIT; i++)
+        if (k_exit[i].level == lv && k_exit[i].act == act && k_exit[i].ch == ch && (to < 0 || k_exit[i].to == to))
+            return i;
+    return -1;
+}
+
+/* The exit by which ch came back into (lv, act) for its second part, from the act he came from (-1 none); -1: it is
+ * the first part, or the act has one. After an act change only the act he came from tells: the restart record names the
+ * act's front for two fields before it names the place where he came in. Without one (from is -1: a level load) the
+ * record tells: a warp may begin there (warp.c "a place inside an act"). */
+static int second_part(s32 ch, s32 lv, s32 act, s32 from) {
+    const int way = exit_find(ch, lv, act, -1), back = way >= 0 && k_exit[way].once ? exit_find(ch, lv, k_exit[way].to, act) : -1;
+    if (back < 0 || (from >= 0 && k_exit[way].to != from)) return -1;
+    if (from >= 0) return back;
+    V3 r, p = {k_exit[back].x, k_exit[back].y, k_exit[back].z};
+    return restart_pos(lv, act, &r) && dist(r, p) < RESTART_NEAR ? back : -1;
+}
 
 /* Tails' races: the race (0x8C798790's value) of a level and act, -1 none. Its path, the one the game's
  * own race indicator measures (docs/design/rendering.md, "Bottom-screen HUD"): {Tails' path, the rival's} at
@@ -397,6 +432,13 @@ static int name_cmp(u32 p, const char *s, int prefix) {
     }
 }
 static int name_is(u32 p, const char *s) { return name_cmp(p, s, 0); }
+
+/* What ends Gamma's stages, one in each: Froggy (Emerald Coast), the robot he frees (Windy Valley, Red Mountain, Hot
+ * Shelter), the last target (Final Egg). */
+static int gamma_goal(u32 nm) {
+    return name_is(nm, "O FROG") || name_is(nm, "E E-103") || name_is(nm, "E E_104") || name_is(nm, "E E105") ||
+           name_is(nm, "O Target");
+}
 
 /* Objects of a stage's own code that lie along a vehicle's course (by name: their main functions are in the
  * stage's code, loaded per stage). Twinkle Park act 1 is a kart ride (the player jumps into an "E CART" in
@@ -603,6 +645,8 @@ static u32 course_route(const V3 *w, u32 nw, int has_goal, u32 ncrumb, u32 *cp_i
 }
 
 static void rebuild(s32 lv, s32 act, s32 ch, u32 objlist, u32 first, u32 count) {
+    if (!g_sp.built || g_sp.level != lv) g_sp.came = -1;
+    else if (g_sp.act != act) g_sp.came = g_sp.act;
     g_sp.built = 1;
     g_sp.valid = 0;
     g_sp.level = lv; g_sp.act = act; g_sp.ch = ch;
@@ -623,7 +667,17 @@ static void rebuild(s32 lv, s32 act, s32 ch, u32 objlist, u32 first, u32 count) 
         start = rdv(pl + 0x20);
         if (!v_ok(start) || (start.x == 0.0f && start.y == 0.0f && start.z == 0.0f)) return;
     }
+    /* the way on; back from where it leads (Amy, from the hall of mirrors) it is behind him, and he comes in there */
+    int way = exit_find(ch, lv, act, -1);
+    const int in = second_part(ch, lv, act, g_sp.came);
+    g_sp.part = in >= 0;
+    if (in >= 0) {
+        start.x = k_exit[in].x; start.y = k_exit[in].y; start.z = k_exit[in].z;
+        way = -1;
+    }
     g_sp.start = start;
+    const f32 at[3] = {start.x, start.y, start.z};
+    g_sp.behind = warp_starts_behind(ch, lv, act, at);
     if (!ram_ok(objlist, 8)) return;
     u32 on = rd32(objlist), oe = rd32(objlist + 4);
     if (!on || on > 1024 || !ram_ok(oe, on * 0x14)) return;
@@ -631,12 +685,17 @@ static void rebuild(s32 lv, s32 act, s32 ch, u32 objlist, u32 first, u32 count) 
     for (u32 t = 0; t < on; t++) {
         u32 e = oe + t * 0x14, fn = rd32(e + 0xC) & 0x1FFFFFFFu, nm = rd32(e + 0x10);
         g_kind[t] = fn == SA_FN_SAVE_POINT ? 1
-                  : (fn == SA_FN_CAPSULE || (ch == 5 && fn == SA_FN_BALLOON) || name_is(nm, "O BZ") || name_is(nm, "O KAOSE") ||
-                     name_is(nm, "C RELEASE") || name_is(nm, "O CART STOPPER")) ? 2
+                  : fn == SA_FN_SCENE_CHANGER ? 4
+                  : (fn == SA_FN_CAPSULE || (ch == 5 && fn == SA_FN_BALLOON) ||
+                     (ch == 6 && gamma_goal(nm)) || name_is(nm, "O BZ") ||
+                     name_is(nm, "O KAOSE") || name_is(nm, "C RELEASE") || name_is(nm, "O CART STOPPER")) ? 2
                   : (course_fn(fn) || course_name(nm) || name_cmp(nm, "E ", 1)) ? 3 : 0; /* "E ...": enemies */
     }
-    V3 w[SP_MAX_CP + 2], goals[4];
+    V3 w[SP_MAX_CP + 2], goals[4], goal = {0, 0, 0};
     u32 ncp = 0, ngoal = 0, ncrumb = 0;
+    int has_goal = way >= 0;
+    const int first_part = way >= 0 && k_exit[way].once; /* a short way, straight to the exit */
+    if (way >= 0) { goal.x = k_exit[way].x; goal.y = k_exit[way].y; goal.z = k_exit[way].z; }
     w[0] = start;
     for (u32 i = 0; i < count; i++) {
         u32 e = first + i * 0x20, t = rd16(e) & 0xFFFu;
@@ -645,24 +704,21 @@ static void rebuild(s32 lv, s32 act, s32 ch, u32 objlist, u32 first, u32 count) 
         /* an entry at exactly 0,0,0 is no place on the course (Ice Cap act 1 and Lost World act 3 have one: it
          * became the guessed end) */
         if (!v_ok(v) || (v.x == 0.0f && v.y == 0.0f && v.z == 0.0f)) continue;
+        if (first_part && g_kind[t] != 4) continue; /* the act's objects belong to the part he plays when he is back */
         if (g_kind[t] == 1 && ncp < SP_MAX_CP) w[1 + ncp++] = v;
         else if (g_kind[t] == 2 && ngoal < 4) goals[ngoal++] = v;
-        else if (g_kind[t] == 3 && ncrumb < MAX_CRUMBS) g_crumb[ncrumb++] = v;
+        else if (g_kind[t] == 4 && !has_goal && rd16(e + 6) >> 8 == (u32)lv && (rd16(e + 6) & 0xFu) != (u32)act) {
+            goal = v; /* into another act of this stage */
+            has_goal = 1;
+        } else if (g_kind[t] == 3 && ncrumb < MAX_CRUMBS) g_crumb[ncrumb++] = v;
     }
-    /* the goal: the first goal object near the course (Speed Highway act 1 has a capsule 19,000 units
-     * below the stage), else a known act exit */
-    int has_goal = 0;
-    V3 goal = {0, 0, 0};
+    /* no way on: the first goal object near the course (Speed Highway act 1 has a capsule 19,000 units
+     * below the stage) */
     for (u32 g = 0; g < ngoal && !has_goal; g++) {
         for (u32 i = 0; i < ncrumb && !has_goal; i++) has_goal = dist(goals[g], g_crumb[i]) < GOAL_NEAR;
         for (u32 k = 0; k < ncp && !has_goal; k++) has_goal = dist(goals[g], w[1 + k]) < GOAL_NEAR;
         if (has_goal) goal = goals[g];
     }
-    for (u32 i = 0; !has_goal && i < sizeof k_exit / sizeof k_exit[0]; i++)
-        if (k_exit[i].level == lv && k_exit[i].act == act) {
-            goal.x = k_exit[i].x; goal.y = k_exit[i].y; goal.z = k_exit[i].z;
-            has_goal = 1;
-        }
     /* Tails' races; and Sonic's Ice Cap act 3, the snowboard run down the slope of Tails' race there (its SET
      * list gives no course: a 2-point route, 95% after 400 units) */
     int race = ch == 2 || (ch == 0 && lv == 8 && act == 2) ? race_of(lv, act) : -1;
@@ -726,8 +782,9 @@ static void rebuild(s32 lv, s32 act, s32 ch, u32 objlist, u32 first, u32 count) 
     }
     g_sp.total = g_sp.goal ? c : c / NOGOAL_END;
     /* a route this short is no measure of an act (no act's real route is under 1,600 units; Sonic's Lost World
-     * act 3 builds 270 from its one course object, the bar would sit at 95% at once): no bar rather than a wrong one */
-    if (!(c >= MIN_ROUTE)) return;
+     * act 3 builds 270 from its one course object, the bar would sit at 95% at once): no bar rather than a wrong one.
+     * With a known exit it is right however short (Amy's way to the hall of mirrors, some 650) */
+    if (!(c >= MIN_ROUTE) && way < 0) return;
     /* the save points' places: their route points, or (a race path, a save point on the ride) the nearest
      * point of the path */
     g_sp.ncp = ncp + nride;
@@ -782,12 +839,12 @@ static void out_route(void) {
     g_out.act = g_sp.act;
     g_out.character = g_sp.ch;
     g_out.goal = g_sp.goal;
-    g_out.ncp = g_sp.ncp;
+    g_out.ncp = g_sp.behind ? 0 : g_sp.ncp;
     g_out.npts = g_sp.npts;
     g_out.kind = g_sp.kind;
     g_out.race = g_sp.ch == 2 && g_sp.kind && !strcmp(g_sp.kind, "race path");
     g_out.route = &g_sp.pt[0].x;
-    for (u32 i = 0; i < g_sp.ncp; i++) g_out.cp[i] = g_sp.cp_at[i] / g_sp.total;
+    for (u32 i = 0; i < g_out.ncp; i++) g_out.cp[i] = g_sp.cp_at[i] / g_sp.total;
 }
 
 void stage_progress_update(void) {
@@ -901,6 +958,14 @@ void stage_progress_update(void) {
         V3 x = rdv(pl + 0x20);
         g_out.pos[0] = x.x; g_out.pos[1] = x.y; g_out.pos[2] = x.z;
         if (v_ok(x) && !(x.x == 0.0f && x.y == 0.0f && x.z == 0.0f)) {
+            V3 front;
+            if ((!g_sp.part && g_sp.came < 0 && second_part(ch, lv, act, -1) >= 0) || /* begun there: the record is new */
+                (g_sp.respawn && g_sp.part && start_pos(ch, lv, act, &front) && dist(x, front) < RESTART_NEAR)) {
+                g_sp.came = -1; /* put back to the front of the act: its first part again */
+                rebuild(lv, act, ch, objlist, first, count);
+                if (!g_sp.valid) { g_out.visible = 0; return; }
+                out_route();
+            }
             /* the player's place on the route: the nearest point near the last one (a winding course
              * passes close to its later parts); lost (far from that part): up to two save points ahead */
             f32 base = g_sp.respawn || g_sp.cur < g_sp.floor ? g_sp.floor : g_sp.cur;

@@ -15,10 +15,12 @@
 #include "core/hw/hle.h"
 #include "core/hw/mem.h"
 #include "core/natives/game_native.h" /* WCF_BUILT (walkcf), RTN_BUILT (routines) */
+#include "core/natives/trails_on.h" /* TRL_BUILT (trails) */
 #include "core/natives/game_native2.h" /* ONEPASS_BUILT (onepass) */
 #include "core/natives/matrix_leaf.h" /* ML_BUILT (leaves) */
 #include "core/whole.h" /* g_whole_on (whole) */
 #include "core/natives/ninja_native.h" /* g_draw_skip (the draw_skip line); NJD_DEFAULT, NJD_BUILT (njdraw) */
+#include "core/natives/water.h" /* WA_ALL (water) */
 #include "core/recomp.h"
 #include "core/sound/aica.h" /* g_aica_wait_note (the hardware test's swait: lines) */
 #include "core/video/drawglue.h"
@@ -398,10 +400,10 @@ void hw_config_defaults(void) {
     g_cfg.colofs_ab = 0;
     g_cfg.video = 60;
     g_cfg.fps60 = 0;
-    g_cfg.keep_speed = 0;      /* hw.h: off by default */
-    g_cfg.keep_speed_rule = 3; /* behind (core/fast/lagstep.h LAG_BEHIND) */
+    g_cfg.keep_speed = SETTINGS_ON ? KEEP_SPEED_DEFAULT : 0; /* hw.h: test builds run the game's own 2 steps */
+    g_cfg.keep_speed_rule = 4; /* clock (core/fast/lagstep.h LAG_CLOCK) */
     g_cfg.tails_follows = SETTINGS_ON ? 0 : 1; /* hw.h: the play app Off, test builds the game's */
-    g_cfg.boss_rings = 0;      /* hw.h: off by default, the game's */
+    g_cfg.boss_rings = SETTINGS_ON ? 1 : 0;    /* hw.h: the play app On, test builds the game's */
     g_cfg.skip_cutscenes = g_cfg.skip_movies = 1; /* hw.h: always 1, no key changes them */
     g_cfg.update_check = 1; /* hw.h: the play apps check at each start unless the row says Off */
     g_cfg.update_rcvbuf = 0; /* plain sockets (hw.h) */
@@ -449,17 +451,22 @@ void hw_config_defaults(void) {
     g_cfg.drawglue = 1; /* the draw glue (hw.h) */
     g_cfg.proven_waits = 1; /* the proven waits (hw.h) */
     g_cfg.trifar = -1; /* the sphere query's far triangles (hw.h): not named, so on, or as the replayed recording */
+    g_cfg.objfar = -1; /* the placed objects that are too far away (hw.h): the same */
     g_cfg.hidden_draw = -1; /* the drawing work of a step that is not drawn (hw.h): the same */
+    g_cfg.tails_once = -1; /* Tails drawn once (hw.h): the same */
+    g_cfg.water = -1; /* a sheet of water as one thing (hw.h): the same */
     g_cfg.busword = -1; /* the controller bus's list (hw.h): the same */
     g_cfg.njdraw = NJD_DEFAULT; /* the draw natives' second pass (hw.h) */
     g_cfg.njclip = NJC_DEFAULT; /* the near clip as plain code (hw.h) */
     g_cfg.offscreen = NJO_BUILT; /* what lies outside the picture is not sent (hw.h) */
+    g_cfg.unseen = -1; /* a model there is left at once (hw.h): not named, so on, or as the replayed recording */
     g_cfg.leaves = ML_BUILT; /* the matrix library's leaves (hw.h) */
     g_cfg.whole = !HWTEST;   /* the whole functions (hw.h): the game runs them, the hardware test when its run file asks */
     g_cfg.cwindex = 1;
     g_cfg.walkcf = WCF_BUILT; /* the searches in closed form (hw.h) */
     g_cfg.onepass = ONEPASS_BUILT; /* the routines answered in one go (hw.h) */
     g_cfg.routines = RTN_BUILT; /* the small routines answered with less work (hw.h) */
+    g_cfg.trails = TRL_BUILT; /* the glowing trails (hw.h) */
     g_cfg.tex_hold = 1;
     g_cfg.present = 1;
     g_cfg.present_early = 3; /* a held picture drawn before its turn (hw.h) */
@@ -471,8 +478,6 @@ void hw_config_defaults(void) {
     g_cfg.aspect = 1;
     g_cfg.disc_check = 1;
     g_cfg.stereo = 1; /* stereo 3D (hw.h): the slider decides */
-    g_cfg.stereo_strong = 0; /* Stronger 3D: off */
-    g_cfg.stereo_strong_px = PVR_S3D_STRONG_PX;
     g_cfg.stereo_force = 0;
     g_cfg.top_switch = 0;
     g_cfg.stereo_edge = 0;
@@ -796,7 +801,7 @@ static void cfg_key(const char *k, const char *v) {
         else if (!strcmp(v, "1") || !strcasecmp(v, "on") || !strcasecmp(v, "yes") || !strcasecmp(v, "true"))
             g_cfg.tails_follows = 1;
         else cfg_unknown(k, v);
-    } else if (!strcasecmp(k, "boss_rings")) { /* 0|1 (also the words), exactly: a typo keeps it off */
+    } else if (!strcasecmp(k, "boss_rings")) { /* 0|1 (also the words), exactly: a typo keeps the default */
         if (!strcmp(v, "0") || !strcasecmp(v, "off") || !strcasecmp(v, "no") || !strcasecmp(v, "false"))
             g_cfg.boss_rings = 0;
         else if (!strcmp(v, "1") || !strcasecmp(v, "on") || !strcasecmp(v, "yes") || !strcasecmp(v, "true"))
@@ -831,8 +836,9 @@ static void cfg_key(const char *k, const char *v) {
         if ((x == 0 && !strcmp(v, "0")) || (x >= 1024 && x <= 0x100000))
             g_cfg.update_rcvbuf = x, g_cfg.update_rcvbuf_given = 1;
         else cfg_unknown(k, v);
-    } else if (!strcasecmp(k, "keep_speed_rule")) { /* a test key (hw.h): behind | selective | always */
-        if (!strcasecmp(v, "behind")) g_cfg.keep_speed_rule = 3;
+    } else if (!strcasecmp(k, "keep_speed_rule")) { /* a test key (hw.h): clock | behind | selective | always */
+        if (!strcasecmp(v, "clock")) g_cfg.keep_speed_rule = 4;
+        else if (!strcasecmp(v, "behind")) g_cfg.keep_speed_rule = 3;
         else if (!strcasecmp(v, "selective")) g_cfg.keep_speed_rule = 2;
         else if (!strcasecmp(v, "always")) g_cfg.keep_speed_rule = 1;
         else cfg_unknown(k, v);
@@ -863,6 +869,8 @@ static void cfg_key(const char *k, const char *v) {
         g_cfg.onepass = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? ONEPASS_BUILT : 0;
     else if (!strcasecmp(k, "routines")) /* the same: a mask, or a word for all or none */
         g_cfg.routines = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? RTN_BUILT : 0;
+    else if (!strcasecmp(k, "trails")) /* the same: a mask, or a word for all or none */
+        g_cfg.trails = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? TRL_BUILT : 0;
     else if (!strcasecmp(k, "flush")) g_cfg.flush = x;
     else if (!strcasecmp(k, "gpu_ab")) g_cfg.gpu_ab = x;
     else if (!strcasecmp(k, "log_core")) g_cfg.log_core = x;
@@ -876,7 +884,10 @@ static void cfg_key(const char *k, const char *v) {
     else if (!strcasecmp(k, "drawglue")) g_cfg.drawglue = x;
     else if (!strcasecmp(k, "proven_waits")) g_cfg.proven_waits = x;
     else if (!strcasecmp(k, "trifar")) g_cfg.trifar = x;
+    else if (!strcasecmp(k, "objfar")) g_cfg.objfar = x;
     else if (!strcasecmp(k, "hidden_draw")) g_cfg.hidden_draw = x;
+    else if (!strcasecmp(k, "tails_once")) g_cfg.tails_once = x;
+    else if (!strcasecmp(k, "water")) g_cfg.water = !strcasecmp(v, "on") ? WA_ALL : x; /* a number is the mask */
     else if (!strcasecmp(k, "busword")) g_cfg.busword = x;
     else if (!strcasecmp(k, "njdraw")) /* a number is the mask; a word is all or nothing: on = the default bits */
         g_cfg.njdraw = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? NJD_DEFAULT : 0;
@@ -884,6 +895,7 @@ static void cfg_key(const char *k, const char *v) {
         g_cfg.njclip = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? NJC_DEFAULT : 0;
     else if (!strcasecmp(k, "offscreen")) /* the same */
         g_cfg.offscreen = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? NJO_BUILT : 0;
+    else if (!strcasecmp(k, "unseen")) g_cfg.unseen = x;
     else if (!strcasecmp(k, "leaves")) /* the same: on = every form that is built */
         g_cfg.leaves = (*v >= '0' && *v <= '9') || *v == '-' || *v == '+' ? x : x ? ML_BUILT : 0;
     else if (!strcasecmp(k, "whole")) g_cfg.whole = x;
@@ -947,19 +959,14 @@ static void cfg_key(const char *k, const char *v) {
         else cfg_unknown(k, v);
     }
     /* stereo 3D (hw.h): stereo (also settings.txt's) and the test keys; a value out of range keeps the default. The
-     * keys of the earlier 3D settings (stereo_depth, stereo_pop, stereo_look) and their test keys (stereo_flat,
-     * stereo_window, stereo_e_*) are gone: a line of them is an unknown key, named in the log and otherwise ignored */
+     * keys of the earlier 3D settings (stereo_depth, stereo_pop, stereo_look, stereo_strong) and their test keys
+     * (stereo_flat, stereo_window, stereo_e_*, stereo_strong_px) are gone: a line of them is an unknown key, named in the
+     * log and otherwise ignored */
     else if (!strcasecmp(k, "stereo")) {
         if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo = x;
         else cfg_unknown(k, v);
-    } else if (!strcasecmp(k, "stereo_strong")) { /* also settings.txt's: Stronger 3D */
-        if (!strcmp(v, "0") || !strcmp(v, "1")) g_cfg.stereo_strong = x;
-        else cfg_unknown(k, v);
-    } else if (!strcasecmp(k, "stereo_strong_px")) {
-        if (x >= PVR_S3D_STRONG_MIN && x <= PVR_S3D_STRONG_MAX) g_cfg.stereo_strong_px = x;
-        else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "stereo_force")) { /* (held to the slider's top when used: pvr_c3d.c s3d_full_px) */
-        if (x >= 0 && x <= PVR_S3D_STRONG_MAX) g_cfg.stereo_force = x;
+        if (x >= 0 && x <= 24) g_cfg.stereo_force = x;
         else cfg_unknown(k, v);
     } else if (!strcasecmp(k, "top_switch")) {
         if (!strcmp(v, "0") || (x >= 2 && x <= 3600)) g_cfg.top_switch = x;
@@ -1072,7 +1079,10 @@ static void cfg_finish(void) {
     g_cfg.drawglue = g_cfg.drawglue != 0;
     g_cfg.proven_waits = g_cfg.proven_waits != 0;
     g_cfg.trifar = g_cfg.trifar < 0 ? -1 : g_cfg.trifar != 0;
+    g_cfg.objfar = g_cfg.objfar < 0 ? -1 : g_cfg.objfar != 0;
     g_cfg.hidden_draw = g_cfg.hidden_draw < 0 ? -1 : g_cfg.hidden_draw != 0;
+    g_cfg.tails_once = g_cfg.tails_once < 0 ? -1 : g_cfg.tails_once != 0;
+    g_cfg.water = g_cfg.water < 0 ? -1 : g_cfg.water & WA_ALL;
     g_cfg.busword = g_cfg.busword < 0 ? -1 : g_cfg.busword != 0;
     if (g_cfg.njdraw < 0) g_cfg.njdraw = 0;
     g_cfg.njdraw &= NJD_BUILT; /* only the changes that are built: the log shows no bit that does nothing */
@@ -1082,6 +1092,7 @@ static void cfg_finish(void) {
     if (g_cfg.offscreen < 0) g_cfg.offscreen = 0;
     g_cfg.offscreen &= NJO_BUILT;
     g_offscreen = g_cfg.offscreen; /* the same (read at every model) */
+    g_cfg.unseen = g_cfg.unseen < 0 ? -1 : g_cfg.unseen != 0; /* (main.c decides it, with the replay's state) */
     g_nj_draw = g_cfg.njdraw; /* in force from here (read at every run of the natives; exact whichever value) */
     if (g_cfg.leaves < 0) g_cfg.leaves = 0;
     g_cfg.leaves &= ML_BUILT;
@@ -1098,6 +1109,9 @@ static void cfg_finish(void) {
     if (g_cfg.routines < 0) g_cfg.routines = 0;
     g_cfg.routines &= RTN_BUILT;
     g_routines = g_cfg.routines; /* the same; bits 2, 8, 256, 512, 1024 and those from 4096 up are read when the game first enters those routines */
+    if (g_cfg.trails < 0) g_cfg.trails = 0;
+    g_cfg.trails &= TRL_BUILT;
+    g_trails = g_cfg.trails; /* the same (read when a routine is looked up) */
     if (g_cfg.flush < 0) g_cfg.flush = 0;
     if (g_cfg.flush > 1) g_cfg.flush = 1;
     if (g_cfg.gpu_ab < 0) g_cfg.gpu_ab = 0;
@@ -1256,10 +1270,9 @@ void hw_config_log(void) {
     if (g_cfg_unknown[0]) hwlog_printf("config: unknown keys:%s\n", g_cfg_unknown);
     hwlog_printf("sys: bottom fps %d hud top scale %d%%\n", g_cfg.bottom_fps, g_cfg.hud_top_scale);
     int slider_on = 0; /* the slider's line as it is now: its low end and its top */
-    const float full = pvr_s3d_full(g_cfg.stereo_strong, g_cfg.stereo_strong_px);
-    hwlog_printf("sys: stereo %d slider %.1f..%.0f px strong %d force %d edge %d zc %d glow %d list %d redraw %d drill %d "
-                 "retry %d ssaa3d %d switch %d\n", g_cfg.stereo, (double)pvr_s3d_slider_px(PVR_S3D_SL_ON, &slider_on, full),
-                 (double)full, g_cfg.stereo_strong, g_cfg.stereo_force,
+    hwlog_printf("sys: stereo %d slider %.1f..%.0f px force %d edge %d zc %d glow %d list %d redraw %d drill %d "
+                 "retry %d ssaa3d %d switch %d\n", g_cfg.stereo, (double)pvr_s3d_slider_px(PVR_S3D_SL_ON, &slider_on),
+                 (double)pvr_s3d_slider_px(1.0f, &slider_on), g_cfg.stereo_force,
                  g_cfg.stereo_edge, g_cfg.stereo_zc, g_cfg.stereo_glow, g_cfg.stereo_list, g_cfg.stereo_redraw,
                  g_cfg.stereo_drill, g_cfg.stereo_retry, g_cfg.ssaa3d, g_cfg.top_switch);
     {   /* the look ("by scene", always) and its table (Zc per kind: stage field boss garden subgame sandhill pause
@@ -1275,7 +1288,8 @@ void hw_config_log(void) {
                      (double)l->k_zc[PVR_S3D_KIND_MENUS]);
     }
     hwlog_printf("sys: keep game speed %d rule %s\n", g_cfg.keep_speed,
-                 g_cfg.keep_speed_rule == 1 ? "always" : g_cfg.keep_speed_rule == 2 ? "selective" : "behind");
+                 g_cfg.keep_speed_rule == 1 ? "always" : g_cfg.keep_speed_rule == 2 ? "selective"
+                 : g_cfg.keep_speed_rule == 3 ? "behind" : "clock");
     hwlog_printf("sys: tails follows %d\n", g_cfg.tails_follows);
     hwlog_printf("sys: boss rings %d\n", g_cfg.boss_rings);
     hwlog_printf("sys: update check %d rcvbuf %d late page %d wait %d%s%s%s\n", g_cfg.update_check, g_cfg.update_rcvbuf,
@@ -1328,6 +1342,7 @@ void hw_config_log(void) {
                  " 8 objects staying, 16 video memory copy, 32 record scan, 64 unpacker, 128 record search, 256 polygon header,"
                  " 512 the header handed over, 1024 pairs of objects, 2048 long lines, 4096 one item of a sprite's state, 8192 a sprite"
                  " drawn, 16384 level pieces that move, 32768 lights entered many times; built %d)\n", g_routines, RTN_BUILT);
+    hwlog_printf("sys: trails %d (glowing trails: 1 their polygons, 2 the steps of Tails' own, 4 plain models; built %d)\n", g_trails, TRL_BUILT);
     hwlog_printf("sys: njdraw %d (the draw natives' second pass; bits 1 2 4 8, built %d)\n", g_nj_draw, NJD_BUILT);
     hwlog_printf("sys: njclip %d (the near clip as plain code: 1 triangles in front skipped, 2 the cutting, 4 whole strips;"
                  " built %d)\n", g_nj_clip, NJC_BUILT);

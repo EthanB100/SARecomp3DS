@@ -82,6 +82,56 @@ price to the game's own instructions, counted in every picture.
 
 None of the 40 kept pictures got dearer; the 22 in which nothing asks for that light cost the same as before.
 
+New in 0.5.2 is `trails` ([design/natives.md](design/natives.md), "The glowing trails"): what the game draws while Tails
+holds his spin attack and while Sonic charges the Light Speed Dash. `tools/yardstick.sh` holds neither move. The table
+gives the main processor's time for a picture in ms, `trails=0` and `trails=7`, in the mean of the pictures counted (one
+before the button is pressed, three to five while it is held). This table is no measurement: it is the same count and
+formula as above, times 0.87, by which logs of play were lower than that count so far. What a console measured is below.
+
+| Place | Before the button | Held, `trails=0` | Held, `trails=7` |
+|---|---|---|---|
+| Tails, Windy Valley, the attack held | 27.2 | 33.0 | 29.9 |
+| Tails, Chaos 4, the attack held | 23.1 | 29.5 | 26.4 |
+| Sonic, Windy Valley 1, the lights gather (the picture with most) | 21.9 | 28.7 (33.1) | 23.7 (24.9) |
+| Sonic, Windy Valley 1, charged | 21.9 | 26.6 | 23.5 |
+| Sonic, Speed Highway 1, the lights gather (the picture with most) | 10.1 | 16.1 (21.0) | 11.6 (13.4) |
+| Sonic, Speed Highway 1, charged | 10.1 | 15.0 | 11.8 |
+
+Of it the two calls (`trails=1`) save 2.2 ms while Tails holds the attack and 3.2 in the mean while the lights gather,
+the steps of Tails' trails 0.9, and the simple models round Sonic 3.1 once they stand there.
+
+Of 330 kept pictures of all characters' places 16 ask for one of these routines at all. In four of them it saves 0.6 to
+4.9 ms, in eleven it changes less than 0.1, and one of Speed Highway 2 becomes 0.2 dearer: it draws 46 simple models
+with light, which are looked at and left to the game.
+
+The other four changes of 0.5.2 are `objfar`, `tails_once`, `unseen` and `water` ([CONFIG.md](CONFIG.md)). All five were
+measured on a New 3DS XL on 28 December 2026, with a test version of 0.5.2 (`39a67d55`) and a recording made for them
+(18,550 fields, "Tails follows Sonic" Off, flat pictures at 800 dots). It ran three times: as the game ships, with the
+five off, and with the switches mixed from picture to picture (`keymix=1`). In the first run all 41 checkpoints were equal
+to the PC's, in the other two sound RAM was, which is all that can be compared there. The main processor's time for a
+picture in ms:
+
+| Place | Pictures | The five off | On | Saved | Longer than 33.3 ms, off and on | Graphics chip, off and on |
+|---|---|---|---|---|---|---|
+| Chaos 4, Tails | 744 | 36.3 | 29.6 | 6.7 | 74%, 17% | 16.4, 13.9 |
+| Windy Valley 3, Tails | 635 | 28.0 | 22.0 | 5.9 | 28%, 15% | 12.2, 10.0 |
+| Windy Valley 3, Tails, the attack held | 279 | 46.7 | 37.8 | 8.9 | 100%, 100% | 15.7, 13.5 |
+| Chaos 4, Sonic | 642 | 30.5 | 27.5 | 3.0 | 29%, 6% | 13.8, 14.1 |
+| Sky Deck 3, Sonic | 595 | 32.0 | 28.8 | 3.2 | 48%, 29% | 13.1, 13.1 |
+| Sky Deck 3, Sonic, the dash charged | 350 | 24.9 | 20.7 | 4.2 | 3%, 0% | 8.4, 8.4 |
+| Twinkle Park 2, Amy | 609 | 29.3 | 28.5 | 0.8 | 19%, 15% | 13.0, 13.0 |
+| Hot Shelter 3, Gamma | 551 | 36.2 | 34.4 | 1.8 | 70%, 58% | 14.0, 14.1 |
+
+The range of a saving is 0.1 to 0.6 ms (95%). In the mixed run `trails` saved 4.1 ms a picture while Tails held the attack
+and 3.7 while Sonic charged the dash; in the mean of the eight rows `trails` saved 1.2, `unseen` 1.1, `tails_once` 0.6,
+`objfar` 0.4 and `water` 0.3 (1.4 against Chaos 4 as Tails). A mixed run shows only a part of what `unseen`, `tails_once`,
+`water` and `objfar` save ([CONSOLE_TESTING.md](CONSOLE_TESTING.md), "The measuring key keymix"), so their figures do not add
+up to the table's.
+
+One person's play on the same console, slider down, "Keep game speed" Off, a test version of 0.5.1 (2026-12-26) and that of
+0.5.2, in pictures a second and the share of seconds at full speed: Chaos 4 as Tails 25.4 and 29.4, 4% and 76% (68 and 107
+seconds); Sky Deck 3 as Sonic 28.5 and 29.2, 66% and 82% (130 and 90 seconds). These are single plays.
+
 ## What a speed change must keep
 
 Given the same button presses, the game must play out the same way, glitches included, so that no player can tell the
@@ -90,8 +140,9 @@ the GPU) is not a goal in itself, but the game can depend on it, and that is why
 every line of [TESTING.md](TESTING.md) identical can't change the game.
 
 Every speed change runs the checks its kind of change needs ([TESTING.md](TESTING.md), "Which checks a change needs").
-A change a player could see or feel, such as a skipped picture or a changed timing, ships as an option that is off by
-default.
+A change a player could see or feel, such as a skipped picture or a changed timing, ships as an option. As a rule it is
+off by default; the maintainer decided otherwise for two: Keep game speed is On since 0.5.2, and Tails does not follow
+Sonic unless the player turns that on.
 
 ## The fps numbers
 

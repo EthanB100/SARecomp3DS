@@ -2,13 +2,14 @@
 # The checks that need no game data (tests/*_check.c): each is built with the host clang and run, and prints one
 # OK or FAIL line. They need no disc, no RAM snapshot and no generated code, so a fresh clone can run them.
 # usage: tests/run.sh [-j N] [CHECK...]    CHECK: audio_limit ftrc ta_strips ta_stripjob ta_stripidx texpg tex16 yuv_tex warp
-#                                   mpeg_avg mpeg_idct settings padlatch lagpolicy sections njdraw texstrips njcw nearclip offscreen njlt ltclamp
-#                                   onepass onepass_draw smallmodel onepass_arc routines native_lookup pieces lights longline sceneskip aica_quiet stream_mute
+#                                   mpeg_avg mpeg_idct settings padlatch lagpolicy sections progress njdraw texstrips njcw nearclip offscreen unseen unseenmask njlt ltclamp
+#                                   onepass onepass_draw smallmodel onepass_arc routines trails native_lookup pieces lights longline objfar tailsonce sceneskip aica_quiet stream_mute
 #                                   hudfit hudtop hud_once bar_icon picflat mipmake mipmake_run froggy arm7_decode vmu_close vmu_copy vmu_open vmu_sd gates_crash proven_wait state_hash
 #                                   place_names s3d s3d_menu s3d_cut s3d_look s3d_gpu ta_cull s3d_cutloop s3d_src s3d_plan topcmd
 #                                   badge_fit trifar matrix_leaf arm_builds order_tools update_verify update_check update_keys
 #                                   update_install update_download update_state update_page bottom_bg bottom_dark boot_refusal
 #                                   disc_wording check_public_key hwlog keymix keymix_tool keymix_price keymix_log gd snapcopy
+#                                   lagclock
 #                                   fbvram hidden_table vsh_corner tnear layers backdrop ofs_rgb early_pic objbuild code_order audio_dsp audio_quiet gpu_wait update_late flash mono
 #                                   mono_wired maple update_again earlydepth pins_from_trace build_scripts covrun whole_plants
 #                                   movie_worker first_start log_full disc_whole
@@ -48,11 +49,12 @@ fi
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) LM= LT= ;; *) LM=-lm LT=-pthread ;; esac   # Windows' C runtime has the maths and the threads
 B=build/tests
 mkdir -p "$B" || exit 1
-ALL="audio_limit ftrc ta_strips ta_stripjob ta_stripidx texpg tex16 yuv_tex warp mpeg_avg mpeg_idct settings padlatch lagpolicy sections njdraw texstrips njcw"
-ALL="$ALL nearclip offscreen njlt ltclamp onepass onepass_draw smallmodel onepass_arc routines native_lookup pieces lights longline sceneskip aica_quiet stream_mute hudfit hudtop hud_once bar_icon picflat mipmake mipmake_run froggy"
+ALL="audio_limit ftrc ta_strips ta_stripjob ta_stripidx texpg tex16 yuv_tex warp mpeg_avg mpeg_idct settings padlatch lagpolicy sections progress njdraw texstrips njcw"
+ALL="$ALL nearclip offscreen unseen unseenmask njlt ltclamp onepass onepass_draw smallmodel onepass_arc routines trails native_lookup pieces lights longline objfar tailsonce sceneskip aica_quiet stream_mute hudfit hudtop hud_once bar_icon picflat mipmake mipmake_run froggy"
 ALL="$ALL arm7_decode vmu_close vmu_copy vmu_open vmu_sd gates_crash proven_wait state_hash place_names s3d s3d_menu s3d_cut s3d_look s3d_gpu ta_cull s3d_cutloop s3d_src"
 ALL="$ALL s3d_plan topcmd badge_fit trifar matrix_leaf arm_builds order_tools update_verify update_check update_keys update_install update_download update_state update_page"
 ALL="$ALL bottom_bg bottom_dark boot_refusal disc_wording check_public_key hwlog keymix keymix_tool keymix_price keymix_log gd snapcopy fbvram"
+ALL="$ALL lagclock"
 ALL="$ALL hidden_table vsh_corner tnear layers backdrop ofs_rgb early_pic objbuild code_order audio_dsp audio_quiet gpu_wait update_late flash mono mono_wired maple update_again earlydepth pins_from_trace"
 ALL="$ALL build_scripts covrun whole_plants movie_worker first_start log_full disc_whole"
 FAILS=0
@@ -282,7 +284,8 @@ check() {
     log_full)
         # the session log with a card that takes nothing (source/platform/3ds/hwlog.c down to its boot probe, main.c's
         # log_takes) on a model of the console: the game never stands for it, the card is asked once a second, START goes on;
-        # then four copies without a part of it must fail. And main.c asks log_takes at its four places
+        # then four copies without a part of it must fail. And main.c asks log_takes at its five places
+        # (two of them are Keep game speed's: the older rules' and the clock's)
         lf() { # SUFFIX SED: the log writer and main.c's function with SED run over both
             x=$1
             mkdir -p "$B/log_full_frag$x"
@@ -297,7 +300,7 @@ check() {
         lf "" "" || { result $1 1 "does not build ($B/log_full.cut.txt, $B/log_full.build.txt)"; return; }
         run log_full
         bad=$RC; detail=$(echo "$LAST" | sed 's/^log_full: //')
-        [ $(grep -c 'log_takes(' source/platform/3ds/main.c) = 5 ] || { bad=1; echo "  log_full: main.c does not ask log_takes at its four places"; }
+        [ $(grep -c 'log_takes(' source/platform/3ds/main.c) = 6 ] || { bad=1; echo "  log_full: main.c does not ask log_takes at its five places"; }
         for m in 'every-field:s/^    if (refused_now() \&\& !g_wr_quit) return 0;//' 'waits:s/g_wr_stuck || refused ||/g_wr_stuck ||/' \
                  'every-line:s/^    if (!g_async \&\& mode != FL_ALL \&\& refused_now()) return;//' 'no-room:s/return !g_cfg.record || /return /'; do
             if lf "_${m%%:*}" "${m#*:}"; then
@@ -481,11 +484,31 @@ check() {
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run yuv_tex; result $1 $RC "$LAST" ;;
     warp)
-        cc warp -std=c11 -D_CRT_SECURE_NO_WARNINGS -Isource tests/warp_check.c source/core/game/warp.c \
-            source/core/game/sawarp.c source/core/game/scene.c source/core/game/warp_targets.c \
-            source/core/game/warp_doors.c source/core/game/sceneskip.c source/core/game/sceneskip_table.c \
-            source/core/game/replog.c || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
-        run warp; result $1 $RC "$LAST" ;;
+        # the warp machine (source/core/game/warp.c); then copies of it with a fault in a warp to a place inside an act:
+        # the start not put back, put back too late, the wrong act, "already there" too early, no place in a recording
+        wrp() { # SUFFIX WARP.C
+            cc warp$1 -std=c11 -D_CRT_SECURE_NO_WARNINGS -Isource tests/warp_check.c "$2" \
+                source/core/game/sawarp.c source/core/game/scene.c source/core/game/warp_targets.c \
+                source/core/game/warp_doors.c source/core/game/sceneskip.c source/core/game/sceneskip_table.c \
+                source/core/game/replog.c
+        }
+        wrp "" source/core/game/warp.c || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run warp
+        bad=$RC; detail=$LAST; faults=0
+        for x in 's|if (!there \&\& !W.pl.going) place_back();||' \
+            's|if (!there \&\& !W.pl.going) place_back();|if (!W.pl.going) place_back();|' \
+            's|if (W.state != WARP_REQUESTED .. W.routing) W.pl.going = 0;||' 's|W.place ? W.place->in : W.act|W.act|' \
+            's|(!p .. p->in == cact)|1|' 's|row_here(ch, clv, cact) == act|cact == (u32)act|' \
+            's|, strstr(v, " place") != NULL)|, 1)|' 's|, strstr(v, " place") != NULL)|, 0)|' \
+            's|if (W.place \&\& !W.routing) place_set(s);|if (W.place) place_set(s);|'; do
+            faults=$((faults + 1))
+            sed "$x" source/core/game/warp.c > "$B/warp_plant.c"
+            cmp -s source/core/game/warp.c "$B/warp_plant.c" && { bad=1; echo "  warp: nothing to replace for $x"; }
+            if wrp _plant "$B/warp_plant.c"; then
+                run warp_plant; [ $RC = 1 ] || { bad=1; echo "  warp: the copy with $x passed"; }
+            else bad=1; echo "  warp: the copy with $x does not build"; fi
+        done
+        result warp $bad "$detail; $faults copies with a fault fail" ;;
     mpeg_avg)
         cc mpeg_avg -std=c11 -Isource tests/mpeg_avg_check.c ||
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
@@ -525,9 +548,10 @@ check() {
         cc s3d -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/s3d_check.c $LM || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run s3d; result $1 $RC "$LAST" ;;
     s3d_menu)
-        # the depth layers of the game's menus (source/core/video/pvr_s3d_menu.h, pvr_s3d.h) on made up pages, then the
-        # renderer's own loop for an eye (pvr_c3d.c, cut out) read back by a model of the chip; then copies with one
-        # fault each, which must fail: the rule's, the places', the loop's
+        # which page of the game's menus has depth and its layers (source/core/video/pvr_s3d_menu.h, pvr_s3d.h) on made up
+        # pages, the game's state (pvr_s3d_post.h) in a made up RAM, then the renderer's own loop for an eye (pvr_c3d.c,
+        # cut out) read back by a model of the chip; then copies with one fault each, which must fail: the rule's, the
+        # state's, the places', the loop's
         set -- $1 -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS
         cc "$@" -Isource tests/s3d_menu_check.c $LM || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run s3d_menu; bad=$RC; detail=$LAST; faults=0; shift
@@ -548,13 +572,23 @@ check() {
                  'water:s/mesh ? PVR_S3D_M_MESH ://' 'alone:s/ || (e - t == 1 \&\& z > PVR_S3D_M_ZPAGE)//' \
                  'all-of-it:s/k < (e - t) \* 3 \&\& flat; k++/k < 3 \&\& flat; k++/' 'near:s/if (z >= PVR_S3D_Z_NEAR \&\&/if (z >= 1e9f \&\&/' \
                  'widened:s/^\( *vec\[c\]\[3\] = \).*/\1 0.0f;/' 'dots:s/ \* 400\.0f \/ topw;/;/' \
-                 'order:s/MT_PAGE 0\.[0-9]*f/MT_PAGE 0.50f/' 'round:s/M_ZC 15\.0f/M_ZC 5.0f/' 'front:s/PVR_S3D_MT_WIN 0\./PVR_S3D_MT_WIN -0./' 'too-wide:s/\.wide \* t \* s/.wide * t * 1.2f * s/'; do
+                 'order:s/MT_PAGE 0\.[0-9]*f/MT_PAGE 0.50f/' 'round:s/M_ZC 15\.0f/M_ZC 5.0f/' 'front:s/PVR_S3D_MT_WIN 0\./PVR_S3D_MT_WIN -0./' 'too-wide:s/\.wide \* s/.wide * 1.2f * s/' \
+                 'all-pages:s/if (!(sel->z > 0\.0f)) {/if (0) {/' 'no-page:s/if (!(sel->z > 0\.0f)) {/if (1) {/' 'only:s/^    pvr_s3d_menu_only(sel, .*;$//' \
+                 'next-page:s/M_APART 500\.0f/M_APART 1100.0f/' 'own-pieces:s/M_APART 500\.0f/M_APART 9.0f/' 'farther:s/ && z \* (sel->z - PVR_S3D_M_APART) < 1\.0f//' \
+                 'nearer:s/z \* (sel->z + PVR_S3D_M_APART) > 1\.0f && //' 'ghost:s/if (!there || !own)/if (!own)/' 'windows:s/? sel->win :/? 1 :/' 'no-window:s/? sel->win :/? 0 :/' \
+                 'model-there:s/ && c != PVR_S3D_M_MODEL && c != PVR_S3D_M_MODEL2 && pvr_s3d_menu_sel(sel, v\[t \* 3\]\.z);/;/' \
+                 'large-figure:s/ || \*c == PVR_S3D_M_MODEL2 ? 1/ ? 1/' 'open-only:s/ && last != PVR_S3D_PAGE_SEL) return/) return/' \
+                 'last-only:s/if (open != PVR_S3D_PAGE_SEL && last/if (last/' 'any-page:s/if (open != PVR_S3D_PAGE_SEL && .*$//' 'fading-window:s/sel\.win = open == PVR_S3D_PAGE_SEL && /sel.win = /' \
+                 'early-window:s/sel\.win = open == PVR_S3D_PAGE_SEL && .*/sel.win = open == PVR_S3D_PAGE_SEL;/' 'any-distance:s/if (!(z > 2\.0f \* PVR_S3D_M_APART && z < 1e6f)) return sel;//' \
+                 'no-task:s/if (((t & 0x1FFFFFFFu) >> 24) != 0x0Cu || (t & 3u)) return 0;//' 'no-data:s/return ((d & 0x1FFFFFFFu) >> 24) != 0x0Cu || (d & 3u) ? 0 : d;/return d;/'; do
             x=s3d_menu_no-${m%%:*}; faults=$((faults + 1))
             mkdir -p "$B/$x/core/video"
-            for h in pvr_s3d.h pvr_s3d_menu.h; do sed "${m#*:}" source/core/video/$h > "$B/$x/core/video/$h"; done
-            if cmp -s source/core/video/pvr_s3d.h "$B/$x/core/video/pvr_s3d.h" && cmp -s source/core/video/pvr_s3d_menu.h "$B/$x/core/video/pvr_s3d_menu.h"; then
-                bad=1; echo "  s3d_menu: the fault ${m%%:*} is in neither header"; continue
-            fi
+            same=1
+            for h in pvr_s3d.h pvr_s3d_menu.h pvr_s3d_post.h; do
+                sed "${m#*:}" source/core/video/$h > "$B/$x/core/video/$h"
+                cmp -s source/core/video/$h "$B/$x/core/video/$h" || same=0
+            done
+            [ $same = 0 ] || { bad=1; echo "  s3d_menu: the fault ${m%%:*} is in no header"; continue; }
             cc $x "$@" "-I$B/$x" -Isource tests/s3d_menu_check.c $LM || { bad=1; echo "  s3d_menu: the copy with the fault ${m%%:*} does not build ($B/$x.build.txt)"; continue; }
             run $x; [ $RC = 1 ] || { bad=1; echo "  s3d_menu: the fault ${m%%:*} is not found"; }
         done
@@ -922,13 +956,95 @@ EOF
         cc lagpolicy -std=c11 -Wall -ffp-contract=off -DLAGSTEP_POLICY_ONLY -Isource tests/lagpolicy_check.c \
             source/core/fast/lagstep.c || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run lagpolicy; result $1 $RC "$LAST" ;;
+    lagclock)
+        # its rule since 0.5.2: the account of mode 4 on a simulated console and screen, the vsync countdown, a replay's
+        # lines (lagstep.c, lagclock_sim.h, replog.c); then copies with a fault in the account or in the screen, each of
+        # which must be found
+        lc() { # SUFFIX SED: the account and the simulated console with SED run over both
+            mkdir -p "$B/lagclock_frag$1" &&
+            sed "$2" source/core/fast/lagstep.c > "$B/lagclock_frag$1/lagstep.c" &&
+            sed "$2" tests/lagclock_sim.h > "$B/lagclock_frag$1/lagclock_sim.h" &&
+            cp tests/lagclock_check.c "$B/lagclock_frag$1/lagclock_check.c" &&
+            cc lagclock$1 -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -DLAGSTEP_POLICY_ONLY -Isource \
+                "$B/lagclock_frag$1/lagclock_check.c" "$B/lagclock_frag$1/lagstep.c" source/core/game/replog.c $LM
+        }
+        lc "" "" || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run lagclock
+        bad=$RC; detail=$LAST; faults=0
+        CLR='/^void lagstep_clock_clear/,/^}/'
+        for m in "never-cleared:$CLR{/k->owed = /d;/k->left = /d;/k->want = /d;}" "no-rest-after-a-clear:$CLR{/k->settle = /d;}" \
+                 'no-rest:s/if (k->settle) {/if (0) {/' 'no-scenes:s/if (scene != k->scene) {/if (0) {/' \
+                 'no-loads:s/++k->idle > LAGC_NOPIC/0/' 'not-off:s/if (k->off || !play ||/if (!play ||/' \
+                 'no-play:s/if (k->off || !play ||/if (k->off ||/' 'two-fields-always:s/third ? 3u : 2u/2u/' \
+                 'three-fields-always:s/third ? 3u : 2u/3u/' 'wish-stays:/nothing is wished \*\/$/d' \
+                 'counted-twice:/^    k->pic = 0;$/d' 'a-hitch-in-full:s/{ d = most; k->hitches++; }/k->hitches++;/' \
+                 'a-hitch-for-nothing:s/{ d = most; k->hitches++; }/{ d = 0; k->hitches++; }/' 'below-nothing:s/d < 0 ? 0 : d > field/d > field/' \
+                 'no-cap:s/d > field \* LAGC_CAP ? field \* LAGC_CAP : d;/d;/' 'any-debt:s/k->owed >= field;/k->owed > 0;/' \
+                 'half-a-step:s/k->owed >= field;/k->owed >= field \/ 2;/' 'a-step-and-a-half:s/k->owed >= field;/k->owed >= field * 3 \/ 2;/' \
+                 'clock-fast:s/spent - field;/spent - field + field \/ 50;/' 'clock-slow:s/spent - field;/spent - field - field \/ 50;/' \
+                 'screen-late:s/s->now + SIM_START)/s->now + heavy)/'; do
+            faults=$((faults + 1)); x=_${m%%:*}
+            if lc $x "${m#*:}"; then
+                cmp -s source/core/fast/lagstep.c "$B/lagclock_frag$x/lagstep.c" && cmp -s tests/lagclock_sim.h "$B/lagclock_frag$x/lagclock_sim.h" &&
+                    { bad=1; echo "  lagclock: nothing to replace for the fault '${x#_}'"; }
+                run lagclock$x
+                [ $RC = 1 ] || { bad=1; echo "  lagclock: the copy with the fault '${x#_}' passed or did not run"; }
+            else bad=1; echo "  lagclock: the copy with the fault '${x#_}' does not build"; fi
+        done
+        result $1 $bad "$detail; the $faults copies with a fault fail" ;;
     sections)
-        # the Menu's place names: sections numbered per character (source/core/game/warp_targets.c); the
-        # bottom screen's area names (source/core/game/place_names.c)
-        cc sections -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/sections_check.c \
-            source/core/game/warp_targets.c source/core/game/scene.c source/core/game/place_names.c \
-            || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
-        run sections; result $1 $RC "$LAST" ;;
+        # the Menu's place names: sections numbered per character in played order (source/core/game/warp_targets.c);
+        # the bottom screen's area names (source/core/game/place_names.c); then copies of warp_targets.c with a wrong
+        # start, a wrong way, a missing way, the numbers or the list in act order again: each must fail
+        secs() { # SUFFIX WARP_TARGETS.C [FLAG]
+            cc sections$1 -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS $3 -Isource tests/sections_check.c "$2" \
+                source/core/game/scene.c source/core/game/place_names.c
+        }
+        secs "" source/core/game/warp_targets.c || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run sections
+        bad=$RC; detail=$LAST; faults=0
+        for x in 's|/\* Amy \*/ {-1, -1, -1, 1,|/* Amy */ {-1, -1, -1, 2,|' 's|{9, 0, 2, S}, {9, 0, 3, S},|{9, 0, 1, S}, {9, 0, 2, S}, {9, 0, 3, S},|' \
+            's|{9, 2, 1, S}, {9, 3, 1, S},||' 's|{3, 1, 2, A}, {3, 2, 1, A},||' 's|{12, 0, 1, A},|{12, 0, 1, B},|' \
+            's|(k ? k : t->cat == WT_ACTION ? 15 : 0)|0|'; do
+            faults=$((faults + 1))
+            sed "$x" source/core/game/warp_targets.c > "$B/sections_plant.c"
+            cmp -s source/core/game/warp_targets.c "$B/sections_plant.c" && { bad=1; echo "  sections: nothing to replace for $x"; }
+            if secs _plant "$B/sections_plant.c"; then
+                run sections_plant; [ $RC = 1 ] || { bad=1; echo "  sections: the copy with $x passed"; }
+            else bad=1; echo "  sections: the copy with $x does not build"; fi
+        done
+        # the one line that takes Amy's castle after the hall out of the Menu again
+        sed 's/{3, 1 | WT_AGAIN, WT_ACTION, A,/{3, 1 | WT_AGAIN, WT_ACTION, 0,/' source/core/game/warp_targets.c > "$B/sections_off.c"
+        if cmp -s source/core/game/warp_targets.c "$B/sections_off.c" || ! secs _off "$B/sections_off.c" -DAGAIN_OFF=1; then
+            bad=1; echo "  sections: the table without Amy's third Twinkle Park does not build"
+        else run sections_off; [ $RC = 0 ] || { bad=1; echo "  sections: without Amy's third Twinkle Park: $LAST"; }; fi
+        result sections $bad "$detail; $faults copies with a fault fail; Amy's Twinkle Park 3 off by its one line: the same checks" ;;
+    progress)
+        # the stage progress bar's route on made-up stages (source/core/game/bottom_info.c): at its start when a character
+        # comes into a section and full at his own goal, Amy's two parts of Twinkle Park 1 included; no save points that lie
+        # behind him in the tunnel to Ice Cap 3; the copies with a fault must fail
+        prog() { # SUFFIX BOTTOM_INFO.C
+            cc progress$1 -std=c11 -Wall -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/progress_check.c "$2" \
+                source/core/game/place_names.c source/core/game/scene.c source/core/game/warp_targets.c source/core/hw/prs.c $LM
+        }
+        prog "" source/core/game/bottom_info.c || { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run progress
+        bad=$RC; detail=$LAST; faults=0
+        for x in 's|{3, 1, 2, 5, 1, |{3, 1, 2, 5, 0, |' 's| \&\& k_exit\[i\].ch == ch||' 's|fn == SA_FN_SCENE_CHANGER ? 4|0 ? 4|' \
+            's|(ch == 6 \&\& gamma_goal(nm))|0|' 's|rd16(e + 6) >> 8 == (u32)lv|1|' 's|MIN_ROUTE) \&\& way < 0|MIN_ROUTE)|' \
+            's|if (first_part \&\& g_kind\[t\] != 4) continue;||' \
+            's/g_sp.respawn \&\& g_sp.part \&\&/0 \&\&/' 's/rd16(SA_V_RESTART) != (u32)(lv << 8 | act)/(s32)rd8(SA_V_RESTART + 1) != lv || (s32)rd8(SA_V_RESTART + 2) != act/' \
+            's/if (from >= 0) return back;/return back;/' 's/if (from >= 0) return back;/return from >= 0 ? back : -1;/' \
+            's/(!g_sp.part \&\& g_sp.came < 0 \&\& second_part(ch, lv, act, -1) >= 0) ||/0 ||/' 's/g_sp.behind ? 0 : //' \
+            's/g_out.ncp = g_sp.behind ? 0 :/g_out.ncp = g_sp.part ? 0 :/'; do
+            faults=$((faults + 1))
+            sed "$x" source/core/game/bottom_info.c > "$B/progress_plant.c"
+            cmp -s source/core/game/bottom_info.c "$B/progress_plant.c" && { bad=1; echo "  progress: nothing to replace for $x"; }
+            if prog _plant "$B/progress_plant.c"; then
+                run progress_plant; [ $RC = 1 ] || { bad=1; echo "  progress: the copy with $x passed"; }
+            else bad=1; echo "  progress: the copy with $x does not build"; fi
+        done
+        result progress $bad "$detail; $faults copies with a fault fail" ;;
     place_names)
         # the bottom screen's area names are unmistakable: none could be read as another place
         # (source/core/game/place_names.c against every level and field name), pinned to the owner's three rows
@@ -1050,6 +1166,36 @@ EOF
                 { bad=1; echo "  offscreen: planted fault $p not found"; }
         done
         result offscreen $bad "$detail; planted faults 50-53, 57-59 and 61-68 found" ;;
+    unseen)
+        # a model outside the picture left at once (source/core/natives/unseen.h): forged models at the picture's edges, drawn
+        # whole by the real stages, then with the runner's check, then left; every word but what the game makes anew before
+        # it reads it, all of RAM of every 32nd; then each planted fault
+        cc unseen -std=gnu11 -w -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/unseen_check.c \
+            source/core/natives/ninja_native.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run unseen 200000
+        bad=$RC; detail=$LAST
+        for p in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+            "$B/unseen.exe" 40000 1 $p > "$B/unseen_plant$p.txt" 2>&1 ||
+                { bad=1; echo "  unseen: planted fault $p not found"; }
+        done
+        result unseen $bad "$detail; 16 planted faults found" ;;
+    unseenmask)
+        # what the PC runner's state lines leave out for the rules that leave work out (platform/host/unseenmask.c): one word of
+        # memory or of the CPU with two values, seen exactly when a plain model says so; then each end of a range one step off
+        cc unseenmask -std=gnu11 -Wall -Wextra -D_CRT_SECURE_NO_WARNINGS -Isource tests/unseenmask_check.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run unseenmask 100000
+        bad=$RC; detail=${LAST#unseenmask: }; k=0
+        for p in BLOCK=0x892664u BLOCK=0x89265Cu BLOCK_END=0x89275Cu BLOCK_END=0x892764u WALK=0x8C664A32u WALK=0x8C664A2Eu \
+            WALK_END=0x8C664A50u WALK_END=0x8C664A54u DEAD=0x00F138u DEAD=0x00F130u DEAD_END=0x00F1CCu DEAD_END=0x00F1D4u \
+            HEADS=0x02D544u HEADS=0x02D53Cu HEADS_END=0x02D95Cu HEADS_END=0x02D964u POOL=0x6BB004u POOL=0x6BAFFCu \
+            POOL_END=0x73EFFCu POOL_END=0x73F004u DEEP=0x00B004u DEEP=0x00AFFCu DEEP_END=0x00C3FCu DEEP_END=0x00C404u; do
+            "$CL" -O2 -std=gnu11 -w -D_CRT_SECURE_NO_WARNINGS -Isource -D$p tests/unseenmask_check.c -o "$B/unseenmask_plant.exe" $LM > "$B/unseenmask_plant.build.txt" 2>&1 &&
+                { "$B/unseenmask_plant.exe" 20000 > "$B/unseenmask_plant.txt" 2>&1; [ $? = 1 ]; } && k=$((k + 1)) ||
+                { bad=1; echo "  unseenmask: the planted range $p not found"; }
+        done
+        result unseenmask $bad "$detail; $k ranges one step off found" ;;
     njlt)
         # the draw natives' second pass, the lighting's clamp in integer (NJD_LTCLAMP): the lighting on forged states
         # with the bit off and on; then each planted fault
@@ -1132,6 +1278,19 @@ EOF
                 { bad=1; echo "  routines: planted fault $p not found"; }
         done
         result routines $bad "$detail; 70 planted faults found" ;;
+    trails)
+        # the glowing trails (source/core/natives/trails.h): forged polygons, triangles, steps of Tails' trails and simple models against models
+        # of the game's code (its head comment lists the kinds of case), then the planted faults, each of which must be found
+        cc trails -std=gnu11 -w -ffp-contract=off -D_CRT_SECURE_NO_WARNINGS -Isource tests/trails_check.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run trails 80000
+        bad=$RC; detail=$LAST; p=1
+        while [ $p -le 33 ]; do
+            "$B/trails.exe" 20000 7 $p > "$B/trails_plant$p.txt" 2>&1 ||
+                { bad=1; echo "  trails: planted fault $p not found"; }
+            p=$((p + 1))
+        done
+        result trails $bad "$detail; 33 planted faults found" ;;
     native_lookup)
         # which routine the lookup of source/core/natives/game_native.c gives out: every value of its switches, each byte of
         # the code behind them changed once, the doors of a mixed run; then each planted fault must be found
@@ -1139,11 +1298,11 @@ EOF
             { result $1 1 "does not build ($B/$1.build.txt)"; return; }
         run native_lookup
         bad=$RC; detail=$LAST
-        for p in 1 2 3 4 5 6 7 8; do
+        for p in 1 2 3 4 5 6 7 8 9; do
             "$B/native_lookup.exe" $p > "$B/native_lookup_plant$p.txt" 2>&1 ||
                 { bad=1; echo "  native_lookup: planted fault $p not found"; }
         done
-        result native_lookup $bad "$detail; planted faults 1-8 found" ;;
+        result native_lookup $bad "$detail; planted faults 1-9 found" ;;
     pieces)
         # the level's moving pieces made into collision triangles in one go (source/core/natives/pieces.h): forged calls
         # against a model of the game's code, every cell met, then the planted faults (101 to 120)
@@ -1180,6 +1339,31 @@ EOF
             "$B/longline.exe" 4000 7 $p > "$B/longline_plant$p.txt" 2>&1 || { bad=1; echo "  longline: planted fault $p not found"; }
         done
         result longline $bad "$detail; 5 planted faults found" ;;
+    objfar)
+        # the placed objects that are too far away (source/core/natives/objfar.c): forged stages with their list routines, players
+        # who walk, jump and are nowhere, the search in every step against a test of the whole list; then the planted faults
+        cc objfar -std=gnu11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/objfar_check.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run objfar 400000
+        bad=$RC; detail=$LAST; p=1
+        while [ $p -le 13 ]; do
+            "$B/objfar.exe" 200000 1 $p > "$B/objfar_plant$p.txt" 2>&1 || { bad=1; echo "  objfar: planted fault $p not found"; }
+            p=$((p + 1))
+        done
+        result objfar $bad "$detail; 13 planted faults found" ;;
+    tailsonce)
+        # Tails drawn once (source/core/natives/tailsonce.c): forged pictures of drawings and models, left out exactly where the
+        # rule says; then each planted fault must be found
+        cc tailsonce -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/tailsonce_check.c $LM ||
+            { result $1 1 "does not build ($B/$1.build.txt)"; return; }
+        run tailsonce 200000
+        bad=$RC; detail=$LAST; p=1
+        while [ $p -le 9 ]; do
+            "$B/tailsonce.exe" 200000 1 $p > "$B/tailsonce_plant$p.txt" 2>&1 ||
+                { bad=1; echo "  tailsonce: planted fault $p not found"; }
+            p=$((p + 1))
+        done
+        result tailsonce $bad "$detail; 9 planted faults found" ;;
     sceneskip)
         # the scene skip and its replay (source/core/game/sceneskip.c, replog.c) on a fake RAM, a table of its own
         cc sceneskip -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/sceneskip_check.c \

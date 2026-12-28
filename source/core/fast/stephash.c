@@ -53,7 +53,9 @@ static const StepRegion k_regions[] = {
     {"libdata",     0x8C674000u, 0x8C67BC00u, MASK_IN,    "library constant data"},
     {"lib_bss_a",   0x8C67BC00u, 0x8C6B6400u, MASK_OUT,   "Kamui/ADX data, disc buffers, gdFs state, handles and the SONICAD table, sound and memcpy'd library work"},
     {"bss",         0x8C6B6400u, 0x8C740000u, MASK_IN,    "game BSS"},
-    {"bss_lvl",     0x8C740000u, 0x8C754C00u, MASK_IN,    "game BSS: level and act 8C7492FA, level state 8C7492F4, lives 8C752B20, step total 8C752B28, video flag 8C754B44"},
+    {"bss_c2",      0x8C740000u, 0x8C749060u, MASK_IN,    "game BSS"},
+    {"flat_lists",  0x8C749060u, 0x8C749068u, MASK_OUT,   "two places in the picture's list that the game's routines for flat pieces keep (0x8C042000-0x8C042CFF): draw state"},
+    {"bss_lvl",     0x8C749068u, 0x8C754C00u, MASK_IN,    "game BSS: level and act 8C7492FA, level state 8C7492F4, lives 8C752B20, step total 8C752B28, video flag 8C754B44"},
     {"vsync_state", 0x8C754C00u, 0x8C754E00u, MASK_IN,    "frame-rate state 8C754DFC-8C754E0C (the vsync callback counts C down), written in handlers too"},
     {"frame_c",     0x8C754E00u, 0x8C754E04u, MASK_IN,    "SetFrameRate's countdown C (the vsync callback 0x8C051810 counts it down, the frame wait sets it to P): N1a"},
     {"vsync_st_b",  0x8C754E04u, 0x8C755000u, MASK_IN,    "frame-rate state after C (N, the step index 8C754E08)"},
@@ -195,6 +197,7 @@ static DcInput g_lock_in;
 static int g_lock_on, g_lock_mode = STEPLOCK_GAP, g_lock_off;
 static s64 g_lock_d; /* the reference's E index = this run's + g_lock_d (stephash_steplock_shift) */
 void (*g_stephash_ext)(u32 pc, u64 n);
+void (*g_stephash_mask)(int on);
 
 u64 stephash_points(void) { return g_n; }
 void stephash_steplock_shift(s64 d) { g_lock_d = d; }
@@ -322,6 +325,7 @@ void stephash_at(u32 pc) {
     g_last_pos = pos;
     g_last_pc = pc;
     u32 rh[NREG], masked = F32_OFF;
+    if (g_stephash_mask) g_stephash_mask(1);
     for (int i = 0; i < NREG; i++) {
         u32 lo = k_regions[i].lo, hi = k_regions[i].hi;
         if (k_regions[i].in_mask == MASK_STACK) {
@@ -331,6 +335,7 @@ void stephash_at(u32 pc) {
         rh[i] = k_regions[i].in_mask == MASK_HEAP ? hash_heap(lo, hi) : hash_bytes(ram_at(lo), hi - lo);
         if (k_regions[i].in_mask != MASK_OUT) masked = (masked ^ rh[i]) * F32_PRIME;
     }
+    if (g_stephash_mask) g_stephash_mask(0);
     u32 cw[10];
     memcpy(cw, c->r + 8, 8 * 4);
     cw[8] = c->pr;

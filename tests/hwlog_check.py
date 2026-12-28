@@ -1,7 +1,10 @@
 """The run comparison of tools/reports/hwlog.py: two runs of one recording whose far triangles were in different states
 ("fast: trifar on|off", config trifar; no line: off) have other CPU hashes and instruction counts by design, so their
-main and sound RAM decide; for the drawing work of a step that is not drawn ("fast: hidden on|off", config hidden_draw)
-sound RAM alone does; two runs in the same state are compared whole, as before. And what the report says of a run's own
+main and sound RAM decide, and the same goes for the placed objects that are passed over ("fast: objfar on|off", config
+objfar); for the drawing work of a step that is not drawn ("fast: hidden on|off", config hidden_draw), for a model outside
+the picture left at once ("fast: unseen on|off", config unseen), for Tails drawn once ("fast: tails once on|off", config
+tails_once) and for a sheet of water as one thing ("fast: water N", config water) sound RAM alone does; two runs in the same
+state are compared whole, as before. And what the report says of a run's own
 checkpoints against its recording: how many match, and what they compared, which is less than everything when the run
 leaves out work that the recording did not. Then the names of a crash's addresses: only from the program that crashed (the
 game and the hardware test of a release have one build id), with the reader's three rules taken out one by one. The run
@@ -44,8 +47,20 @@ ON, BAD = run("on", "on", "99999999", "22222222"), run("bad", "on", "99999999", 
 OTHER = run("other", "off", "99999999", "22222222")
 MIXED = run("mixed", "on", "77777777", "22222222", more="keymix: other instruction counts: trifar\n")
 MIXHID = run("mixhid", "on", "77777777", "55555555", "on", more="keymix: other instruction counts: trifar, hidden_draw\n")
+FAR = run("far", "on", "88888888", "22222222", more="fast: objfar on\nfast: objfar: 9 placed objects passed over, 1 asked for in full\n")
+MIXFAR = run("mixfar", "on", "77777777", "22222222", more="fast: objfar on\nkeymix: other instruction counts: objfar\n")
+FARBAD = run("farbad", "on", "88888888", "22222222", None, "55555555", more="fast: objfar on\n")
 HOFF, HON = run("hoff", "on", "99999999", "22222222", "off"), run("hon", "on", "88888888", "44444444", "on")
 HBAD = run("hbad", "on", "88888888", "22222222", "on", "55555555")
+UOFF, UON = (run("un" + v, "on", x, y, "on", more="fast: unseen %s\n" % v) for v, x, y in
+             (("off", "99999999", "22222222"), ("on", "88888888", "44444444")))
+UBAD = run("ubad", "on", "88888888", "44444444", "on", "55555555", more="fast: unseen on\n")
+TAILS = run("tails", "on", "99999999", "44444444", "off", more="fast: tails once on\nfast: tails once: 9 models left out, 1 drawn again\n")
+MIXTAILS = run("mixtails", "on", "77777777", "55555555", "off", more="fast: tails once on\nkeymix: other instruction counts: tails_once\n")
+WET = run("wet", "on", "88888888", "44444444", more="fast: water 15\nsys: water 15 config -1 replay -1\n")
+DRY = run("dry", "on", "99999999", "22222222", more="fast: water 0\n")
+MIXWET = run("mixwet", "on", "77777777", "55555555", more="fast: water 15\nkeymix: other instruction counts: water\n")
+WETBAD = run("wetbad", "on", "88888888", "44444444", None, "55555555", more="fast: water 15\n")
 BUS = run("bus", "off", "11111111", "44444444", more="maple: busword on\n")
 # replays with the game's rules on: of a recording made so, of one made without either, without hidden_draw's, and mixed
 MATCH = "check: frame 3000 replay match\ncheck: frame 6000 replay match\n"
@@ -59,6 +74,10 @@ cases = [  # (name, runs, texts it must print, texts it must not)
      "main and sound RAM equal at all 2 common checkpoints"], ["DIFFER", "DIVERGENCE"]),
     ("a mixed run against one with them on", (ON, MIXED), ["same RAM", "trifar mixed and on",
      "main and sound RAM equal at all 2 common checkpoints"], ["DIFFER", "DIVERGENCE"]),
+    ("the far objects passed over in one", (ON, FAR), ["same RAM", "objfar on and off",
+     "main and sound RAM equal at all 2 common checkpoints"], ["DIFFER", "DIVERGENCE", "trifar on and"]),
+    ("the far objects passed over in turns", (FAR, MIXFAR), ["same RAM", "objfar mixed and on"], ["DIFFER", "trifar", "hidden"]),
+    ("the far objects, another game", (ON, FARBAD), ["DIFFER first at checkpoint 6000"], ["trifar on and"]),
     ("both rules mixed against one with both on", (HON, MIXHID), ["same sound RAM", "trifar mixed and on, hidden mixed and on",
      "; sound RAM equal at all 2 common checkpoints"], ["DIFFER", "DIVERGENCE"]),
     ("other main RAM in the other state", (OFF, BAD), ["DIFFER first at checkpoint 6000"], ["DIVERGENCE"]),
@@ -66,8 +85,20 @@ cases = [  # (name, runs, texts it must print, texts it must not)
     ("the same state, another CPU hash", (OFF, OTHER), ["DIFFER", "FIRST DIVERGENCE at frame 3000"], ["same RAM"]),
     ("the work of a step not drawn left out in one", (HOFF, HON), ["same sound RAM", "hidden on and off", "other CPU and main RAM",
      "; sound RAM equal at all 2 common checkpoints"], ["DIFFER", "DIVERGENCE", "trifar on and"]),
+    ("Tails drawn once in one", (HOFF, TAILS), ["same sound RAM", "tails_once on and off", "other CPU and main RAM",
+     "; sound RAM equal at all 2 common checkpoints"], ["DIFFER", "DIVERGENCE", "trifar on and", "hidden on and"]),
+    ("Tails drawn once in turns", (TAILS, MIXTAILS), ["same sound RAM", "tails_once mixed and on"], ["DIFFER", "trifar", "hidden"]),
     ("both rules in the other state", (OFF, HON), ["same sound RAM", "trifar on and off, hidden on and off"], ["DIFFER"]),
+    ("a model outside the picture left at once in one", (UOFF, UON), ["same sound RAM", "unseen on and off", "other CPU and main RAM",
+     "; sound RAM equal at all 2 common checkpoints"], ["DIFFER", "DIVERGENCE", "hidden on and", "trifar on and"]),
+    ("the same in both, other sound RAM", (UON, UBAD), ["DIFFER"], ["same sound RAM"]),
+    ("the same in one, other sound RAM", (UOFF, UBAD), ["DIFFER first at checkpoint 6000"], ["DIVERGENCE"]),
     ("other sound RAM in the other state", (HOFF, HBAD), ["DIFFER first at checkpoint 6000"], ["DIVERGENCE"]),
+    ("a sheet of water as one thing in one", (ON, WET), ["same sound RAM", "water 15 and off", "other CPU and main RAM",
+     "; sound RAM equal at all 2 common checkpoints"], ["DIFFER", "DIVERGENCE", "trifar on and"]),
+    ("the same in turns", (WET, MIXWET), ["same sound RAM", "water mixed and 15"], ["DIFFER", "hidden"]),
+    ("the same named and off", (ON, DRY), ["equal on all 2 common frames"], ["same RAM", "DIFFER", "water"]),
+    ("the same, another game", (DRY, WETBAD), ["DIFFER first at checkpoint 6000"], ["DIVERGENCE"]),
     ("the controller bus's list read in two ways", (OFF, BUS), ["busword on and off", "DIFFER"], ["trifar on and"]),
     ("the same state of both", (HOFF, ON), ["equal on all 2 common frames"], ["same RAM", "same sound RAM", "DIFFER", "busword", "against its replay.txt"]),
     ("a replay of a recording made as the game runs", (ASGAME,), ["asgame against its replay.txt: 2 of 2 checkpoints match; they compared "

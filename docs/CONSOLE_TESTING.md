@@ -25,8 +25,8 @@ Differences from the app:
 - The game files the app needs, set up as in the [README](../README.md#install) (`tools/setup.sh` lays them out in
   `dist/sdcard`).
 - A recording:
-  - the yardstick, made on the PC with `SA_TRIFAR=1 SA_HIDDEN=1 tools/yardstick.sh` ([TESTING.md](TESTING.md)), so that
-    it runs as the app does; anyone can make it, but it needs the fast PC runner;
+  - the yardstick, made on the PC with `SA_TRIFAR=1 SA_OBJFAR=1 SA_HIDDEN=1 SA_UNSEEN=1 tools/yardstick.sh` ([TESTING.md](TESTING.md)),
+    so that it runs as the app does; anyone can make it, but it needs the fast PC runner;
   - or a session you record with the app: turn on the Menu's Settings, Log, Session log and Bug-report recording,
     restart, play, and use the `log.txt` it writes (and its `log_vmu.bin`, if any).
 - About 50 MB free on the SD card for logs.
@@ -110,8 +110,9 @@ logs look for:
 
 Shots of two runs of one replay must be byte-equal. Any other hash or picture difference means something isn't exact:
 stop and open an issue with both run folders. One exception: two runs whose logs differ in the `fast: trifar on` or
-`off` line have other CPU hashes and instruction counts by design, and `hwlog.py` then compares their main and sound RAM;
-where their `fast: hidden on` or `off` lines differ it compares sound RAM alone.
+`off` line, or in `fast: objfar`, have other CPU hashes and instruction counts by design, and `hwlog.py` then compares
+their main and sound RAM; where their `fast: hidden on` or `off` lines or their `fast: water` lines differ it compares
+sound RAM alone.
 
 Lines you'll meet:
 
@@ -146,8 +147,9 @@ before the release is published. One run is enough, about nine minutes for 21,30
 2. On the `end:` line every checkpoint must hold: `hashes N/N bad 0` when they were logged on a console from the same
    start-up image. With the yardstick, which is made on the PC, field 7249 and no other may differ (above). And `hwlog.py`
    must say that the checkpoints `compared the CPU, main RAM and sound RAM`. That takes a recording made as the game runs
-   ("What you need": `SA_TRIFAR=1 SA_HIDDEN=1`). With one made without those rules `hidden_draw=1` leaves sound RAM alone to
-   compare, and `hidden_draw=0` compares everything, but not as the game runs.
+   ("What you need": `SA_TRIFAR=1 SA_OBJFAR=1 SA_HIDDEN=1 SA_UNSEEN=1 SA_WATER=31`). With one made without those rules
+   `hidden_draw=1`, `unseen=1` or `water=31` leaves sound RAM alone to compare, and `hidden_draw=0` with `unseen=0` and
+   `water=0` compares everything, but not as the game runs.
 3. `log.txt` must have `mx vmla: 1152 of 1152`: the matrix library's lean forms take two instructions for equal, and this
    tries them on the chip.
 
@@ -175,14 +177,14 @@ keys override. The first `#` comment line of each run file is its label on that 
 as `# Run C: ssaa on`. The log says which run it was: `sys: run selector C file runC.txt found 1 ...`.
 
 For an A/B, give the run files one differing key. The same replay then gives the same hash checks and equal shots, and
-the difference in speed is the key's. Five keys need care:
+the difference in speed is the key's. Six keys need care:
 
 - `keep_speed`: a replay ignores it and runs as recorded. Compare recordings made with and without it, or play live.
 - `tails_follows=0` applies to any replay, but its checkpoints mismatch from the first one by design. Compare work per
   act, not hashes, and use the follower yardstick.
-- `trifar` and `hidden_draw`: a replay runs in its recording's state unless a file names the key, so name it in both run
-  files (`trifar=0` and `trifar=1`). The yardstick replays in both states of each; a recording in which a load ends a
-  field sooner does not ([TESTING.md](TESTING.md), "Recordings").
+- `trifar`, `objfar`, `hidden_draw`, `unseen`, `tails_once` and `water`: a replay runs in its recording's state unless a file
+  names the key, so name it in both run files (`trifar=0` and `trifar=1`, `water=0` and `water=31`). The yardstick replays in
+  both states of each; a recording in which a load ends a field sooner does not ([TESTING.md](TESTING.md), "Recordings").
 - `busword`: the same, but the other state gives the game other buttons while it uses the memory card: leave it out.
 
 ## Thread layout and defaults
@@ -299,12 +301,13 @@ stay hidden. With `keymix=1` one yardstick replay measures every switch of a tab
 from picture to picture each one is on or off anew, by a fixed pattern. Both ways of these switches give the same game,
 so the checkpoints match as in any replay.
 
-1. Replay the yardstick with `keymix=1`, `trifar=1`, `hidden_draw=1` and `whole=1` in the run file. A switch that is off
-   at the start stays off and is left out: without the second and the third key a recording from before those rules runs
-   with them off, and the fourth brings in the routines translated in one piece, which the test leaves off. With
-   `hidden_draw` among the switches the checkpoints compare sound RAM alone. `stripidx` and `stripjob`, off by default,
-   come in with `stripidx=1` or `stripjob=1`; one of them, not both: `stripidx` goes first, and with both on each does
-   its work in only a part of the pictures. `stripidx` only on a console that has drawn with it before ("The first
+1. Replay the yardstick with `keymix=1`, `trifar=1`, `objfar=1`, `hidden_draw=1`, `unseen=1`, `water=31` and `whole=1` in the
+   run file. A switch that is off at the start stays off and is left out: without the next five keys a recording from before
+   those rules runs with them off, and the last brings in the routines translated in one piece, which the test leaves off.
+   With `hidden_draw`, `unseen` or `water` among the switches the checkpoints compare sound RAM alone. `stripidx` and
+   `stripjob`, off by default, come in with `stripidx=1` or `stripjob=1`; one of them, not both: `stripidx` goes first, and
+   with both on each does its work in only a part of the pictures. `stripidx` only on a console that has drawn with it before
+   ("The first
    pictures drawn by index"). The report repeats the log's line `keymix: left out: ...`: what it names was not measured.
    An `offscreen=0` or `njdraw=7` from an older run file does that.
 2. `python -I tools/reports/keymix.py <run folder>`. With `--plain <run folder>`, a replay of the same recording without
@@ -328,8 +331,10 @@ What to know when reading it:
   saves in both, if it does what it is for. The table below says how much longer or shorter either makes the job, and
   `--col gpu_us` what they do to the chip's time, which is logged a picture later. The two ways of `stripidx` (1 and 2)
   take two runs without `keymix`: compare `gpu_us`.
-- `offscreen` (what lies outside the picture) also makes the job shorter and spares the chip work: read its "picture
-  after", the table below and `--col gpu_us` too.
+- `offscreen` (what lies outside the picture) and `tails_once` also make the job shorter and spare the chip work: read
+  their "picture after", the table below and `--col gpu_us` too.
+- `unseen` (a model outside the picture left at once) works only in the pictures in which `offscreen` is on: half of the
+  mixed ones. With all switches on, as in the game, it saves about twice its figure, and `offscreen` less than its own.
 - `njdraw.8` (a mesh set's strips in one piece) does the work of `njdraw.1` too: with it on, that one hardly runs. The time
   samples see its triangles as part of the submit (`nj_tex`), not as the capture's strips (`ta_strips`).
 - `offscreen` and `njdraw.8` share a part of their work: a model outside the picture needs no strips, neither in one piece
@@ -346,14 +351,25 @@ What to know when reading it:
   its figure comes from the pictures in which the other is off; and `leaves` also holds the calls with data named
   `0x0C......`. A run tells what small sprites gain together, not what each part does. They are rare in most of the
   yardstick's acts and come by the hundred in the last fight: the two figures say nothing about that fight.
+- `objfar` (the placed objects that are far away) keeps what it knows from picture to picture. In a mixed run it begins
+  anew in every picture that follows one without it, which costs about half a search: add its "picture after" to its figure.
+  The yardstick plays as Sonic, where it saves little; what it is for shows in a replay with Tails as the player.
+- `trails` (the glowing trails) has work only while Tails holds his spin attack, while the lights gather for Sonic's Light
+  Speed Dash and while they stand round him, and at a few effects like them. The yardstick holds neither: its figure there
+  is nothing. Use a recording with both moves.
 - `hidden_draw`'s figure is the switch alone. The look at every matrix push stays when the key is off, so both halves pay
   for it; against a version from before the rule it saves less.
-- `walkcf.1`, `.2` and `.4` read too large: off, those three searches go step by step, slower than in any release
+- `tails_once` does something only while Tails is the player (or follows and spins his tails). The yardstick is Sonic's:
+  for a figure replay a recording made with `SA_TAILS_ONCE=1 tools/yardstick.sh --chain "2:2,2@3000;17,0@3000"`, Windy
+  Valley act 3 and Chaos 4 as Tails, or name `tails_once=1` in the run file.
+- `water` says something only about a replay of the fight with the fourth Chaos: the yardstick has no sheet of water. There a
+  picture with it that follows one without it writes the sheets' records in full once: read its "picture after" too.
+- `walkcf.1` and `.4` read too large: off, those searches go step by step, slower than in any release
   ([design/natives.md](design/natives.md), "One pass").
 - If the run did not reach its end, the first lines say so. The act that was cut short counts like a whole one.
 
 With the key on, `frames.csv` has a column `mix`, the switches that are on in hex, and the log names the bits
-(`keymix: pattern 1 mask 1F rows 1 walkcf.1 2 walkcf.2 ...`) and the scenes (`scene: frame N gameplay Sky Deck act 2`).
+(`keymix: pattern 1 mask 1F rows 1 walkcf.1 2 tails_once ...`) and the scenes (`scene: frame N gameplay Sky Deck act 2`).
 Its last columns are about the render job: `extra`, the kind of extra work the picture's job will do (0 without
 `keymix=2` or `3`), then a job that has ended: `jobf`, the field in which it was given to the second core, `job_us`, how
 long it took, and `extra_us`, the extra work's part of that.
@@ -368,10 +384,10 @@ reading from the main memory, writing, writing and cleaning, or copying triangle
 (`source/core/extrawork.h` has the amounts). The game, its pictures and its sound stay the same. `keymix=3` does it beside
 the mixed switches, in one run.
 
-1. Replay the yardstick with `keymix=3`, `trifar=1`, `hidden_draw=1`, `whole=1` and `stripjob=0`. With the strips on, a
-   job may get both works at once, and `copy` reads triangles that the second core made itself. In a picture drawn by
-   index (`stripidx=1`) `copy` reads triangles that nobody made, from memory the main core has not just written: leave
-   it off when it is the price of copying you want.
+1. Replay the yardstick with `keymix=3`, `trifar=1`, `hidden_draw=1`, `unseen=1`, `whole=1` and `stripjob=0`. With the
+   strips on, a job may get both works at once, and `copy` reads triangles that the second core made itself. In a picture
+   drawn by index (`stripidx=1`) `copy` reads triangles that nobody made, from memory the main core has not just written:
+   leave it off when it is the price of copying you want.
 2. If you can, make a second replay on the same card without `keymix`, with the switches on.
 3. `python -I tools/reports/keymix.py <run folder> --plain <the second run's folder>`.
 

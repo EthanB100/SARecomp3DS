@@ -48,7 +48,7 @@ void update_poll(u32 frame);
  * that came after the slot, or Update now, changed it. Main thread only. */
 void update_pause(void);
 
-/* The note's text while it is due ("Version 0.5.2 is out: see the Menu"), else NULL. Once a session, 6 s of wall
+/* The note's text while it is due ("Version 0.5.3 is out: see the Menu"), else NULL. Once a session, 6 s of wall
  * time from the first field the status line could show it (warpmenu_badge calls update_note_shown then). */
 const char *update_note_due(void);
 void update_note_shown(void);

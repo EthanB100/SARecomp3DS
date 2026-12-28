@@ -132,14 +132,14 @@ int main(void) {
         "bottom_bg", "bottom_dim", "bottom_progress", "bottom_names", "bottom_rings", "audio_gain_db",
         "buttons", "log", "record", "audio_clock", "bottom_fps", "keep_speed", "tails_follows",
         "boss_rings", "video",
-        "update_check", "sound_output", "stereo_strong",
+        "update_check", "sound_output",
     };
     static char buf[SETTINGS_FILE_MAX + 8192], text[SETTINGS_FILE_MAX];
     SettingsPair p[SETTINGS_PAIRS_MAX];
     int nlong;
 
     /* 1. the whitelist */
-    CHECK(SK_COUNT == 24, "%d keys, not 24", SK_COUNT);
+    CHECK(SK_COUNT == 23, "%d keys, not 23", SK_COUNT);
     for (int i = 0; i < SK_COUNT; i++) /* a key without a table entry: a named failure (the rest would crash) */
         if (!settings_key_name(i)) {
             printf("settings_check: key %d (%s) has no entry in settings.c's table: stopped\n", i, keys[i]);
@@ -161,9 +161,8 @@ int main(void) {
         "sound", "sound_core", "sound_outputs", "sound_out", "mono",
         /* the 800-dot picture is no setting (it follows the 3D slider) */
         "top800", "Top800", "wide", "800",
-        /* the earlier 3D game's rows and the test keys: the one 3D row is Stronger 3D, a switch */
-        "stereo", "stereo_depth", "stereo_pop", "stereo_look", "stereo_force", "stereo_zc", "stereo_strong_px", "stereo_stron",
-        "stereo_strong2"};
+        /* the earlier 3D game's rows, 0.5.1's Stronger 3D and the test keys: there is no 3D setting */
+        "stereo", "stereo_depth", "stereo_pop", "stereo_look", "stereo_force", "stereo_zc", "stereo_strong", "stereo_strong_px"};
     for (size_t i = 0; i < sizeof refused / sizeof *refused; i++)
         CHECK(settings_key_id(refused[i]) < 0, "key \"%s\" accepted", refused[i]);
     CHECK(settings_key_name(-1) == NULL && settings_key_name(SK_COUNT) == NULL, "bad ids have names");
@@ -204,10 +203,6 @@ int main(void) {
                   !strcmp(settings_word(SK_UPDATE_CHECK, 1, w, sizeof w), "1") && !settings_valid(SK_UPDATE_CHECK, 2) &&
                   !settings_valid(SK_UPDATE_CHECK, -1) && settings_key_id("Update_Check") == SK_UPDATE_CHECK,
               "update_check is not 0/1");
-        CHECK(!strcmp(settings_word(SK_STEREO_STRONG, 0, w, sizeof w), "0") &&
-                  !strcmp(settings_word(SK_STEREO_STRONG, 1, w, sizeof w), "1") && !settings_valid(SK_STEREO_STRONG, 2) &&
-                  !settings_valid(SK_STEREO_STRONG, -1) && settings_key_id("Stereo_Strong") == SK_STEREO_STRONG,
-              "stereo_strong is not 0/1");
         /* settings_boot_log's line with every key set: " key=value(config value)", each value its longest word and
          * config.txt's its longest word or "default" (settings.h SETTINGS_LOG_LINE) */
         {
@@ -316,26 +311,70 @@ int main(void) {
                   "junk %d pair %d outside the buffer", t, j);
     }
 
-    /* 5b. files of other versions. An older one, without stereo_strong: the setting keeps its default. One of a later
-     * version, with keys this one does not know, first, between and last: every key it knows is read, the others are named
-     * (id -1), and the next save drops them. That is also how a version without Stronger 3D reads this one's file. */
+    /* 5b. files of other versions. One of a later version, with keys this one does not know, first, between and last: every
+     * key it knows is read, the others are named (id -1), and the next save drops them. */
     {
-        int k = parse_text("# sarecomp3ds settings\nhud=top\nbottom_dim=60\nupdate_check=0\n# end\n", p, SETTINGS_PAIRS_MAX, &nlong,
-                           buf, sizeof buf);
         settings_model_clear();
-        settings_model_config(SK_STEREO_STRONG, 0);
-        for (int j = 0; j < k; j++) settings_model_hold(p[j].id, p[j].id == SK_BOTTOM_DIM ? 60 : p[j].id == SK_HUD);
-        CHECK(k == 3 && !settings_is_set(SK_STEREO_STRONG) && settings_value(SK_STEREO_STRONG) == 0, "an older file turns Stronger 3D on");
-        CHECK(settings_set(SK_STEREO_STRONG, 1) == 0 && settings_value(SK_STEREO_STRONG) == 1, "Stronger 3D not set over an older file");
-        int n5 = settings_serialise(text, sizeof text);
-        CHECK(n5 > 0 && has_line(text, "stereo_strong=1") && has_line(text, "hud=top") && has_line(text, "bottom_dim=60"), "the file:\n%s", text);
-        CHECK(settings_set(SK_STEREO_STRONG, 0) == 0 && !settings_is_set(SK_STEREO_STRONG), "Stronger 3D Off again leaves its line in the file");
-        k = parse_text("later_one=1\nhud=top\nlater_two=big\nstereo_strong=1\nlater_three=0\n# end\n", p, SETTINGS_PAIRS_MAX, &nlong,
-                       buf, sizeof buf);
+        int k = parse_text("later_one=1\nhud=top\nlater_two=big\nbottom_fps=1\nlater_three=0\n# end\n", p, SETTINGS_PAIRS_MAX, &nlong,
+                           buf, sizeof buf);
         CHECK(k == 5 && p[0].id < 0 && p[1].id == SK_HUD && p[2].id < 0 && !strcmp(p[2].key, "later_two") &&
-                  p[3].id == SK_STEREO_STRONG && !strcmp(p[3].value, "1") && p[4].id < 0, "a later version's file: %d pairs", k);
-        n5 = settings_serialise(text, sizeof text);
-        CHECK(n5 > 0 && !strstr(text, "later_"), "unknown keys written:\n%s", text);
+                  p[3].id == SK_BOTTOM_FPS && !strcmp(p[3].value, "1") && p[4].id < 0, "a later version's file: %d pairs", k);
+        settings_model_hold(SK_HUD, 1);
+        int n5 = settings_serialise(text, sizeof text);
+        CHECK(n5 > 0 && has_line(text, "hud=top") && !strstr(text, "later_"), "unknown keys written:\n%s", text);
+    }
+    /* 5c. files as 0.5.1 wrote them (its head, its order of the keys: stereo_strong last), read as this version's start reads
+     * them. 0.5.1 kept a row's line only when it was not the default, so boss_rings=0 is in none of them: a player who never
+     * touched Reset rings at bosses has no line and gets this version's default, On; who had it On keeps it On. Keep game speed
+     * went from Off to On by default in the same version and is checked the same way. Stronger 3D:
+     * 0 or 1, nothing is taken from it, nothing is marked, and the line is gone after the next save. */
+    {
+        enum { RINGS_DEFAULT = 1 }; /* hwsys.c: SETTINGS_ON ? 1 : 0 (checked in part 8); Keep game speed's is the same */
+        static const struct { int id; const char *key; } on_now[] = {{SK_BOSS_RINGS, "boss_rings"}, {SK_KEEP_SPEED, "keep_speed"}};
+        for (int w5 = 0; w5 < 2; w5++) {
+            const int R = on_now[w5].id;
+            char l0[32], lon[32], loff[32]; /* "key=", its On and its Off line */
+            snprintf(l0, sizeof l0, "%s=", on_now[w5].key);
+            snprintf(lon, sizeof lon, "%s=1", on_now[w5].key);
+            snprintf(loff, sizeof loff, "%s=0", on_now[w5].key);
+            for (int rings = -1; rings <= 1; rings++)
+                for (int strong = -1; strong <= 1; strong++) {
+                    char old[640], l1[32] = "", l2[32] = "";
+                    if (rings >= 0) snprintf(l1, sizeof l1, "%s%d\n", l0, rings);
+                    if (strong >= 0) snprintf(l2, sizeof l2, "stereo_strong=%d\n", strong);
+                    snprintf(old, sizeof old, "# Written by the menu's Settings (hold SELECT). These lines win over config.txt.\n"
+                             "# sound_output is Sound Output in the game's own Options.\n"
+                             "# To go back: Reset in the menu's Settings, or delete this file.\n"
+                             "# Keep \"# end\" as the last line: without it the whole file is ignored.\n"
+                             "hud=top\nlog=1\n%ssound_output=mono\n%s# end\n", l1, l2);
+                    settings_model_clear();
+                    for (int i = 0; i < SK_COUNT; i++) settings_model_config(i, settings_min(i));
+                    settings_model_config(R, RINGS_DEFAULT);
+                    const int k = parse_text(old, p, SETTINGS_PAIRS_MAX, &nlong, buf, sizeof buf);
+                    int named = 0;
+                    for (int j = 0; j < k; j++) {
+                        if (p[j].id < 0) named += !strcmp(p[j].key, "stereo_strong");
+                        else settings_model_hold(p[j].id, p[j].id == R ? atoi(p[j].value) : 1);
+                    }
+                    settings_model_launch();
+                    CHECK(k == 3 + (rings >= 0) + (strong >= 0) && named == (strong >= 0) && nlong == 0, "0.5.1's file: %d pairs, %d not known", k, named);
+                    CHECK(settings_value(R) == (rings >= 0 ? rings : 1) && settings_is_set(R) == (rings >= 0) &&
+                              settings_differs(R) == (rings == 0) && settings_count_changed_now() == 0,
+                          "0.5.1's file, %s line %d: the setting is %d", on_now[w5].key, rings, settings_value(R));
+                    settings_set(SK_BOTTOM_DIM, 60); /* a change in the menu: its close saves the file */
+                    int n5 = settings_serialise(text, sizeof text);
+                    CHECK(n5 > 0 && !strstr(text, "stereo_") && has_line(text, "hud=top") && has_line(text, "log=1") && has_line(text, "sound_output=mono") &&
+                              (rings < 0 ? !strstr(text, l0) : has_line(text, rings ? lon : loff)),
+                          "0.5.1's file saved again:\n%s", text);
+                    /* switched off by hand here: a line of its own, which the next start reads; and On again: no line */
+                    settings_set(R, 0);
+                    n5 = settings_serialise(text, sizeof text);
+                    CHECK(n5 > 0 && has_line(text, loff) && settings_differs(R), "%s switched off: no line\n%s", on_now[w5].key, text);
+                    settings_set(R, 1);
+                    n5 = settings_serialise(text, sizeof text);
+                    CHECK(n5 > 0 && !strstr(text, l0) && settings_value(R) == 1, "%s On again: a line\n%s", on_now[w5].key, text);
+                }
+        }
     }
 
     /* 6. the model */
@@ -514,7 +553,6 @@ int main(void) {
             {"tails_follows", SETTINGS_APPLY_LIVE}, {"boss_rings", SETTINGS_APPLY_LIVE},
             {"video", SETTINGS_APPLY_NEXT},
             {"update_check", SETTINGS_APPLY_NEXT}, {"sound_output", SETTINGS_APPLY_LIVE},
-            {"stereo_strong", SETTINGS_APPLY_LIVE},
         };
         const int nw = (int)(sizeof want / sizeof want[0]);
         for (int i = 0; i < SK_COUNT; i++) {
@@ -694,14 +732,25 @@ int main(void) {
               "Pictures: hwsys.c's line for the key is not the one checked here, or the default is not On");
         CHECK(src_lines("source/platform/3ds/warpmenu.c", "{G_HUD, SK_BOTTOM_BG, \"Pictures\", OPT(o_on_off),") == 1,
               "Pictures: the Menu's row does not offer On and Off");
-        /* Stronger 3D: Off without a line, and hwsys.c reads the key the menu writes (the saved row comes back this way) */
-        CHECK(src_lines("source/platform/3ds/hwsys.c", "g_cfg.stereo_strong = 0;") == 1 &&
-                  src_lines("source/platform/3ds/hwsys.c", "g_cfg.stereo_strong_px = PVR_S3D_STRONG_PX;") == 1 &&
-                  src_lines("source/platform/3ds/hwsys.c", "if (!strcasecmp(k, \"stereo_strong\")) {") == 1 &&
-                  src_lines("source/platform/3ds/hwsys.c", "if (!strcmp(v, \"0\") || !strcmp(v, \"1\")) g_cfg.stereo_strong = x;") == 1 &&
-                  src_lines("source/platform/3ds/hwsys.c", "if (!strcasecmp(k, \"stereo_strong_px\")) {") == 1 &&
-                  src_lines("source/platform/3ds/settings.c", "case SK_STEREO_STRONG: return c->stereo_strong;") == 1,
-              "Stronger 3D: not Off by default, or hwsys.c or settings_cfg_get does not read its key");
+        /* Stronger 3D of 0.5.1 is gone from the parser too: config.txt's line of it is an unknown key, which only the log names */
+        CHECK(src_lines("source/platform/3ds/hwsys.c", "\"stereo_strong") == 0 && src_lines("source/platform/3ds/settings.c", "stereo_strong") == 0 &&
+                  src_lines("source/platform/3ds/hwsys.c", "    else cfg_unknown(k, NULL);") == 1,
+              "stereo_strong is still read");
+        /* Reset rings at bosses: On where the Menu is the player's, the game's own behaviour in the hardware test and the
+         * benchmark builds (RINGS_DEFAULT below is that line's play-app half); and a replay leaves it alone */
+        CHECK(src_lines("source/platform/3ds/hwsys.c", "g_cfg.boss_rings = SETTINGS_ON ? 1 : 0;") == 1 &&
+                  src_lines("source/platform/3ds/hwsys.c", "g_cfg.boss_rings = ") == 3 &&
+                  src_lines("source/platform/3ds/hw.h", "#define SETTINGS_ON (PLAYWARP && !LOG_ALWAYS)") == 1 &&
+                  src_lines("source/platform/3ds/main.c",
+                            "data_session_start(replaying ? -1 : g_cfg.tails_follows, replaying ? -1 : g_cfg.boss_rings);") == 1 &&
+                  src_lines("source/platform/3ds/warpmenu.c", "{G_GAME, SK_BOSS_RINGS, \"Reset rings at bosses\", OPT(o_on_off),") == 1,
+              "Reset rings at bosses: the default, the replay's rule or the row is not the one checked here");
+        /* Keep game speed: the same rule. The step is armed only in the play app (or with keep_speed=1 in a test build) */
+        CHECK(src_lines("source/platform/3ds/hw.h", "#define KEEP_SPEED_DEFAULT 1") == 1 &&
+                  src_lines("source/platform/3ds/hwsys.c", "g_cfg.keep_speed = SETTINGS_ON ? KEEP_SPEED_DEFAULT : 0;") == 1 &&
+                  src_lines("source/platform/3ds/hwsys.c", "g_cfg.keep_speed = ") == 3 &&
+                  src_lines("source/platform/3ds/warpmenu.c", "{G_GAME, SK_KEEP_SPEED, \"Keep game speed\", OPT(o_on_off),") == 1,
+              "Keep game speed: the default or the row is not the one checked here");
         /* no row in the Menu, so config.txt is the only way back for a console on which 800 dots or 3D go wrong */
         CHECK(src_lines("source/platform/3ds/hwsys.c", "if (!strcmp(v, \"0\") || !strcmp(v, \"1\")) g_cfg.top800 = x;") == 1,
               "top800: hwsys.c does not take 0 and 1 from config.txt");

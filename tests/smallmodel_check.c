@@ -61,8 +61,6 @@ u32 (*ta_strips_room(u32 **len))[8] { return NULL; }
 int ta_tris_open(TaTris *t) { return 0; }
 void ta_tris_close(const TaTris *t, u32 nv, u32 nt) {}
 void ta_tris_hash(const u32 *o, u32 n) {}
-int ta_z_has(u32 lo, u32 hi) { return 1; }
-void ta_z_add(u32 z) {}
 int njc_txram(Sh4 *c, s32 *pleft, u32 gen, NjcTxFn fn) { return fn(c, pleft, gen); }
 u32 njc_cwrun(Sh4 *c, s32 *pleft, u32 gen, u32 *pnp, u32 *pa0, u32 (*w)[8], NjcCwFn fn) { return fn(c, pleft, gen, pnp, pa0); }
 u32 njc_ltclamp(Sh4 *c, s32 *pleft, u32 n, NjcLtFn fn) { return fn(c, pleft, n); }
@@ -72,7 +70,10 @@ void dn_tx_begin(const Sh4 *c) {}
 void dn_tx_lists(const Sh4 *c) {}
 void dn_tx_end(const Sh4 *c) {}
 void dn_cw_close(u32 len, int at_end) {}
-void sh4_set_sr(Sh4 *c, u32 v) { c->sr = v; }
+void sh4_set_sr(Sh4 *c, u32 v) {
+    if ((c->sr ^ v) & SR_RB) for (int i = 0; i < 8; i++) { const u32 r = c->r[i]; c->r[i] = c->r_bank[i]; c->r_bank[i] = r; }
+    c->sr = v;
+}
 
 static u32 io_read(u32 a) { return (a ^ 0x5A5A1234u) * 0x9E3779B1u; }
 u8 mem_read8_slow(u32 a) { return (u8)io_read(a); }
@@ -100,6 +101,7 @@ void mem_sq_flush(u32 a) {              /* mem.c's */
     const u32 *const src = &g_sq[sq * 8];
     if (LIKELY(MEM_STORE_FAST(dst))) { memcpy(MEM_RAM_PTR(dst), src, 32); g_cpu.mem_stores += 8; return; }
     if (MEM_RAM(dst)) { for (u32 i = 0; i < 8; i++) { g_cpu.mem_stores++; other(dst + 4 * i, src[i], 4); } return; }
+    if ((src[0] & ~0x10000000u) == 0xE0000000u) ta_z_add(src[3]);   /* a vertex: the capture's range of depths */
     ta_note(dst);
     for (u32 i = 0; i < 8; i++) ta_note(src[i]);
 }

@@ -27,7 +27,8 @@ The region table is `k_regions` in `stephash.c`, each with its reason. A byte is
 game's (BIOS work area, interrupt save area, saved CPU contexts), dead stack below r15, library internals a native
 replaces (Ninja and Kamui globals, list pointers, the interrupt chain, gdFs, card and sound-library state), or draw
 scratch. Everything else is in, including constant regions, which catches stray writes. The SHC `rand()` state is in
-although it sits among the saved contexts; the heap is hashed allocator-aware; the lag check's raw TMU1 samples are out.
+although it sits among the saved contexts; the heap is hashed allocator-aware; the lag check's raw TMU1 samples are out, and
+so are two words in the game's own data that hold places in the picture's list (`flat_lists`).
 
 Field and clock state stays in on purpose: game logic reads the vsync countdown and a peripheral word a callback
 rewrites, so a native engine must run the vsync handler once per field and answer clock reads from the timeline.

@@ -16,7 +16,7 @@
 #   --keep          leave the captures there at the end (as always with --caps)
 #   --only APP      only the app (play) or only the hardware test (hwtest); default both, as a release needs. One order
 #                   serves both: --only hwtest needs --prove or --check
-#   --places N      only N pictures of each place are counted for the order (all: some 900 pictures, 10 minutes for each
+#   --places N      only N pictures of each place are counted for the order (all: some 900 pictures, 20 minutes for each
 #                   app). What an earlier order knows of code that did not run this time is kept
 #   --set "NAME=VALUE ..."   variables of the program (switches of the core) for the counts, where they shall not be as the
 #                   app sets them for a player: those the simulator sets by itself (armsim.c, the list on[], which

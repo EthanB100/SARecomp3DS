@@ -1,6 +1,7 @@
 /* Check of the Menu's place names (source/core/game/warp_targets.c): a stage's sections are numbered per
- * character, in play order (= act order), and a stage the character plays in one section has no number. Host only,
- * no game data:
+ * character, in the order the game leads him through them (which is not always act order), and a stage the character
+ * plays in one section has no number; and the rows that begin at a place inside an act (WarpPlace). Host only, no game data; the same order is walked in the game itself by
+ * tools/gates.sh section-order:
  *   clang -O2 -std=c11 -Wall -D_CRT_SECURE_NO_WARNINGS -Isource tests/sections_check.c source/core/game/warp_targets.c
  *     source/core/game/scene.c source/core/game/place_names.c -o build/tests/sections.exe && build/tests/sections.exe
  * Also the bottom screen's area names (source/core/game/place_names.c, t_areas).
@@ -67,57 +68,79 @@ static int good_name(const char *s, int max) {
     return !strstr(s, "act");
 }
 
-/* every character, every action level with story rows: 1..n in act order, one section without a number */
+/* The acts of every character's every action stage, in the order he comes to them ("A": act 1 once more, after the act
+ * before it: a section of its own, row act 1 | WT_AGAIN): written out here apart from the table under test (the trial
+ * menu's start acts, the stages' act changes, console play logs). */
+#ifndef AGAIN_OFF /* tests/run.sh: 1 with a copy of the table in which Amy's castle after the hall is no row (its one line) */
+#define AGAIN_OFF 0
+#endif
+static const struct { int ch, lv; const char *acts; } k_played[] = {
+    {0, 1, "01"}, {0, 2, "012"}, {0, 3, "01"}, {0, 4, "012"}, {0, 5, "01"}, {0, 6, "012"}, {0, 7, "012"},
+    {0, 8, "012"}, {0, 9, "0231"}, {0, 10, "012"},
+    {2, 2, "2"}, {2, 4, "0"}, {2, 6, "0"}, {2, 8, "2"}, {2, 9, "1"},
+    {3, 4, "2"}, {3, 5, "2"}, {3, 6, "2"}, {3, 7, "1"}, {3, 9, "0"},
+    {5, 3, AGAIN_OFF ? "12" : "12A"}, {5, 10, "0"}, {5, 12, "01"},
+    {6, 1, "0"}, {6, 2, "0"}, {6, 5, "1"}, {6, 10, "2"}, {6, 12, "2"},
+    {7, 1, "2"}, {7, 3, "1"}, {7, 8, "3"}, {7, 12, "0"},
+};
+
+/* every character, every action level: the sections are his story rows, each once, numbered 1..n in played order, one
+ * section without a number; the Menu's list has them in the same order */
+static int act_char(int act) { return act == (1 | WT_AGAIN) ? 'A' : '0' + act; }
+
 static void t_numbering(void) {
     int ok = 1, nlv = 0;
     for (int c = 0; c < 6; c++) {
-        int ch = k_chars[c];
+        int ch = k_chars[c], nrows = 0;
+        WarpTarget list[64];
+        const WarpTarget *t = warp_targets(ch, WT_ACTION, &nrows);
+        for (int i = 0; i < nrows && i < 64; i++) list[i] = t[i];
         for (int lv = 0; lv <= 12; lv++) {
-            int n = -1, k = 0, prev_act = -1;
-            for (int act = 0; act < 8; act++) {
-                const WarpTarget *t = warp_target_find(lv, act);
-                if (!t || t->cat != WT_ACTION || !(t->story & WT_CH(ch))) {
-                    int m = 0;
-                    if (warp_section(ch, lv, act, &m) != 0) {
+            const char *acts = "";
+            for (size_t i = 0; i < sizeof k_played / sizeof k_played[0]; i++)
+                if (k_played[i].ch == ch && k_played[i].lv == lv) acts = k_played[i].acts;
+            const int n = (int)strlen(acts);
+            nlv += n > 0;
+            for (int act = 0; act < 0x18; act++) {
+                const WarpTarget *r = warp_target_find(lv, act);
+                const int story = r && r->cat == WT_ACTION && (r->story & WT_CH(ch));
+                const char *at = strchr(acts, act_char(act));
+                const int want = at ? (int)(at - acts) + 1 : 0;
+                int m = -1, s = warp_section(ch, lv, act, &m);
+                if (s != want || m != n || story != (want > 0)) {
+                    ok = 0;
+                    printf("     char %d %d,%d: section %d of %d, want %d of %d%s\n", ch, lv, act, s, m, want, n,
+                           story != (want > 0) ? " (and the story row does not agree)" : "");
+                }
+                if (!s) continue;
+                char nm[48];
+                if (ch == 0 && lv == 9) { /* names, no numbers */
+                    if (strpbrk(name(ch, lv, act), "0123456789") || strpbrk(label(ch, lv, act), "0123456789")) {
                         ok = 0;
-                        printf("     char %d %d,%d: a section that is not a story row\n", ch, lv, act);
+                        printf("     char 0 9,%d: \"%s\" / \"%s\" has a number\n", act, name(ch, lv, act), label(ch, lv, act));
                     }
                     continue;
                 }
-                int m = 0, s = warp_section(ch, lv, act, &m);
-                k++;
-                if (s != k || act <= prev_act) {
+                if (n == 1) snprintf(nm, sizeof nm, "%s", warp_level_name(lv));
+                else snprintf(nm, sizeof nm, "%s %d", warp_level_name(lv), s);
+                if (!eq(name(ch, lv, act), nm)) {
                     ok = 0;
-                    printf("     char %d %d,%d: section %d, want %d\n", ch, lv, act, s, k);
-                }
-                if (n < 0) n = m;
-                else if (m != n) ok = 0;
-                prev_act = act;
-            }
-            if (k == 0) continue;
-            nlv++;
-            if (n != k) {
-                ok = 0;
-                printf("     char %d level %d: count %d, rows %d\n", ch, lv, n, k);
-            }
-            for (int act = 0; act < 8; act++) {
-                int m = 0, s = warp_section(ch, lv, act, &m);
-                if (!s) continue;
-                char want[48];
-                if (n == 1) snprintf(want, sizeof want, "%s", warp_level_name(lv));
-                else snprintf(want, sizeof want, "%s %d", warp_level_name(lv), s);
-                if (!eq(name(ch, lv, act), want)) {
-                    ok = 0;
-                    printf("     char %d %d,%d: \"%s\", want \"%s\"\n", ch, lv, act, name(ch, lv, act), want);
+                    printf("     char %d %d,%d: \"%s\", want \"%s\"\n", ch, lv, act, name(ch, lv, act), nm);
                 }
                 if ((n == 1) != !label(ch, lv, act)[0]) {
                     ok = 0;
                     printf("     char %d %d,%d: label \"%s\"\n", ch, lv, act, label(ch, lv, act));
                 }
             }
+            for (int i = 0, k = 0; i < nrows; i++)
+                if (list[i].level == lv && (k >= n || act_char(list[i].act) != acts[k++])) {
+                    ok = 0;
+                    printf("     char %d level %d: the list's entry %d is act %d\n", ch, lv, k, list[i].act);
+                }
         }
     }
-    check(ok && nlv > 20, "every character's sections: 1..n in act order, one section unnumbered");
+    check(ok && nlv == sizeof k_played / sizeof k_played[0],
+          "every character's sections: 1..n in played order, the list too, one section unnumbered");
 }
 
 static void t_cases(void) {
@@ -141,12 +164,21 @@ static void t_cases(void) {
           "Sonic, outside the story: Emerald Coast (Big)");
     check(eq(name(0, 12, 0), "Hot Shelter 1 (Amy)"), "Sonic, outside the story: Hot Shelter 1 (Amy)");
     g_warp_extras = 0;
-    check(eq(name(0, 9, 2), "Casinopolis 3") && eq(label(0, 9, 2), "Section 3 (pinball)") &&
-              eq(label(0, 9, 3), "Section 4 (pinball)"),
-          "Sonic: Casinopolis 3 and 4, pinball");
+    check(eq(name(0, 9, 0), "Casinopolis main hall") && eq(name(0, 9, 2), "Sonic pinball table") &&
+              eq(name(0, 9, 3), "Nights pinball table") && eq(name(0, 9, 1), "Casinopolis sewers"),
+          "Sonic: the four parts of Casinopolis have names, no numbers");
+    check(eq(label(0, 9, 0), "Main hall") && eq(label(0, 9, 2), "Sonic pinball table") &&
+              eq(label(0, 9, 3), "Nights pinball table") && eq(label(0, 9, 1), "Sewers"),
+          "Sonic: Casinopolis' rows in the menu");
     check(eq(label(0, 8, 2), "Section 3 (snowboard)") && eq(name(0, 8, 2), "Ice Cap 3"), "Sonic: Ice Cap 3, snowboard");
     check(eq(name(5, 3, 1), "Twinkle Park 1") && eq(name(5, 3, 2), "Twinkle Park 2") && eq(label(5, 3, 2), "Section 2"),
           "Amy: Twinkle Park 1 and 2");
+    if (AGAIN_OFF) check(!warp_target_offered(5, 3, 1 | WT_AGAIN) && !warp_place(5, 3, 1 | WT_AGAIN) &&
+                             warp_section(5, 3, 1, &n) == 1 && n == 2, "Twinkle Park 3 off: Amy has two sections again");
+    else check(eq(name(5, 3, 1 | WT_AGAIN), "Twinkle Park 3") && eq(label(5, 3, 1 | WT_AGAIN), "Section 3") &&
+              warp_target_offered(5, 3, 1 | WT_AGAIN) && !warp_target_offered(0, 3, 1 | WT_AGAIN) &&
+              !warp_target_offered(7, 3, 1 | WT_AGAIN) && warp_section(0, 3, 1 | WT_AGAIN, &n) == 0 && n == 2,
+          "Twinkle Park 3, the castle after the hall of mirrors: Amy's alone");
     check(eq(name(5, 10, 0), "Final Egg") && eq(name(5, 12, 1), "Hot Shelter 2"), "Amy: Final Egg, Hot Shelter 2");
     check(eq(name(6, 10, 2), "Final Egg") && eq(name(6, 12, 2), "Hot Shelter"), "Gamma: Final Egg, Hot Shelter");
     check(eq(name(7, 8, 3), "Ice Cap") && eq(label(7, 8, 3), "") && eq(name(7, 3, 1), "Twinkle Park"), "Big: Ice Cap");
@@ -178,11 +210,11 @@ static void t_lists(void) {
         int ch;
         const char *want;
     } k_lists[] = {
-        {0, "1,0 1,1 2,0 2,1 2,2 9,0 9,1 9,2 9,3 8,0 8,1 8,2 3,0 3,1 4,0 4,1 4,2 5,0 5,1 6,0 6,1 6,2 7,0 7,1 7,2 "
+        {0, "1,0 1,1 2,0 2,1 2,2 9,0 9,2 9,3 9,1 8,0 8,1 8,2 3,0 3,1 4,0 4,1 4,2 5,0 5,1 6,0 6,1 6,2 7,0 7,1 7,2 "
             "10,0 10,1 10,2"},
         {2, "2,2 9,1 8,2 6,0 4,0"},
         {3, "4,2 9,0 5,2 7,1 6,2"},
-        {5, "3,1 3,2 12,0 12,1 10,0"},
+        {5, AGAIN_OFF ? "3,1 3,2 12,0 12,1 10,0" : "3,1 3,2 3,17 12,0 12,1 10,0"},
         {6, "10,2 1,0 2,0 5,1 12,2"},
         {7, "3,1 8,3 1,2 12,0"},
     };
@@ -199,12 +231,42 @@ static void t_lists(void) {
     }
     /* and the counts the menu shows ("3 sections"), per stage */
     int n = 0;
-    check(warp_section(0, 9, 3, &n) == 4 && n == 4 && warp_section(0, 1, 1, &n) == 2 && n == 2 &&
+    check(warp_section(0, 9, 1, &n) == 4 && n == 4 && warp_section(0, 1, 1, &n) == 2 && n == 2 &&
               warp_section(0, 5, 1, &n) == 2 && n == 2 && warp_section(0, 10, 2, &n) == 3 && n == 3,
           "Sonic's counts: Casinopolis 4, Emerald Coast 2, Red Mountain 2, Final Egg 3");
     check(warp_section(6, 1, 0, &n) == 1 && n == 1 && warp_section(7, 1, 2, &n) == 1 && n == 1 &&
               warp_section(7, 12, 0, &n) == 1 && n == 1 && warp_section(5, 12, 0, &n) == 1 && n == 2,
           "Gamma's and Big's one section, Amy's Hot Shelter 1 of 2");
+}
+
+/* the rows that begin at a place inside an act: which, for whom, and the row a player is in by the restart point */
+static void t_places(void) {
+    int ok = 1, n = 0;
+    for (int ch = 0; ch < 8; ch++)
+        for (int lv = 0; lv < 43; lv++)
+            for (int act = 0; act < 0x20; act++) {
+                const WarpPlace *p = warp_place(ch, lv, act);
+                if (!p) continue;
+                n++;
+                const WarpTarget *t = warp_target_find(lv, act);
+                ok &= t && t->cat == WT_ACTION && (t->story & WT_CH(ch)) && p->in < 8 && (act < 8 || act == (p->in | WT_AGAIN));
+            }
+    const WarpPlace *ice = warp_place(0, 8, 2), *tp = warp_place(5, 3, 1 | WT_AGAIN);
+    check(ok && n == 2 - AGAIN_OFF && ice && ice->in == 1 && (AGAIN_OFF ? !tp : tp && tp->in == 1), "two places: Sonic's Ice Cap 3, Amy's Twinkle Park 3");
+    if (!ice) return;
+    WarpRestart r = {8 << 8 | 1, 1, {ice->pos[0] + 20, ice->pos[1], ice->pos[2] - 20}};
+    check(warp_row_act(0, 8, 1, &r) == 2, "begun at the end of the cave: Ice Cap 3");
+    check(warp_row_act(2, 8, 1, &r) == 1 && warp_row_act(0, 8, 2, &r) == 2 && warp_row_act(0, 8, 0, &r) == 0,
+          "another character, another act: the game's act");
+    r.valid = 0;
+    check(warp_row_act(0, 8, 1, &r) == 1, "no restart point: the game's act");
+    WarpRestart f = {8 << 8 | 1, 1, {1060, 336, 280}}, o = {2 << 8 | 1, 1, {0, 0, 0}};
+    check(warp_row_act(0, 8, 1, &f) == 1, "come into the cave from Ice Cap 1: Ice Cap 2 to its end");
+    memcpy(o.pos, ice->pos, sizeof o.pos);
+    check(warp_row_act(0, 8, 1, &o) == 1, "a restart point of another level: the game's act");
+    WarpRestart a = {3 << 8 | 1, 1, {350, 100, 550}}, b = {3 << 8 | 1, 1, {723, 70, -358}};
+    check(warp_row_act(5, 3, 1, &a) == (AGAIN_OFF ? 1 : 1 | WT_AGAIN) && warp_row_act(5, 3, 1, &b) == 1 && warp_row_act(7, 3, 1, &a) == 1,
+          "Amy's castle: section 3 after the hall, 1 before it; Big's is one");
 }
 
 /* every name and label offered to any character, with and without the extras */
@@ -284,6 +346,7 @@ int main(void) {
     t_numbering();
     t_cases();
     t_lists();
+    t_places();
     t_offered();
     t_areas();
     printf("sections_check: %d checks, %d failed\n", g_checks, g_fails);

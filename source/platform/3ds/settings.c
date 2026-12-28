@@ -59,7 +59,6 @@ static const SKey k_keys[SK_COUNT] = {
     [SK_VIDEO] = {"video", 0, 1, 1, w_video, A_NEXT},
     [SK_UPDATE_CHECK] = {"update_check", 0, 1, 1, w_bool, A_NEXT},
     [SK_SOUND_OUTPUT] = {"sound_output", 0, 1, 1, w_sound, A_LIVE},
-    [SK_STEREO_STRONG] = {"stereo_strong", 0, 1, 1, w_bool, A_LIVE},
 };
 
 static int ok_id(int id) { return id >= 0 && id < SK_COUNT; }
@@ -324,7 +323,6 @@ int settings_cfg_get(const HwConfig *c, int id) {
     case SK_VIDEO: return c->video == 50;
     case SK_UPDATE_CHECK: return c->update_check;
     case SK_SOUND_OUTPUT: return c->sound_output;
-    case SK_STEREO_STRONG: return c->stereo_strong;
     }
     return 0;
 }

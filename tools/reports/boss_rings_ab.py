@@ -6,8 +6,8 @@ the player brought to every boss with 48 rings and "Reset rings at bosses" on, w
 and with 48 rings and the setting off. Asked of each session:
  - every boss of the list was reached in its order, with the control, in all three runs;
  - on: at each boss start (levels 15 to 25) one option:boss_rings poke, old value 48, and no other; the player is made
-   with 0 rings and has 0 at his first control, against Perfect Chaos (level 19) 0 or already Super Sonic's 50, which
-   have come by the end of the visit;
+   with 0 rings and has as many at his first control as in the game entered with 0 (0; a scene before the fight that is
+   watched can give him some; Super Sonic's 50 against Perfect Chaos, level 19, have come by the end of the visit);
  - keep: he is made with 48 at the same places (the Dreamcast's rule: the test sees the difference), no such poke;
  - on and zero: every state line equal but those between the 48 and the setting's 0 in a boss's load. So a boss
    entered with rings and the setting on is, field for field, the Dreamcast game entered with none.
@@ -81,8 +81,10 @@ def check(root, name, places, why):
             why.append('%s/%s: %d writes of the setting while off' % (name, k, len(opts)))
         if k != 'keep':
             for lv, act, made, ctl in v:
-                if made != 0 or ctl not in ((None, 0, 50) if lv == 19 else (None, 0)):
+                if made != 0:
                     why.append('%s/%s: %d,%d made with %d, control with %s' % (name, k, lv, act, made, ctl))
+            if k == 'on' and v != visits(zero[1]):
+                why.append('%s: other rings at the bosses than in the game entered with none' % name)
             for what, lv, act, n, frame in rings:
                 if what == 'left' and lv == 19 and not 0 < n <= 50:
                     why.append('%s/%s: Perfect Chaos left with %d rings in field %d' % (name, k, n, frame))

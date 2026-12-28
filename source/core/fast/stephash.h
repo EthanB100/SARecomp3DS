@@ -68,6 +68,9 @@ u64 stephash_points(void);
 /* The fast engine's gameplay check (host platform/host/stepx.c, docs/FASTCHECK.md): called at every E point n
  * (0-based) after its line is written and before the step lock reads the reference, NULL (the default) for nothing. */
 extern void (*g_stephash_ext)(u32 pc, u64 n);
+/* Around the regions' hashes, 1 before and 0 after: words out of them that a rule leaves otherwise by design (host
+ * unseenmask.h, SA_UNSEEN_MASK=1). NULL (the default): every word as it is. */
+extern void (*g_stephash_mask)(int on);
 /* Step lock re-anchoring (stepx.c): from now on the reference's E point r is paired with this run's r - d
  * (default d = 0: the same index). */
 void stephash_steplock_shift(s64 d);

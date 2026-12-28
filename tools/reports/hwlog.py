@@ -80,13 +80,22 @@ class Run:
         self.replay_fnv = self._find(r"^replay bytes \d+ fnv (\S+)") or "-"
         # the sphere query's far triangles (config trifar): "fast: trifar on|off"; a log from before them has no line: off
         # and the drawing work of a step that is not drawn (config hidden_draw): "fast: hidden on|off", the same
+        # and the placed objects that are too far away (config objfar): "fast: objfar on|off", the same
+        # and a model outside the picture left at once (config unseen): "fast: unseen on|off", the same
+        # and Tails drawn once (config tails_once): "fast: tails once on|off", the same
+        # and a sheet of water as one thing (config water): "fast: water N", a number for its parts, 0 or no line: off
         # (keymix=1 changes them from picture to picture: a state of its own)
-        self.trifar, self.hidden = (next((r.split()[1] for t, r in self.lines if t == "fast" and
-                                          re.match(rule + " (on|off)$", r)), "off") for rule in ("trifar", "hidden"))
+        self.trifar, self.hidden, self.objfar, self.unseen, self.tails_once = (
+            next((r.split()[-1] for t, r in self.lines if t == "fast" and re.match(rule + " (on|off)$", r)), "off")
+            for rule in ("trifar", "hidden", "objfar", "unseen", "tails once"))
+        self.water = next((r.split()[1] for t, r in self.lines if t == "fast" and re.match(r"water \d+$", r)), "0")
+        self.water = "off" if self.water == "0" else self.water
         for t, r in self.lines:
             if t == "keymix" and r.startswith("other instruction counts: "):
-                self.trifar, self.hidden = ("mixed" if name in r else old for name, old in
-                                            (("trifar", self.trifar), ("hidden_draw", self.hidden)))
+                self.trifar, self.hidden, self.objfar, self.unseen, self.tails_once, self.water = (
+                    "mixed" if name in r else old for name, old in
+                    (("trifar", self.trifar), ("hidden_draw", self.hidden), ("objfar", self.objfar), ("unseen", self.unseen),
+                     ("tails_once", self.tails_once), ("water", self.water)))
         # the controller bus's list (config busword): "maple: busword on|off", no line: off
         self.busword = next((r.split()[1] for t, r in self.lines if t == "maple" and re.match("busword (on|off)$", r)), "off")
         self.config = self._find(r"^config (.*)$") or "-"
@@ -104,7 +113,7 @@ class Run:
                 if m:
                     self.checks[int(m.group(1))] = m.group(2)
         # what the replay's checkpoints compared, in the log's own words: less than everything when the run leaves out work
-        # that its recording did not (trifar, hidden_draw), or mixes that (keymix)
+        # that its recording did not (trifar, objfar, hidden_draw, unseen, tails_once, water), or mixes that (keymix)
         said = [r for t, r in self.lines if "the checkpoints compare " in r]
         self.compared = ("sound RAM alone" if any("compare sound RAM alone" in r for r in said) else
                          "main and sound RAM, not the CPU" if said else "the CPU, main RAM and sound RAM")
@@ -225,13 +234,16 @@ def overview(runs):
 
 def hashes(runs):
     """The checkpoints' CPU, main RAM and sound RAM hashes. The CPU's has the instruction count in it, which the far
-    triangles change (config trifar): runs in different states of it are compared by their main and sound RAM. The
+    triangles change (config trifar), and the placed objects that are passed over too (config objfar): runs in different
+    states of one of them are compared by their main and sound RAM. The
     drawing work of a step that is not drawn (config hidden_draw) changes some words of main RAM too that nothing
-    reads: runs in different states of that are compared by their sound RAM."""
+    reads, and so do leaving a model outside the picture at once (config unseen), drawing Tails once (config
+    tails_once) and a sheet of water as one thing (config water): runs in different states of these are compared by their
+    sound RAM."""
     section("State hashes (every 3000 frames) and replay checks")
     frames = sorted(set().union(*[set(r.hashes) for r in runs]))
-    hid = len({r.hidden for r in runs}) > 1
-    mixed = hid or len({r.trifar for r in runs}) > 1
+    hid = len({(r.hidden, r.unseen, r.tails_once, r.water) for r in runs}) > 1
+    mixed = hid or len({(r.trifar, r.objfar) for r in runs}) > 1
     rows = []
     for f in frames:
         vals = [r.hashes.get(f) for r in runs]
@@ -251,12 +263,14 @@ def hashes(runs):
             print("%s vs %s: busword %s and %s: the game gets the pad in fields in which the other run's got none, from the "
                   "first use of the memory card on: a difference from there on is expected" %
                   (r.label, ref.label, r.busword, ref.busword))
-        if r.trifar != ref.trifar or r.hidden != ref.hidden:
-            hid = r.hidden != ref.hidden
+        if (r.trifar, r.objfar, r.hidden, r.unseen, r.tails_once, r.water) != (
+                ref.trifar, ref.objfar, ref.hidden, ref.unseen, ref.tails_once, ref.water):
+            hid = (r.hidden, r.unseen, r.tails_once, r.water) != (ref.hidden, ref.unseen, ref.tails_once, ref.water)
             common = sorted(set(ref.hashes) & set(r.hashes))
             bad = [f for f in common if ref.hashes[f][1 + hid:] != r.hashes[f][1 + hid:]]
             print("%s vs %s: %s: other CPU%s hashes and instruction counts are expected; %ssound RAM %s" %
-                  (r.label, ref.label, ", ".join("%s %s and %s" % (k, getattr(r, k), getattr(ref, k)) for k in ("trifar", "hidden")
+                  (r.label, ref.label, ", ".join("%s %s and %s" % (k, getattr(r, k), getattr(ref, k)) for k in
+                                                 ("trifar", "objfar", "hidden", "unseen", "tails_once", "water")
                                                  if getattr(r, k) != getattr(ref, k)),
                    " and main RAM" if hid else "", "" if hid else "main and ",
                    "DIFFER first at checkpoint %d" % bad[0] if bad else

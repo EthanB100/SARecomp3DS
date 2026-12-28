@@ -16,6 +16,7 @@ b64    tools/packaging/mkbanner.py            # bannertool's 0x1580-byte CGFX ba
 numrun source/core/natives/game_native2.c   # k_g2_ranges: hashed code ranges {start, length, FNV-1a}, addresses and hashes, no game bytes
 numrun source/core/sh4.c            # ftrc_selfcheck's IEEE 754 double edge values (0x41DFFFFFFFC00000 = 2147483647.0, ...)
 numrun source/core/game/warp_targets.c   # k_story: each character's stage order for the Menu (its own level numbers)
+numrun source/core/game/bottom_info.c    # k_exit: three rows written for this file (level, acts, character, the point where stage code changes the act) for the progress bar; no game bytes
 numrun tests/yuv_tex_check.c        # the YUV texture check's test sizes and strides
 numrun tests/njcw_check.c           # k_z, k_odd: IEEE 754 single edge values (0, 1 and their neighbours, denormals, infinities, NaNs) for the near clip's forged depths; no game bytes
 numrun source/core/game/sceneskip_table.c   # the scene skip: event ids, story-flag numbers and values, code-window lengths and FNV-1a hashes (a description of behaviour, no game bytes)

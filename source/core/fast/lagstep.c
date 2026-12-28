@@ -22,6 +22,7 @@ int g_lag_on;
 static int g_mode, g_want;
 static int g_last_dec;   /* the previous decision (0 before the first lag picture) */
 static int g_applied;    /* the step was applied in the picture now running */
+static u32 g_want_field; /* mode 4: the one field the wish is for */
 static LagStats g_st;
 static void (*g_logfn)(const char *line);
 
@@ -73,11 +74,19 @@ int lagstep_init(int mode) {
 }
 
 int lagstep_mode(void) { return g_mode; }
-int lagstep_wanted(void) { return g_mode == LAG_ALWAYS ? 1 : g_want; }
+int lagstep_wanted(void) {
+    if (g_mode == LAG_CLOCK && g_want_field < (u32)dc_stats()->frames) return 0; /* its field has passed: used or not, it is over */
+    return g_mode == LAG_ALWAYS ? 1 : g_want;
+}
 const LagStats *lagstep_stats(void) { return &g_st; }
 
 void lagstep_want(u32 frame, int on) {
     on = on != 0;
+    if (g_mode == LAG_CLOCK) { /* for this field alone; the decision writes the line */
+        g_want = on;
+        g_want_field = frame;
+        return;
+    }
     if (g_mode < LAG_SELECTIVE || on == g_want) return;
     g_want = on;
     g_st.wants++;
@@ -91,6 +100,13 @@ static int cadence_now(void) {
 }
 int lagstep_cadence(void) { return g_lag_on && cadence_now(); }
 int lagstep_gameplay(void) { return cadence_now(); }
+/* places with a pace of their own, left to it (lagstep.h): 35 Twinkle Circuit, 36 and 37 Sky Chase, 39 to 41 the Chao
+ * gardens, 42 the Chao races. 38 is Sand Hill, a stage like the others */
+static int own_pace(u32 level) { return level >= 35u && level <= 42u && level != 38u; }
+int lagstep_play(void) {
+    return g_lag_on && cadence_now() && sa_rd16(SA_V_LSTATE) == 0xFu && sa_rd32(SA_V_EVENT) == 0xFFFFFFFFu &&
+           !sa_rd32(SA_V_DEMO) && !own_pace(sa_rd16(SA_V_LEVEL)) && dc_stats()->field_cycles < DC_CPU_HZ / 55u;
+}
 
 void lagstep_epoint(Sh4 *c, u32 pc) {
     u32 o = pc & 0x1FFFFFFFu;
@@ -120,9 +136,13 @@ void lagstep_epoint(Sh4 *c, u32 pc) {
         } else if (cadence_now()) g_st.natural++;
         return;
     }
-    if (i != 1u || !cadence_now()) return;
+    if (i != 1u || !(g_mode == LAG_CLOCK ? lagstep_play() : cadence_now())) return;
     /* the wait before body 1: the decision for this picture */
     int lag = g_mode == LAG_ALWAYS ? 1 : g_want;
+    if (g_mode == LAG_CLOCK) {
+        lag = g_want && g_want_field == (u32)dc_stats()->frames;
+        g_want = 0; /* used up */
+    }
     g_st.pictures++;
     if (lag) {
         /* the wait spins while C > -1: C 1 -> 0 (the vsync callback's zero branch: the sound server, the per-level
@@ -132,6 +152,14 @@ void lagstep_epoint(Sh4 *c, u32 pc) {
         g_st.steps++;
         if (ret == 0x0C04EB38u) g_st.twin++;
         g_applied = 1;
+    }
+    if (g_mode == LAG_CLOCK) {
+        if (lag && !g_last_dec) g_st.runs++;
+        g_last_dec = lag;
+        if (lag)
+            out("lag: third %u line %u total %u", (unsigned)dc_stats()->frames, (unsigned)dc_fast_line(),
+                (unsigned)g_st.steps);
+        return;
     }
     if (lag != g_last_dec) {
         g_last_dec = lag;
@@ -273,6 +301,72 @@ int lagstep_policy_field(LagPolicy *p, int cadence, int rendered, double work_ms
     p->persist = why ? p->persist + 1u : 0u;
     if (why && p->persist >= LAG_PERSIST && !(p->changed && p->fields < p->min)) change(p, !p->want, why);
     return p->want;
+}
+
+/* ---- mode 4's account (platform side; lagstep.h) ---- */
+
+void lagstep_clock_clear(LagClock *k) {
+    if (k->clean) return;
+    k->owed = k->pic = 0;
+    k->left = k->idle = 0;
+    k->want = 0;
+    k->settle = LAGC_SETTLE;
+    k->clean = 1;
+    k->clears++;
+}
+
+void lagstep_clock_init(LagClock *k) {
+    memset(k, 0, sizeof *k);
+    k->settle = LAGC_SETTLE;
+    k->scene = ~0u;
+    k->clean = 1;
+}
+
+int lagstep_clock_enable(LagClock *k, int on) {
+    if (k->off == !on) return 0;
+    k->off = !on;
+    lagstep_clock_clear(k);
+    return 1;
+}
+
+int lagstep_clock_field(LagClock *k, int play, s64 spent, s64 field, u32 pictures, u32 steps, u32 scene) {
+    const int began = pictures != k->pictures, third = steps != k->steps;
+    k->pictures = pictures;
+    k->steps = steps;
+    if (k->off || !play || field <= 0) {
+        lagstep_clock_clear(k);
+        return k->want;
+    }
+    if (scene != k->scene) {
+        k->scene = scene;
+        lagstep_clock_clear(k);
+    }
+    if (began) { /* the picture's first field: its decision was taken in it */
+        k->clean = 0;
+        k->idle = 0;
+        k->left = third ? 3u : 2u;
+    } else if (k->clean) return k->want; /* nothing to count before the first picture */
+    else if (++k->idle > LAGC_NOPIC) { /* a load inside play */
+        lagstep_clock_clear(k);
+        return k->want;
+    }
+    k->pic += spent - field;
+    k->want = 0; /* while a picture runs nothing is wished */
+    const int whole = k->left != 0;
+    if (whole && --k->left) return 0; /* the picture goes on */
+    /* it has passed (whole), or a field without a picture came after it */
+    const s64 most = field * LAGC_MOST_10TH / 10;
+    s64 d = k->pic;
+    k->pic = 0;
+    if (d > most) { d = most; k->hitches++; }
+    d += k->owed;
+    k->owed = d < 0 ? 0 : d > field * LAGC_CAP ? field * LAGC_CAP : d;
+    if (k->settle) { /* the first pictures after a clear */
+        if (whole) k->settle--;
+        k->owed = 0;
+    }
+    k->want = k->owed >= field;
+    return k->want;
 }
 
 #endif /* FAST_RT || LAGSTEP_POLICY_ONLY */

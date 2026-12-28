@@ -60,7 +60,7 @@ echo icon > $T.smdh; echo 3dsx > $T.3dsx
 '''
 # a build that has to wait; %s: what happens to it as soon as it does
 WAITS = '''unset MEANWHILE; set -m; ./build.sh > waits.txt 2>&1 & p=$!
-for i in $(seq 200); do ! grep -q ^waiting waits.txt || break; sleep .2; done
+while ! grep -q ^waiting waits.txt && kill -0 $p 2> /dev/null; do sleep .2; done
 %s; wait $p; rc=$?; cat waits.txt; exit $rc'''
 MAKEROM = r'''#!/bin/sh
 # stands in for makerom: the CIA is "CIA" and the program. MAKEROM_DOES: wrong (one byte), cut (half of it, then the run is killed)
@@ -193,6 +193,7 @@ class Checkout:
         e.update(SA_LOCAL_ENV=self.dir + "/no.env", DEVKITPRO_WIN=self.dir + "/dkp", DEVKITARM=self.dir + "/dkp/arm",
                  SA_BUILD_SLOTS_DIR=self.dir + "/slots", SA_OBJCACHE="0", SA_PYTHON=PY, PYTHON=PY, MAKEROM=self.dir + "/makerom",
                  SA_UPDATE_MANIFEST=self.dir + "/manifest-v1.txt", FORGE=ROOT + "/tests/forged_elf.py", KEYS=" ".join(KEYS),
+                 SOURCE_DATE_EPOCH="1767312000",     # one build id: with the clock's, a minute that turns between two builds hides a fault
                  GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_CEILING_DIRECTORIES=OUT)
         for who in ("AUTHOR", "COMMITTER"):
             e.update({"GIT_%s_NAME" % who: "check", "GIT_%s_EMAIL" % who: "check@localhost"})

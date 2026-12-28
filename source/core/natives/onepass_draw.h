@@ -484,23 +484,35 @@ static inline u32 md_first(Sh4 *c, const u8 *mp, u8 *D, u32 ao, u32 m20) {
     return n;
 }
 
+#include "core/natives/unseen.h"    /* md_unseen: such a model is left at once */
+
 #if DG_G2
 /* The model of nv points that the transform has just left at v, its first one beyond the edges m: does all of it lie outside
  * the picture (offscreen.h)? The strip routines of its sets ask g_nj_out. (r13: its points that are not in front of the near
- * plane.) */
-static __attribute__((noinline)) void md_outside(const Sh4 *c, const u8 *v, u32 nv, u32 m) {
+ * plane.) Returns 1 for a model that may be left at once (unseen.h), 2 for one with points behind the near plane: the switch
+ * is on, and it lies outside with the wide sides too, whatever g_off_wide says, so that a recording's instruction count does
+ * not hang on the 3D settings. */
+static __attribute__((noinline)) int md_outside(const Sh4 *c, const u8 *v, u32 nv, u32 m) {
     const OffU32 *const p = (const OffU32 *)v;
     const int wide = g_off_wide && !OP_PLANT(32);
-    if (nv > 0x1000u || (!g_ta_640 && !OP_PLANT(31))) return;
+    int leave = 0;
+    if (nv > 0x1000u || (!g_ta_640 && !OP_PLANT(31))) return 0;
     if (LIKELY(!c->r[13]) || OP_PLANT(30)) {
-        if (!(g_offscreen & NJO_CLEAR) || !off_clear(p, nv, m, wide, &g_nj_out.zlo, &g_nj_out.zhi)) return;
+        if (!(g_offscreen & NJO_CLEAR)) return 0;
+        leave = g_unseen_on && off_clear(p, nv, m, 1, &g_nj_out.zlo, &g_nj_out.zhi);
+        if (!leave && ((g_unseen_on && wide) || !off_clear(p, nv, m, wide, &g_nj_out.zlo, &g_nj_out.zhi))) return 0;
+        UN_SEEN(leave ? "asked: clear" : "asked: clear, outside the narrow sides alone");
         OP_SEEN("model: outside, clear of the near plane");
     } else {
-        if (!(g_offscreen & NJO_NEAR) || !off_near(p, nv, wide, &g_nj_out.zlo, &g_nj_out.zhi)) return;
+        if (!(g_offscreen & NJO_NEAR)) return 0;
+        leave = g_unseen_on && off_near(p, nv, 1, &g_nj_out.zlo, &g_nj_out.zhi) ? 2 : 0;
+        if (!leave && ((g_unseen_on && wide) || !off_near(p, nv, wide, &g_nj_out.zlo, &g_nj_out.zhi))) return 0;
+        UN_SEEN(leave ? "asked: near" : "asked: near, outside the narrow sides alone");
         OP_SEEN("model: outside, at the near plane");
     }
     g_nj_out.on = 1;
     g_nj_out.models++;
+    return leave;
 }
 #endif
 
@@ -553,7 +565,8 @@ back_tr: {
             const u32 vo = dw_at(dw_r32(G + 60));
             if (LIKELY(DW_VERT(vo) && !(vo & 3u))) {
                 const u32 m = off_code((const OffU32 *)(D + (s32)vo));
-                if (UNLIKELY(m)) md_outside(c, D + (s32)vo, nv, m);
+                const int out = UNLIKELY(m) ? md_outside(c, D + (s32)vo, nv, m) : 0;
+                if (UNLIKELY(out) && md_unseen(c, e, mp, out > 1)) { n = 3; goto back; }
             }
         }
 #endif
@@ -649,6 +662,13 @@ steps:
 #define SM_RUN(c, e, n) 0
 #endif
 
+#if DG_G2 && !defined(__3DS__)
+#include "platform/host/unseencheck.h"  /* SA_UNSEEN_CHECK: a model outside left at once beside the whole draw */
+#define MD_DRAW(c, e, n) (UNLIKELY(g_unc_on) ? unc_run((c), (e), (n)) : md_draw((c), (e), 0, (n)))
+#else
+#define MD_DRAW(c, e, n) md_draw((c), (e), 0, (n))
+#endif
+
 /* The draw's own words, its stages: all that md_draw needs before anything is written. */
 static inline int md_ready(const Sh4 *c, u32 need) {
 #if DG_G2
@@ -665,7 +685,7 @@ static __attribute__((noinline)) int md_run(Sh4 *c) {
     if (UNLIKELY(c->gbr != 0x8C000000u + DW_GBR || NOFIT(c->slice_left < MD_MOST))) return 0;
     unsigned e = pc == 0x8C037098u;
     if (pc != 0x8C03700Cu && !e) {
-        if (pc == 0x8C037108u) return LIKELY(md_ready(c, MD_NEED)) ? SM_RUN(c, 2, 0) || md_draw(c, 2, 0, 0) : 0;
+        if (pc == 0x8C037108u) return LIKELY(md_ready(c, MD_NEED)) ? SM_RUN(c, 2, 0) || MD_DRAW(c, 2, 0) : 0;
 #ifdef G2_SELFTEST
         /* where a stage returned: the self-test's builds leave at every stage (no draw glue there), so what follows them is
          * checked against the interpreter too; elsewhere the few models that come back this way go on with the steps */
@@ -772,7 +792,7 @@ side:
         r[7] = c->pr;
         SETT(0);
         c->mem_stores += 6;
-        return SM_RUN(c, e, n) || md_draw(c, e, 0, n);
+        return SM_RUN(c, e, n) || MD_DRAW(c, e, n);
     }
 culled:
     SETT(1);

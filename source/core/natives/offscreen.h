@@ -16,12 +16,12 @@
  * plane leaves of it. A point on the eye's plane, an infinity and no number at all lie nowhere: 0.
  *
  * The edges are 32 dots out, for the rounding of the transform and of the clipper and for 3D, where each eye sees up to 25
- * dots past the sides, 31 with the picture's 4:3 shape (core/video/pvr_s3d.h pvr_s3d_cull_pad). A stronger 3D needs wider
- * edges; tests/offscreen_check.c asks. The compares are on the floats' bits: no waiting for the FPU's flags, and nothing
- * depends on a rounding mode.
+ * dots past the sides at a strength of up to 15 px, 31 with the picture's 4:3 shape (core/video/pvr_s3d.h
+ * pvr_s3d_cull_pad). A stronger 3D needs wider edges; tests/offscreen_check.c asks. The compares are on the floats' bits:
+ * no waiting for the FPU's flags, and nothing depends on a rounding mode.
  *
- * With the setting Stronger 3D on (config stereo_strong) an eye sees up to 49 dots past a side, so then what lies beyond a
- * side by less than 50 dots is sent too (g_off_wide). The test at every model and at every cut triangle stays the narrow
+ * With the 3D slider in its upper part (above 15 px, up to 21) an eye sees up to 43 dots past a side, so then what lies
+ * beyond a side by less than 50 dots is sent too (g_off_wide). The test at every model and at every cut triangle stays the narrow
  * one; only what it finds outside is asked again with the wide sides.
  *
  * OFF_PLANT(61..66): the planted faults of tests/offscreen_check.c; 0 elsewhere. */
@@ -40,10 +40,19 @@
 #define NJO_NEAR    2
 #define NJO_CUT     4
 #define NJO_BUILT   (NJO_CLEAR | NJO_NEAR | NJO_CUT)
+#define NJO_MODELS  (NJO_CLEAR | NJO_NEAR)              /* what g_unseen_on needs, both */
 extern int g_offscreen;
 /* 1: the wide sides (above). The 3DS sets it between two pictures (pvr_c3d.c s3d_cull_xpad), at least two pictures before
  * the first one that is shown at more than 15 px (s3d_plan.h s3d_full_step); host SA_OFFSCREEN_WIDE. In njdraw.c. */
 extern int g_off_wide;
+/* 1: a model that lies outside whole is left right after the question, before its lights and its sets (unseen.h). It is what
+ * NJO_CLEAR and NJO_NEAR find: never 1 without both. The game's instruction count and some words of the drawing that nobody
+ * reads are not the same then, so a recording says whether it was on ("fast: unseen on"). It takes a model only when that
+ * lies beyond the wide sides, whatever g_off_wide says: so the count does not depend on the 3D settings. 3DS config unseen (on
+ * unless a file or the recording says otherwise), host SA_UNSEEN=1. g_unseen_left: the models left, since the start. In
+ * njdraw.c. */
+extern int g_unseen_on;
+extern u32 g_unseen_left;
 /* The model being drawn (onepass_draw.h md_draw sets it after the transform and clears it at the end). */
 typedef struct NjOut {
     u32 on;         /* 1: it lies outside the picture, and its part is on */
@@ -65,7 +74,7 @@ typedef u32 __attribute__((may_alias)) OffU32;
 #define OFF_X1_N (0x7F7FFFFFu - OFF_X1)
 #define OFF_Y1 0x44000001u                              /* above 480 + 32 */
 #define OFF_Y1_N (0x7F7FFFFFu - OFF_Y1)
-/* the wide sides: 50 dots out (24 px, the most of the test key stereo_strong_px, at 4:3: 49) */
+/* the wide sides: 50 dots out (the slider's top, 21 px, at 4:3: 43; they would do for 24) */
 #define OFF_WLO 0xC2480001u                             /* below -50 */
 #define OFF_WLO_N (0xFF7FFFFFu - OFF_WLO)
 #define OFF_WX1 0x442C8001u                             /* above 640 + 50 */

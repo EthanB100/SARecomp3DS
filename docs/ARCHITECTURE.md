@@ -121,9 +121,9 @@ or through `recomp_enter`.
 Native blocks are C that replaces the hottest guest code, under the same contract as a generated block: the lookup
 tries them first, and a native runs only while the hashes of all its code ranges match, so a changed overlay or a mod
 simply gets none. Each is cut into segments with fixed instruction counts so it can stop exactly at a slice boundary.
-Floats are computed with the same expressions in the guest's order ([design/natives.md](design/natives.md)). Three files
-go further, in the fast engine alone: `trifar.c`, `longline.c` and `hidden.c` leave out work that cannot change the
-game, and do not count its instructions.
+Floats are computed with the same expressions in the guest's order ([design/natives.md](design/natives.md)). Four files
+go further, in the fast engine alone: `trifar.c`, `longline.c`, `objfar.c`, `water.c` and `hidden.c` leave out work that
+cannot change the game, and do not count its instructions.
 
 | File | What |
 |---|---|
@@ -131,8 +131,11 @@ game, and do not count its instructions.
 | `matrix_native.c`, `matrix_leaf.c` | the matrix library; its short routines in a lean form |
 | `trifar.c` | what a moving sphere can hit: the triangles out of its reach are passed over |
 | `longline.c` | a very long search along a line: the points that nothing can touch are passed over |
+| `objfar.c` | which of a stage's objects come near: those that the players cannot have reached yet are passed over |
+| `water.c` | a level's sheet of water keeps its triangles, and the questions about it look only at those that can answer |
 | `hidden.c` | the drawing work of a step that is not drawn is left out, by a table made from the disc |
 | `game_native.c`, `game_native2.c` | game loops: waits, searches, PRS decompression, collision searches, list walks, a few libm functions |
+| `trails.c` | the glowing trails that the game draws as loose polygons; simple models without textures and light |
 | `shcdiv_native.c` | the compiler runtime's integer division |
 | `source/core/idle_skip.c` | proves a pass of the movie server's polling loop changes nothing and skips repeats until an interrupt ([design/idle-skip.md](design/idle-skip.md)) |
 
@@ -317,7 +320,7 @@ Where the app could follow the Dreamcast, Sonic Adventure DX or its own taste, t
 
 | Topic | Choice |
 |---|---|
-| Rings and music | The Dreamcast's: rings carry into bosses and fields, and field music restarts at area doors. With `boss_rings=1` the eleven bosses start with 0 rings |
+| Rings and music | The Dreamcast's: rings carry into bosses and fields, and field music restarts at area doors. With `boss_rings=1` the eleven boss levels start with 0 rings in Adventure |
 | Video mode | The game's 60 Hz mode; its 50 Hz mode with `video=50`. Never faster than real time |
 | Picture | Stretched over the whole top screen: 800 dots across with the 3D slider down (400 in an emulator), 3D with it up; supersampling off |
 | HUD | On the bottom screen, with the game's own graphics |

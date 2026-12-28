@@ -16,14 +16,14 @@
  *    tools' P 0.25 and P 0.5 (the worked example).
  * 3. The strength's filter: the dead band of 0.2 px (0.19 ignored, 0.21 taken), on at 0.5 px (not at 0.49), off
  *    below 0.4 px (not at 0.4), the clamps (NaN, < 0, > the full strength), 15 px passed, 18 and 24 held to 15;
- *    with Stronger 3D the same at 21, and down to 15 when it is turned off.
- * 4. The slider's strength (pvr_s3d_slider_px), with the setting Stronger 3D off: 0 at the bottom and up
- *    to PVR_S3D_SL_ON, 4.5 px exactly at PVR_S3D_SL_ON, 15 px exactly at the top, a straight line between (checked at
- *    every 1/4096 of the slider), never decreasing, every value 0 or in 4.5..15; the hysteresis (on from
- *    PVR_S3D_SL_ON, off below PVR_S3D_SL_OFF, held at 4.5 between); NaN and values above 1 clamped; the filter after
- *    it never shows a strength under 4.5 or above 15; to the bit 0.5.0's. With Stronger 3D (pvr_s3d_full: 21 px, the
- *    test key's 15 to 24) the same line stretched: 1.4 times as much at every place, and after it is turned off
- *    nothing above 15 again. PVR_S3D_POP_MAX the constant 0.5, pvr_s3d_pop_eff 0 for the
+ *    the same with a full strength of 21, and down to 15 when that comes down.
+ * 4. The full strength for what the slider asks (pvr_s3d_full): 15 px or 21, never less than what is asked, and half a
+ *    pixel between the way up and the way down. The slider's strength (pvr_s3d_slider_px): 0 at the bottom and up
+ *    to PVR_S3D_SL_ON, 6.3 px exactly at PVR_S3D_SL_ON, 21 px exactly at the top, a straight line between (checked at
+ *    every 1/4096 of the slider), never decreasing, every value 0 or in 6.3..21; the line of 0.5.1 with its setting
+ *    Stronger 3D on; the hysteresis (on from PVR_S3D_SL_ON, off below PVR_S3D_SL_OFF, held at 6.3 between); NaN and
+ *    values above 1 clamped; the filter after it never shows a strength under 6.3 or above the full strength.
+ *    PVR_S3D_POP_MAX the constant 0.5, pvr_s3d_pop_eff 0 for the
  *    game's P 0 at every strength (and the PC tools' pop-outs: P held to 6 px, Low and High alike at 24 px); the class
  *    rule's zn (pvr_s3d_zn_eff): the WORLD clamp's knee (1 + pop_eff) / Zc at every strength, pvr_s3d_zn(P, Zc) bit
  *    for bit up to 12 px, and a frame-wide layer between the two old limits classed alike under Low and High at
@@ -269,96 +269,88 @@ static void check_filter(void) {
     a = (PvrS3dFilter){0, 0};
     CHECK(pvr_s3d_filter(&a, 15.0f, 15.0f) == 15.0f && pvr_s3d_filter(&a, 18.0f, 15.0f) == 15.0f && pvr_s3d_filter(&a, 24.0f, 15.0f) == 15.0f,
           "filter: 15 px passed, 18 and 24 held to 15");
-    /* Stronger 3D: the same up to its own top; and when it is turned off, the strength held by the band comes down too */
+    /* the same with the full strength at its higher step; and when it comes down, the strength held by the band does too */
     a = (PvrS3dFilter){0, 0};
     CHECK(pvr_s3d_filter(&a, 21.0f, 21.0f) == 21.0f && pvr_s3d_filter(&a, 24.0f, 21.0f) == 21.0f, "filter: 21 passed, 24 held to 21");
-    CHECK(pvr_s3d_filter(&a, 21.0f, 15.0f) == 15.0f && a.s == 15.0f, "filter: from 21 with the top at 15 again");
+    CHECK(pvr_s3d_filter(&a, 21.0f, 15.0f) == 15.0f && a.s == 15.0f, "filter: from 21 with the full strength at 15 again");
     a = (PvrS3dFilter){15.1f, 1};
-    CHECK(pvr_s3d_filter(&a, 15.0f, 15.0f) == 15.0f, "filter: a held 15.1 within the band stays above a top of 15");
+    CHECK(pvr_s3d_filter(&a, 15.0f, 15.0f) == 15.0f, "filter: a held 15.1 within the band stays above a full strength of 15");
 }
 
-/* 4. the slider's strength and the pop-out the cut and the shader share */
+/* 4. the slider's strength, the full strength, and the pop-out the cut and the shader share */
 static void check_steps(void) {
-    CHECK(PVR_S3D_S_MAX == 15.0f && PVR_S3D_S_LOW == 4.5f, "the strength's range is %g..%g, not 4.5..15",
-          (double)PVR_S3D_S_LOW, (double)PVR_S3D_S_MAX);
+    CHECK(PVR_S3D_S_MAX == 21.0f && PVR_S3D_S_LOW == 6.3f && PVR_S3D_S_NARROW == 15.0f, "the strengths %g..%g, narrow sides up to %g: "
+          "not 6.3..21 and 15", (double)PVR_S3D_S_LOW, (double)PVR_S3D_S_MAX, (double)PVR_S3D_S_NARROW);
     CHECK(PVR_S3D_SL_OFF < PVR_S3D_SL_ON && PVR_S3D_SL_ON > 0.0f && PVR_S3D_SL_ON < 0.1f, "the slider's on and off points");
     /* pinned: just above the slider's bottom (whether 0.03 is the console's first reading there is a console question) */
     CHECK(PVR_S3D_SL_ON == 0.03f && PVR_S3D_SL_OFF == 0.015f, "the slider's on and off points moved");
     CHECK(PVR_S3D_POP_MAX == 0.5f, "PVR_S3D_POP_MAX is %g, not 0.5", (double)PVR_S3D_POP_MAX);
-    CHECK(PVR_S3D_STRONG_PX == 21 && PVR_S3D_STRONG_MIN == 15 && PVR_S3D_STRONG_MAX == 24, "Stronger 3D's strengths moved");
-    CHECK(pvr_s3d_full(0, 21) == 15.0f && pvr_s3d_full(0, 24) == 15.0f && pvr_s3d_full(1, 21) == 21.0f && pvr_s3d_full(1, 24) == 24.0f &&
-              pvr_s3d_full(1, 15) == 15.0f && pvr_s3d_full(1, 14) == 15.0f && pvr_s3d_full(1, 99) == 24.0f && pvr_s3d_full(1, -3) == 15.0f,
-          "the full strength: Off 15 whatever the key, On the key held to 15..24");
-    /* the line for the setting Off (15 at the top) and On (21, and every value of the test key) */
-    for (int fi = 15; fi <= 24; fi++) {
-        const f32 full = (f32)fi, low = 4.5f * full / 15.0f;
-        {   /* the line: from off, a sweep up and down at every 1/4096 of the slider */
-            int on = 0, bad = 0, off15 = 0;
-            f32 last = 0.0f;
-            for (int k = 0; k <= 4096; k++) {
-                const f32 sl = (f32)k / 4096.0f, v = pvr_s3d_slider_px(sl, &on, full);
-                const int want_on = sl >= PVR_S3D_SL_ON;
-                const f32 want = want_on ? low + (full - low) * (sl - PVR_S3D_SL_ON) / (1.0f - PVR_S3D_SL_ON) : 0.0f;
-                if (on != want_on || fabsf(v - want) > 1e-4f || v < last || (v != 0.0f && (v < low - 1e-6f || v > full))) {
-                    if (!bad++) printf("FAIL: top %d: slider %g up: %g px (on %d), want %g\n", fi, sl, v, on, want);
-                }
-                /* Off: to the bit what 0.5.0 made (its line, written out as it stood there) */
-                if (fi == 15) {
-                    f32 t = (sl - PVR_S3D_SL_ON) / (1.0f - PVR_S3D_SL_ON);
-                    if (t < 0.0f) t = 0.0f;
-                    const f32 was = want_on ? PVR_S3D_S_LOW + (PVR_S3D_S_MAX - PVR_S3D_S_LOW) * t : 0.0f;
-                    off15 += memcmp(&was, &v, 4) != 0;
-                }
-                last = v;
-            }
-            CHECK(!bad, "top %d: the slider's line going up: %d values off", fi, bad);
-            CHECK(!off15, "Stronger 3D off: %d strengths are not 0.5.0's", off15);
-            bad = 0;
-            for (int k = 4096; k >= 0; k--) { /* down: on until below PVR_S3D_SL_OFF, held at the low end between */
-                const f32 sl = (f32)k / 4096.0f, v = pvr_s3d_slider_px(sl, &on, full);
-                const int want_on = sl >= PVR_S3D_SL_OFF;
-                const f32 want = !want_on ? 0.0f : sl < PVR_S3D_SL_ON ? low
-                                 : low + (full - low) * (sl - PVR_S3D_SL_ON) / (1.0f - PVR_S3D_SL_ON);
-                if (on != want_on || fabsf(v - want) > 1e-4f) {
-                    if (!bad++) printf("FAIL: top %d: slider %g down: %g px (on %d), want %g\n", fi, sl, v, on, want);
-                }
-            }
-            CHECK(!bad, "top %d: the slider's line going down: %d values off", fi, bad);
+    {   /* the full strength for what the slider asks: 15 px as long as that is enough, else 21; back only below 14.5 */
+        const f32 up = 15.0f, eps = 1e-3f;
+        CHECK(pvr_s3d_full(0.0f, 15.0f) == 15.0f && pvr_s3d_full(0.0f, 21.0f) == 15.0f, "the full strength with the slider down");
+        CHECK(pvr_s3d_full(up, 15.0f) == 15.0f && pvr_s3d_full(up + eps, 15.0f) == 21.0f && pvr_s3d_full(21.0f, 15.0f) == 21.0f &&
+                  pvr_s3d_full(24.0f, 15.0f) == 21.0f, "the full strength going up");
+        CHECK(pvr_s3d_full(up, 21.0f) == 21.0f && pvr_s3d_full(up - 0.5f + eps, 21.0f) == 21.0f && pvr_s3d_full(up - 0.5f, 21.0f) == 15.0f &&
+                  pvr_s3d_full(NAN, 21.0f) == 15.0f, "the full strength going down");
+        for (int k = 0; k <= 2400; k++) {
+            const f32 a = (f32)k / 100.0f, f1 = pvr_s3d_full(a, 15.0f), f2 = pvr_s3d_full(a, 21.0f);
+            CHECK((f1 >= a || f1 == PVR_S3D_S_MAX) && f2 >= f1, "%g px asked: full %g, %g", (double)a, (double)f1, (double)f2);
         }
-        {   /* the ends exactly, the middle, the clamps; and everywhere full / 15 times the strength with the setting Off */
-            int on = 0, bad = 0;
-            CHECK(pvr_s3d_slider_px(0.0f, &on, full) == 0.0f && !on, "slider at the bottom: not 0");
-            CHECK(fabsf(pvr_s3d_slider_px(PVR_S3D_SL_ON, &on, full) - low) < 1e-6f && on, "slider just above the bottom: not %g px", (double)low);
-            CHECK(fi != 15 || pvr_s3d_slider_px(PVR_S3D_SL_ON, &on, full) == PVR_S3D_S_LOW, "Off, just above the bottom: not 4.5 px");
-            CHECK(fi != 21 || fabsf(pvr_s3d_slider_px(PVR_S3D_SL_ON, &on, full) - 6.3f) < 1e-5f, "On, just above the bottom: not 6.3 px");
-            CHECK(pvr_s3d_slider_px(1.0f, &on, full) == full, "slider at the top: %g px, not %d",
-                  (double)pvr_s3d_slider_px(1.0f, &on, full), fi);
-            const f32 mid = pvr_s3d_slider_px(PVR_S3D_SL_ON + 0.5f * (1.0f - PVR_S3D_SL_ON), &on, full);
-            CHECK(fabsf(mid - 0.5f * (low + full)) < 1e-4f, "top %d: slider half way up the line: %g px", fi, (double)mid);
-            CHECK(pvr_s3d_slider_px(2.55f, &on, full) == full, "a reading above 1 (Azahar) is not held to the top");
-            for (int k = 0; k <= 512; k++) {
-                int a = 0, b = 0;
-                const f32 sl = (f32)k / 512.0f;
-                bad += fabsf(pvr_s3d_slider_px(sl, &a, full) - pvr_s3d_slider_px(sl, &b, 15.0f) * full / 15.0f) > 1e-4f;
+    }
+    {   /* the line: from off, a sweep up and down at every 1/4096 of the slider */
+        const f32 low = PVR_S3D_S_LOW, full = PVR_S3D_S_MAX;
+        int on = 0, bad = 0, was51 = 0;
+        f32 last = 0.0f;
+        for (int k = 0; k <= 4096; k++) {
+            const f32 sl = (f32)k / 4096.0f, v = pvr_s3d_slider_px(sl, &on);
+            const int want_on = sl >= PVR_S3D_SL_ON;
+            const f32 want = want_on ? low + (full - low) * (sl - PVR_S3D_SL_ON) / (1.0f - PVR_S3D_SL_ON) : 0.0f;
+            if (on != want_on || fabsf(v - want) > 1e-4f || v < last || (v != 0.0f && (v < low - 1e-6f || v > full))) {
+                if (!bad++) printf("FAIL: slider %g up: %g px (on %d), want %g\n", sl, v, on, want);
             }
-            CHECK(!bad, "top %d: %d places of the slider are not %g times the line of the setting Off", fi, bad, (double)(full / 15.0f));
-            CHECK(pvr_s3d_slider_px(NAN, &on, full) == 0.0f && !on, "NaN is not the bottom");
-            on = 0;
-            CHECK(pvr_s3d_slider_px(-1.0f, &on, full) == 0.0f && !on, "a negative reading is not the bottom");
+            {   /* 0.5.1's line with its setting Stronger 3D on, written out as it stood there: the same strengths */
+                f32 t = (sl - PVR_S3D_SL_ON) / (1.0f - PVR_S3D_SL_ON);
+                if (t < 0.0f) t = 0.0f;
+                const f32 l51 = 4.5f * (21.0f / 15.0f), px = l51 + (21.0f - l51) * t, w51 = !want_on ? 0.0f : px > 21.0f ? 21.0f : px;
+                was51 += fabsf(w51 - v) > 4e-6f;
+            }
+            last = v;
         }
-        {   /* through the filter, as pvr_c3d.c's s3d_sample: never between 0 and the low end, never above the top; from the
-             * middle on the setting is turned off, and nothing above 15 is shown any more */
-            PvrS3dFilter fl = {0, 0};
-            int on = 0, bad = 0;
-            for (int r = 0; r < 4; r++)
-                for (int k = 0; k <= 2 * 2048; k++) {
-                    const int kk = k <= 2048 ? k : 4096 - k;
-                    const f32 top = r < 2 || (r == 2 && k < 2048) ? full : 15.0f, lo = 4.5f * top / 15.0f - 1e-6f;
-                    const f32 out = pvr_s3d_filter(&fl, pvr_s3d_slider_px((f32)kk / 2048.0f, &on, top), top);
-                    if (out != 0.0f && (out < lo || out > top)) bad++;
-                }
-            CHECK(!bad, "top %d: the filtered strength: %d values outside 0 and the line", fi, bad);
+        CHECK(!bad, "the slider's line going up: %d values off", bad);
+        CHECK(!was51, "%d strengths are not those of 0.5.1 with Stronger 3D on", was51);
+        bad = 0;
+        for (int k = 4096; k >= 0; k--) { /* down: on until below PVR_S3D_SL_OFF, held at the low end between */
+            const f32 sl = (f32)k / 4096.0f, v = pvr_s3d_slider_px(sl, &on);
+            const int want_on = sl >= PVR_S3D_SL_OFF;
+            const f32 want = !want_on ? 0.0f : sl < PVR_S3D_SL_ON ? low
+                             : low + (full - low) * (sl - PVR_S3D_SL_ON) / (1.0f - PVR_S3D_SL_ON);
+            if (on != want_on || fabsf(v - want) > 1e-4f) {
+                if (!bad++) printf("FAIL: slider %g down: %g px (on %d), want %g\n", sl, v, on, want);
+            }
         }
+        CHECK(!bad, "the slider's line going down: %d values off", bad);
+        /* the ends exactly, the middle, the clamps */
+        on = 0;
+        CHECK(pvr_s3d_slider_px(0.0f, &on) == 0.0f && !on, "slider at the bottom: not 0");
+        CHECK(pvr_s3d_slider_px(PVR_S3D_SL_ON, &on) == low && on, "slider just above the bottom: not 6.3 px");
+        CHECK(pvr_s3d_slider_px(1.0f, &on) == full, "slider at the top: %g px, not 21", (double)pvr_s3d_slider_px(1.0f, &on));
+        const f32 mid = pvr_s3d_slider_px(PVR_S3D_SL_ON + 0.5f * (1.0f - PVR_S3D_SL_ON), &on);
+        CHECK(fabsf(mid - 0.5f * (low + full)) < 1e-4f, "slider half way up the line: %g px", (double)mid);
+        CHECK(pvr_s3d_slider_px(2.55f, &on) == full, "a reading above 1 (Azahar) is not held to the top");
+        CHECK(pvr_s3d_slider_px(NAN, &on) == 0.0f && !on, "NaN is not the bottom");
+        on = 0;
+        CHECK(pvr_s3d_slider_px(-1.0f, &on) == 0.0f && !on, "a negative reading is not the bottom");
+        /* through the filter, as pvr_c3d.c's s3d_sample, at both full strengths: never between 0 and the low end, never
+         * above the full strength */
+        PvrS3dFilter fl = {0, 0};
+        for (int r = 0; r < 4; r++)
+            for (int k = 0; k <= 2 * 2048; k++) {
+                const int kk = k <= 2048 ? k : 4096 - k;
+                const f32 top = r < 2 || (r == 2 && k < 2048) ? full : PVR_S3D_S_NARROW;
+                const f32 out = pvr_s3d_filter(&fl, pvr_s3d_slider_px((f32)kk / 2048.0f, &on), top);
+                if (out != 0.0f && (out < low - 1e-6f || out > top)) bad++;
+            }
+        CHECK(!bad, "the filtered strength: %d values outside 0 and the line", bad);
     }
     static const f32 pops[] = {0.0f, 0.25f, 0.5f, 0.9f};
     static const f32 strengths[] = {3.0f, 4.5f, 6.0f, 9.0f, 9.75f, 12.0f, 15.0f, 18.0f, 21.0f, 24.0f};

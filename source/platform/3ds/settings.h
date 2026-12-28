@@ -2,12 +2,12 @@
  * and the first-start question set, read at boot after config.txt (hwsys.c hw_config_load) so that they win over
  * it. Only the keys of the table below are taken from the file; any other key is ignored and named in the log,
  * and the next save drops it (so do the keys of earlier versions: hud_layout, skip_cutscenes, skip_movies, the
- * stereo, stereo_depth, stereo_pop and stereo_look of the separate 3D game of 0.2.0-3d and of test builds, and the
- * top800 of test builds: the 800-dot picture follows the 3D slider, it is no choice). The file
- * is written whole, from the main thread, inside the paused menu, or between two fields when the player changes Sound
- * Output in the game's own Options: settings.tmp, read back, settings.txt deleted, settings.tmp renamed. Its last
- * line is "# end"; a file without it is ignored (and kept as settings.old by the next save). config.txt is never
- * written.
+ * stereo, stereo_depth, stereo_pop and stereo_look of the separate 3D game of 0.2.0-3d and of test builds, the
+ * stereo_strong of 0.5.1, whose stronger 3D is the only one now, and the top800 of test builds: the 800-dot picture
+ * follows the 3D slider, it is no choice). The file is written whole, from the main thread, inside the paused menu, or
+ * between two fields when the player changes Sound Output in the game's own Options: settings.tmp, read back,
+ * settings.txt deleted, settings.tmp renamed. Its last line is "# end"; a file without it is ignored (and kept as
+ * settings.old by the next save). config.txt is never written.
  *
  * Two halves. The table, the "set here" model, the parse of a file held in memory and the writer of its text
  * need no 3DS call (tests/settings_check.c compiles settings.c with -DSETTINGS_NO_3DS). The SD card, the
@@ -37,12 +37,11 @@ enum {
     SK_BOTTOM_FPS, /* the 17th (the file names keys, so the order is free) */
     SK_KEEP_SPEED, /* the 18th: "Keep game speed" (hw.h keep_speed) */
     SK_TAILS_FOLLOWS, /* the 19th: "Tails follows Sonic" (hw.h tails_follows) */
-    SK_BOSS_RINGS, /* the 24th: "Reset rings at bosses" (hw.h boss_rings) */
+    SK_BOSS_RINGS, /* the 23rd: "Reset rings at bosses" (hw.h boss_rings) */
     SK_VIDEO, /* the 20th: "Video mode" (hw.h video: 0 = 60, 1 = 50 here; the file's words are 60 and 50) */
     SK_UPDATE_CHECK, /* the 21st: "Check for updates" (hw.h update_check; update.c) */
     SK_SOUND_OUTPUT, /* the 22nd: Sound Output of the game's own Options (hw.h sound_output): no row in the Menu, whose
                       * Reset leaves it alone */
-    SK_STEREO_STRONG, /* the 23rd: "Stronger 3D" (hw.h stereo_strong); its row only where this console can show 3D */
     SK_COUNT
 };
 
@@ -52,7 +51,7 @@ enum {
  * second line ("keys (continued):"), leaving room for the ending "; log= line in settings.txt" (the separate 3D game's 25
  * keys of earlier versions needed it; a table that grows may again). */
 #define SETTINGS_LOG_CHUNK 727
-#define SETTINGS_LOG_LINE 704
+#define SETTINGS_LOG_LINE 728 /* SETTINGS_LOG_CHUNK and the end */
 #define SETTINGS_FILE_MAX 2048  /* the largest file read or written, in bytes (the full table needs about 400) */
 #define SETTINGS_LINE_MAX 120   /* longer lines are skipped (and counted) */
 #define SETTINGS_PAIRS_MAX 48   /* key lines kept per file; later ones are dropped */

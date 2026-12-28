@@ -87,6 +87,9 @@ extern int g_ta_640;
 extern u32 g_ta_640_other;
 int ta_z_has(u32 lo, u32 hi);
 void ta_z_add(u32 z);
+#ifndef __3DS__
+void ta_z_range(u32 r[2], int put);     /* the range itself, read or set: for the runner's checks */
+#endif
 
 /* ---- captured display lists ----------------------------------------------
  *

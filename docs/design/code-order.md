@@ -30,7 +30,7 @@ and are other code, so without counts of their own they would stay in the compil
 | Step | Tool | |
 |---|---|---|
 | captures | `captures.py`, `SA_CAPTURE` of the PC runner (`source/platform/host/capture.c`) | the machine's state where the game begins to compute a picture: the warp bot's tour of every stage, fight, town and sub-game of all six characters, and recordings if you name some |
-| counts | `blockorder.py count`, `armsim/` | the finished 3DS program computes each picture in a simulator: how often every block ran, which way its branches went, who calls whom, what the caches would do |
+| counts | `blockorder.py count`, `armsim/` | the finished 3DS program computes each picture in a simulator, five times, and the last one counts (a native that learns the game's pieces, such as the water's, has learned them by then): how often every block ran, which way its branches went, who calls whom, what the caches would do |
 | order | `blockorder.py order` | counts to `build/blockorder/X.txt` for each object X, `functions.ld` and `functions-hwtest.ld` |
 | build | `coldsplit.py --order --marks` | C to assembly (`X.cs1.s`, kept: a new order needs only the steps behind it), the blocks moved, the assembler |
 | proof | `coldsplit_check.py`, `blockorder.py compare` | below |

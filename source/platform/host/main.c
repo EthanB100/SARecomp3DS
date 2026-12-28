@@ -28,7 +28,11 @@
 #include "core/hw/snapcopy.h"
 #include "core/hw/statehash.h"
 #include "core/natives/hidden.h" /* g_hidden_on (SA_HIDDEN) and its counters */
+#include "core/natives/objfar.h" /* g_objfar_on (SA_OBJFAR) and its counters */
+#include "core/natives/offscreen.h" /* g_unseen_on (SA_UNSEEN) and its counter */
+#include "core/natives/tailsonce.h" /* g_tails_once (SA_TAILS_ONCE) and its counters */
 #include "core/natives/trifar_guest.h" /* g_trifar_on (SA_TRIFAR) and its counters */
+#include "core/natives/water.h" /* g_water (SA_WATER) and its counters */
 /* which generated set this runner links, for the fast log's engine line (docs/design/fast-generated-set.md) */
 #if defined(SA_FAST_SLICES)
 #define HOST_FAST_TABLES "untimed-slices"
@@ -41,7 +45,11 @@
 #include "dnstats.h" /* SA_DN_STATS: the draw natives' and walks' counters per act */
 #include "walkcheck.h" /* SA_WALK_FUZZ: the searches' forged test (and their oracle and counters) */
 #include "tricheck.h"  /* SA_TRIFAR_SHADOW, SA_TRIFAR_FUZZ: the proofs of the sphere query's far triangles */
+#include "watercheck.h" /* SA_WATER_CHECK: the proof of the sheets of water */
 #include "hidcheck.h"  /* SA_HIDDEN_SHADOW, SA_HIDDEN_FORGE: the proofs of the work of the step that is not drawn */
+#include "objfarcheck.h" /* SA_OBJFAR_CHECK: the proof of the placed objects that are far away */
+#include "unseenmask.h" /* SA_UNSEEN_MASK: the words that differ when a model outside the picture is left at once */
+#include "tailscheck.h" /* SA_TAILS_LISTS, SA_TAILS_CHECK: the proofs of Tails drawn once */
 #include "paircheck.h" /* SA_PAIRS_FORGE: the pass over all pairs of objects, forged out of the running game's */
 
 #include <stdarg.h>
@@ -81,6 +89,7 @@ int warpbot_frame(u32 frame);
 int warpbot_render_soon(void);
 int warpbot_shot_name(char *buf, size_t n);
 void warpbot_close(void);
+int warpbot_missed(void);
 extern int g_warpbot_active;
 /* chaos7bot.c: the bot of the last fight (SA_CHAOS7) */
 int chaos7bot_init(void);
@@ -439,8 +448,12 @@ static int g_replay_trifar = -1;
 /* "keymix: other instruction counts: ..." of the session, made while the mixer switched them: keymix_counts() of then (0: no
  * such line) */
 static int g_replay_mixed;
+static int g_replay_unseen = -1; /* the same for "fast: unseen on|off" (core natives/unseen.h) */
 /* "fast: hidden on|off" of the session (core natives/hidden.h): 1, 0, or -1 none (off) */
 static int g_replay_hidden = -1;
+static int g_replay_objfar = -1; /* the same for "fast: objfar on|off" (core natives/objfar.h) */
+static int g_replay_tails_once = -1; /* the same for "fast: tails once on|off" (core natives/tailsonce.h) */
+static int g_replay_water = -1; /* "fast: water N" (core natives/water.h): the parts that were on, or -1 none */
 /* "sound: output mono|stereo" the session started with (core dc_hw.h dc_set_sound_output): 1, 0, or -1 none (stereo) */
 static int g_replay_sound = -1;
 /* "maple: busword on|off" of the session (core dc_hw.h g_busword): 1, 0, or -1 none (a log from before the rule: off) */
@@ -485,9 +498,18 @@ static int load_replay(const char *path) {
         } else if (!strncmp(line, "fast: trifar o", 14)) {
             if (g_replay_trifar < 0) g_replay_trifar = line[14] == 'n';
         } else if (!strncmp(line, "keymix: other instruction counts: ", 34)) {
-            g_replay_mixed = strstr(line, "hidden_draw") ? 2 : 1;
+            g_replay_mixed = strstr(line, "hidden_draw") || strstr(line, "unseen") || strstr(line, "tails_once") ||
+                             strstr(line, "water") ? 2 : 1;
+        } else if (!strncmp(line, "fast: unseen o", 14)) {
+            if (g_replay_unseen < 0) g_replay_unseen = line[14] == 'n';
+        } else if (!strncmp(line, "fast: water ", 12)) {
+            if (g_replay_water < 0) g_replay_water = atoi(line + 12);
         } else if (!strncmp(line, "fast: hidden o", 14)) {
             if (g_replay_hidden < 0) g_replay_hidden = line[14] == 'n';
+        } else if (!strncmp(line, "fast: objfar o", 14)) {
+            if (g_replay_objfar < 0) g_replay_objfar = line[14] == 'n';
+        } else if (!strncmp(line, "fast: tails once o", 18)) {
+            if (g_replay_tails_once < 0) g_replay_tails_once = line[18] == 'n';
         } else if (!strncmp(line, "maple: busword o", 16)) {
             if (g_replay_busword < 0) g_replay_busword = line[16] == 'n';
         } else if (g_replay_sound < 0 && (vm = replog_sound_output(line)) >= 0) g_replay_sound = vm;
@@ -681,7 +703,33 @@ void datarun_lag_input(u32 frame);
 static void host_lag_log(const char *line) {
     printf("%s\n", line);
     if (g_flog) fprintf(g_flog, "%s\n", line);
-    if (getenv("SA_REPLAY") && !strncmp(line, "lag: field ", 11) && strstr(line, " total ")) datarun_lag_switch(line);
+    if (getenv("SA_REPLAY") && (!strncmp(line, "lag: third ", 11) ||
+                                (!strncmp(line, "lag: field ", 11) && strstr(line, " total "))))
+        datarun_lag_switch(line);
+}
+/* SA_LAGSTEP_PATTERN="0110...@F" (mode 4, live): the step for picture n of play when the n-th digit is 1 (over again from
+ * its first digit), until field F (none: to the end), then the account on simulated times (SA_LAGSTEP_SIM). Every order
+ * of pictures with two and three bodies can be made so. */
+static const char *g_lpat;
+static u32 g_lpat_n, g_lpat_end = ~0u;
+static void lag_pattern_parse(const char *s) {
+    u32 n = 0;
+    while (s && (s[n] == '0' || s[n] == '1')) n++;
+    if (!n) return;
+    g_lpat = s;
+    g_lpat_n = n;
+    if (s[n] == '@') g_lpat_end = (u32)strtoul(s + n + 1, NULL, 10);
+}
+/* Mode 4 without a console: a field's work as in SA_LAGSTEP_SIM, on a clock that sleeps as the app's frame limiter does (it
+ * gives the account times such as the app's: wall time, the sleep in it). In microseconds. */
+typedef struct LagSim { s64 now, next; } LagSim;
+static s64 lag_sim_field(LagSim *m, s64 work, s64 field) {
+    const s64 t0 = m->now;
+    m->now += work;
+    m->next += field;
+    if (m->now > m->next + 4 * field) m->next = m->now - 4 * field;
+    if (m->now < m->next) m->now = m->next;
+    return m->now - t0;
 }
 /* SA_LAGSTEP_WANT="F:1;F:0;...": modes 2 and 3's wishes at those frames (scripted runs, the gate lag-replay) */
 typedef struct LagWant { u32 frame; int on; } LagWant;
@@ -866,10 +914,13 @@ static u32 pvrhash_npolys(const PvrFrame *f) { /* the polygons the triangles use
     for (u32 t = 0; t < f->ntris; t++) if (f->tri_poly[t] + 1 > np) np = f->tri_poly[t] + 1;
     return np;
 }
-static u32 pvrhash_rest(u32 h, const PvrFrame *f, u32 np) { /* the first np polygons, the background, the registers */
+/* the first np polygons (of them those with a mark, if there are marks), the background, the registers */
+static u32 pvrhash_rest(u32 h, const PvrFrame *f, u32 np, const u32 *mark) {
     for (u32 i = 0; i < np; i++) { /* field by field: PvrPoly has padding */
+        if (mark && !mark[i]) continue;
         const PvrPoly *q = &f->polys[i];
-        h = pvrhash_fnv(h, &q->pcw, 16);
+        const u32 w[4] = {q->pcw, q->isp, q->tsp, mark && !(q->isp & 0x02000000u) ? 0u : q->tcw};
+        h = pvrhash_fnv(h, w, 16);
         h = pvrhash_fnv(h, &q->list, 1);
         h = pvrhash_fnv(h, &q->user_clip, 1);
         h = pvrhash_fnv(h, q->clip, 8);
@@ -893,7 +944,7 @@ u32 pvr_frame_hash(const PvrFrame *f) { /* of a completed and ordered frame (als
     h = pvrhash_fnv(h, f->order, (size_t)nd * 4);
     h = pvrhash_fnv(h, &f->vert_zmin, 4);
     h = pvrhash_fnv(h, &f->vert_zmax, 4);
-    return pvrhash_rest(h, f, np);
+    return pvrhash_rest(h, f, np, NULL);
 }
 /* SA_PVRHASH_IN=dots: the pictures without what lies outside of them. A triangle whose corners are all more than that many
  * dots beyond one same edge of the 640 x 480 is left out of the hash, of the counts and of the drawing order; the line ends
@@ -901,8 +952,19 @@ u32 pvr_frame_hash(const PvrFrame *f) { /* of a completed and ordered frame (als
  * that number. What else the renderers take from a polygon's triangles is in the hash too: the first one of its last run,
  * by which 3D sorts the polygons (pvr_s3d.h), be it inside or not, and the frame's range of depths. SA_RJ_ALONE's lines
  * (rjcheck.c) say the same of what the render job draws. SA_PVRHASH_IN=SIDESxTOP (49.9x31.9): the first number for the left
- * and the right edge, the second for the upper and the lower one (SA_OFFSCREEN_WIDE moves the sides alone). */
+ * and the right edge, the second for the upper and the lower one (SA_OFFSCREEN_WIDE moves the sides alone). With a p at
+ * the end the polygons without a triangle inside are left out too, and the others counted without them: SA_UNSEEN does not
+ * send the headers of the models it leaves. And two words count only where the polygon uses them, as for the renderers: the
+ * texture's with the texture bit, a corner's offset colour with that and the offset bit. Elsewhere the game sends what the
+ * store queue or the light of some model before has left. */
 f32 g_pvrhash_in, g_pvrhash_in_y;
+static int g_pvrhash_in_p;
+static u32 pvrhash_tri(u32 h, const PvrFrame *f, u32 t) {
+    PvrVert v[3];
+    memcpy(v, f->verts + (size_t)t * 3, sizeof v);
+    if (g_pvrhash_in_p && (~f->polys[f->tri_poly[t]].isp & 0x03000000u)) v[0].ofs = v[1].ofs = v[2].ofs = 0;
+    return pvrhash_fnv(h, v, sizeof v);
+}
 int pvr_tri_outside(const PvrVert *v) {
     const f32 x0 = -g_pvrhash_in, x1 = 640 + g_pvrhash_in, y0 = -g_pvrhash_in_y, y1 = 480 + g_pvrhash_in_y;
     return (v[0].x < x0 && v[1].x < x0 && v[2].x < x0) || (v[0].x > x1 && v[1].x > x1 && v[2].x > x1) ||
@@ -924,19 +986,24 @@ u32 pvr_frame_hash_in(const PvrFrame *f, u32 *in, u32 *drawn) {
         at[t] = n++;
         seen[p] = 1;
         if (p + 1 > np) np = p + 1;
-        h = pvrhash_fnv(pvrhash_fnv(h, v, 3 * sizeof *v), &f->tri_poly[t], 4);
     }
-    for (u32 p = 0; p < np; p++) if (seen[p]) h = pvrhash_fnv(h, f->verts + (size_t)first[p] * 3, 3 * sizeof(PvrVert));
+    if (g_pvrhash_in_p) for (u32 p = 0, k = 0; p < np; p++) if (seen[p]) seen[p] = ++k; /* its number among those, from 1 */
+    for (u32 t = 0; t < f->ntris; t++) {
+        const u32 p = f->tri_poly[t], num = g_pvrhash_in_p ? seen[p] - 1 : p;
+        if (at[t] != 0xFFFFFFFFu) h = pvrhash_fnv(pvrhash_tri(h, f, t), &num, 4);
+    }
+    for (u32 p = 0; p < np; p++) if (seen[p]) h = pvrhash_tri(h, f, first[p]);
     const u32 end[3] = {f->n_opaque, f->n_opaque + f->n_punch, f->n_opaque + f->n_punch + f->n_trans};
     for (u32 k = 0, i = 0; k < 3; k++) {
         for (; i < end[k]; i++) if (at[f->order[i]] != 0xFFFFFFFFu) { h = pvrhash_fnv(h, &at[f->order[i]], 4); nd++; }
         h = pvrhash_fnv(h, &nd, 4);
     }
-    free(at);
     h = pvrhash_fnv(pvrhash_fnv(h, &f->vert_zmin, 4), &f->vert_zmax, 4);
     *in = n;
     *drawn = nd;
-    return pvrhash_rest(h, f, np);
+    h = pvrhash_rest(h, f, np, g_pvrhash_in_p ? seen : NULL);
+    free(at);
+    return h;
 }
 #undef pvrhash_fnv
 static void pvrhash_hook(const PvrFrame *f) {
@@ -958,8 +1025,8 @@ static void pvrhash_hook(const PvrFrame *f) {
  * render, drawn or not) and h runs after it. The per-frame hook choices (SA_RENDER_SPARSE, SA_BOT_SHOTS)
  * go through this. */
 static void set_render_hook(void (*h)(const PvrFrame *f)) {
-    if (g_pvrhash) { g_pvrhash_next = h; g_pvr_render_hook = pvrhash_hook; }
-    else g_pvr_render_hook = h;
+    if (g_pvrhash) { g_pvrhash_next = h; h = pvrhash_hook; }
+    if (!tails_check_next(h)) g_pvr_render_hook = h; /* SA_TAILS_LISTS (tailscheck.c): its hook runs first */
 }
 
 /* SA_BATCH_STATS=1: how many draw batches the 3DS renderer makes per frame (a new
@@ -1120,13 +1187,15 @@ booted:
         char *e;
         g_pvrhash_in = g_pvrhash_in_y = strtof(getenv("SA_PVRHASH_IN"), &e);
         if (*e == 'x') g_pvrhash_in_y = strtof(e + 1, &e);
-        if (*e || !(g_pvrhash_in > 0) || !(g_pvrhash_in_y > 0)) { fprintf(stderr, "SA_PVRHASH_IN=DOTS or SIDESxTOP\n"); return 1; }
+        if (*e == 'p') { g_pvrhash_in_p = 1; e++; }
+        if (*e || !(g_pvrhash_in > 0) || !(g_pvrhash_in_y > 0)) { fprintf(stderr, "SA_PVRHASH_IN=DOTS or SIDESxTOP, with or without a p at the end\n"); return 1; }
     }
     if (getenv("SA_PVRHASH")) { /* SA_PVRHASH=path: a whole-frame hash per render (pvrhash_hook) */
         if (!(g_pvrhash = fopen(getenv("SA_PVRHASH"), "w"))) { fprintf(stderr, "cannot write %s\n", getenv("SA_PVRHASH")); return 1; }
         g_pvrhash_next = g_pvr_render_hook;
         g_pvr_render_hook = pvrhash_hook;
     }
+    if (!tails_check_open()) return 1; /* SA_TAILS_LISTS, SA_TAILS_CHECK (tailscheck.c) */
     /* SA_MOVIELOG=path (movielog.c, diagnosis): per field instructions, renders with their textures' hash, how the
      * field ended in fast mode */
     if (getenv("SA_MOVIELOG") && !movielog_open(getenv("SA_MOVIELOG"))) {
@@ -1157,8 +1226,11 @@ booted:
     tri_env();
     if (env_on("SA_TRIFAR_SHADOW")) tri_shadow_open(); /* interpreter only (tricheck.h) */
     hid_env();
+    if (getenv("SA_TAILS_PLANT")) g_to_plant = atoi(getenv("SA_TAILS_PLANT")); /* a planted fault (natives/tailsonce.h) */
     if (env_on("SA_HIDDEN_SHADOW")) hid_shadow_open(); /* interpreter only (hidcheck.h) */
+    water_check_open(); /* SA_WATER_CHECK and what goes with it (watercheck.h) */
     pair_check_open(); /* SA_PAIRS_FORGE (paircheck.h) */
+    objfar_check_open(); /* SA_OBJFAR_CHECK, SA_OBJFAR_PLANT (objfarcheck.h) */
     if (env_on("SA_IRQ_SYNC")) {
         int m = !strcmp(getenv("SA_IRQ_SYNC"), "count") ? IRQSYNC_COUNT : IRQSYNC_DEFER;
         if (m == IRQSYNC_DEFER && g_recomp_enabled) {
@@ -1175,6 +1247,7 @@ booted:
             return 1;
         }
         printf("stephash: logging to %s\n", getenv("SA_STEPHASH"));
+        g_stephash_mask = unseen_mask; /* nothing without SA_UNSEEN_MASK=1 */
         /* SA_STEPLOCK=reference step log (research): every step gets the reference step's input (stephash.h) */
         if (getenv("SA_STEPLOCK")) {
             if (!stephash_steplock_open(getenv("SA_STEPLOCK"))) {
@@ -1446,6 +1519,15 @@ booted:
             if (g_trifar_on || g_replay_without)
                 printf("fast: trifar %s%s\n", g_trifar_on ? "on" : "off", !g_replay_without ? ""
                        : ", not as recorded: the checkpoints compare main and sound RAM, not the CPU's hash");
+            /* a model outside the picture left at once (natives/unseen.h; with SA_OFFSCREEN's bits 1 and 2): the same with
+             * SA_UNSEEN=1. A replay in the other state compares sound RAM alone */
+            g_unseen_on = replog_trifar_state(getenv("SA_UNSEEN") ? env_on("SA_UNSEEN") : -1, replaying, g_replay_unseen, 0) &&
+                          g_recomp_enabled && (g_offscreen & NJO_MODELS) == NJO_MODELS;
+            const int unseen_other = replog_trifar_no_cpu(g_unseen_on, replaying, g_replay_unseen);
+            if (unseen_other) g_replay_without = 2;
+            if (g_unseen_on || unseen_other)
+                printf("fast: unseen %s%s\n", g_unseen_on ? "on" : "off", !unseen_other ? ""
+                       : ", not as recorded: the checkpoints compare sound RAM alone");
             /* the work of the step that is not drawn (natives/hidden.h), left out by the compiled code only: the same
              * with SA_HIDDEN=1. A replay in the other state compares sound RAM alone */
             g_hidden_on = replog_trifar_state(getenv("SA_HIDDEN") ? env_on("SA_HIDDEN") : -1, replaying, g_replay_hidden, 0) &&
@@ -1458,6 +1540,31 @@ booted:
             if (hidden_other) g_replay_without = 2;
             if (g_hidden_on || hidden_other)
                 printf("fast: hidden %s%s\n", g_hidden_on ? "on" : "off", !hidden_other ? ""
+                       : ", not as recorded: the checkpoints compare sound RAM alone");
+            /* the placed objects that are far away (natives/objfar.h): as for the far triangles, with SA_OBJFAR=1 */
+            g_objfar_on = replog_trifar_state(getenv("SA_OBJFAR") ? env_on("SA_OBJFAR") : -1, replaying, g_replay_objfar, 0) &&
+                          g_recomp_enabled;
+            const int objfar_other = replog_trifar_no_cpu(g_objfar_on, replaying, g_replay_objfar);
+            if (objfar_other && !g_replay_without) g_replay_without = 1;
+            if (g_objfar_on || objfar_other)
+                printf("fast: objfar %s%s\n", g_objfar_on ? "on" : "off", !objfar_other ? ""
+                       : ", not as recorded: the checkpoints compare main and sound RAM, not the CPU's hash");
+            /* Tails drawn once (natives/tailsonce.h): the same with SA_TAILS_ONCE=1 */
+            g_tails_once = replog_trifar_state(getenv("SA_TAILS_ONCE") ? env_on("SA_TAILS_ONCE") : -1, replaying, g_replay_tails_once, 0) &&
+                           g_recomp_enabled;
+            const int tails_other = replog_trifar_no_cpu(g_tails_once, replaying, g_replay_tails_once);
+            if (tails_other) g_replay_without = 2;
+            if (g_tails_once || tails_other)
+                printf("fast: tails once %s%s\n", g_tails_once ? "on" : "off", !tails_other ? ""
+                       : ", not as recorded: the checkpoints compare sound RAM alone");
+            /* the sheets of water (natives/water.h): SA_WATER=parts, 31 all as in the apps; the records' order and dead stack
+             * words are not the recording's when it had others on: sound RAM alone */
+            g_water = replog_water_state(getenv("SA_WATER") ? atoi(getenv("SA_WATER")) & WA_ALL : -1, replaying, g_replay_water, 0);
+            if (!g_recomp_enabled) g_water = 0;
+            const int water_other = replaying && g_water != (g_replay_water > 0 ? g_replay_water : 0);
+            if (water_other) g_replay_without = 2;
+            if (g_water || water_other)
+                printf("fast: water %d%s\n", g_water, !water_other ? ""
                        : ", not as recorded: the checkpoints compare sound RAM alone");
             if (env_on("SA_FAST_OVL_OFF")) { /* diagnosis: without the Chao garden's two listed card waits */
                 g_fast_ovl_off = 1;
@@ -1500,19 +1607,29 @@ booted:
              * this log runs in it (unsafe, the negative control, is logged as on: its runs are not to be replayed) */
             if (g_flog) fprintf(g_flog, "fast: proven waits %s\n", g_fast_proven ? "on" : "off");
             if (g_flog) fprintf(g_flog, "fast: trifar %s\n", g_trifar_on ? "on" : "off");
+            if (g_flog) fprintf(g_flog, "fast: unseen %s\n", g_unseen_on ? "on" : "off");
             if (g_flog) fprintf(g_flog, "fast: hidden %s\n", g_hidden_on ? "on" : "off");
+            if (g_flog) fprintf(g_flog, "fast: objfar %s\n", g_objfar_on ? "on" : "off");
+            if (g_flog) fprintf(g_flog, "fast: tails once %s\n", g_tails_once ? "on" : "off");
+            if (g_flog) fprintf(g_flog, "fast: water %d\n", g_water);
             if (rtsim && g_flog) fprintf(g_flog, "sys: audio_clock real: this session is not exactly replayable\n");
             if (g_fast_aica_line) printf("fast: SA_FAST_AICA=line: the sound side also runs by the CPU's instructions\n");
         }
     }
-    /* The lag step (core/fast/lagstep.h), fast mode from the first field only: SA_LAGSTEP=0|1|2|3; a replay runs in
+    /* The lag step (core/fast/lagstep.h), fast mode from the first field only: SA_LAGSTEP=0|1|2|3|4; a replay runs in
      * its session's mode (its "lag: mode" line; none: 0), SA_LAGSTEP wins over it. Modes 2 and 3 take a replay's want
      * lines, else SA_LAGSTEP_WANT="F:1;F:0;...", else (SA_LAGSTEP_SIM=p) the policy on simulated work: a field's SH-4
-     * instructions over 940,000 take 100/p of a field (deterministic: a late picture without a slow PC).
+     * instructions over 940,000 take 100/p of a field (deterministic: a late picture without a slow PC). Mode 4 takes the
+     * replay's lines, else SA_LAGSTEP_PATTERN, else SA_LAGSTEP_SIM (its account, fed with that work on a simulated
+     * limiter).
      * SA_LAG_TRACE=1: a line per gameplay field (frame total, C, and the sound side's counts so far: key-ons, bulk DMAs
-     * taken whole and not), also in mode 0. A replay refuses a recording made with another step than this runner's. */
+     * taken whole and not), also in mode 0, and a line where the game's cadence (P, N), mode, place, level state, cutscene
+     * or demonstration changes. A replay refuses a recording made with another step than this runner's. */
     int lag_sim = 0, lag_from = 0, lag_from_mode = 0;
     LagPolicy lag_pol;
+    LagClock lag_clk;
+    LagSim lag_clock_sim = {0, 0};
+    lagstep_clock_init(&lag_clk);
     {
         int m = getenv("SA_REPLAY") && g_replay_lag >= 0 ? g_replay_lag : 0;
         if (getenv("SA_LAGSTEP")) {
@@ -1537,6 +1654,7 @@ booted:
         if (m) lagstep_init(m);
         if (getenv("SA_LAGSTEP_WANT")) lag_script_parse(getenv("SA_LAGSTEP_WANT"));
         if (getenv("SA_LAGSTEP_SIM")) lag_sim = atoi(getenv("SA_LAGSTEP_SIM"));
+        lag_pattern_parse(getenv("SA_LAGSTEP_PATTERN"));
         lagstep_policy_init(&lag_pol, lagstep_mode());
     }
     u64 lag_ins0 = g_cpu.cycles;
@@ -1620,6 +1738,10 @@ booted:
         }
         if (lagstep_mode() >= LAG_SELECTIVE) { /* the lag step's wishes for field f, before it runs */
             if (getenv("SA_REPLAY")) datarun_lag_input((u32)f);
+            else if (lagstep_mode() == LAG_CLOCK) {
+                if (g_lpat && (u32)f < g_lpat_end) lagstep_want((u32)f, g_lpat[lagstep_stats()->pictures % g_lpat_n] == '1');
+                else if (lag_sim > 0) lagstep_want((u32)f, lag_clk.want);
+            }
             else if (g_lwant_n)
                 for (; g_lwant_i < g_lwant_n && g_lwant[g_lwant_i].frame <= (u32)f; g_lwant_i++)
                     lagstep_want((u32)f, g_lwant[g_lwant_i].on);
@@ -1674,7 +1796,12 @@ booted:
         if (lagstep_mode() || lag_trace) {
             u64 ins = g_cpu.cycles - lag_ins0;
             lag_ins0 = g_cpu.cycles;
-            if (lag_sim > 0 && lagstep_mode() >= LAG_SELECTIVE && !getenv("SA_REPLAY") && !g_lwant_n) {
+            if (lag_sim > 0 && lagstep_mode() == LAG_CLOCK && !getenv("SA_REPLAY")) {
+                const s64 fus = (s64)((u64)dc_stats()->field_cycles * 1000000u / DC_CPU_HZ);
+                const s64 spent = lag_sim_field(&lag_clock_sim, (s64)((double)ins / 940000.0 * (double)fus * 100.0 / lag_sim), fus);
+                lagstep_clock_field(&lag_clk, lagstep_play(), spent, fus, lagstep_stats()->pictures, lagstep_stats()->steps,
+                                    fps60_scene());
+            } else if (lag_sim > 0 && lagstep_mode() >= LAG_SELECTIVE && !getenv("SA_REPLAY") && !g_lwant_n) {
                 double fms = 1000.0 * (double)dc_stats()->field_cycles / DC_CPU_HZ;
                 lagstep_policy_field(&lag_pol, lagstep_cadence(), dc_stats()->renders != 0,
                                      (double)ins / 940000.0 * fms * 100.0 / (double)lag_sim, fms,
@@ -1682,10 +1809,22 @@ booted:
             }
             if (lag_trace && lagstep_gameplay()) /* also in mode 0 (the A/B's base) */
                 printf("lagtrace: frame %d ins %llu renders %u total %u C %d i %u steps %u fired %u missed %u"
-                       " natural %u keyons %u bulk %u fall %u\n", f + 1,
+                       " natural %u keyons %u bulk %u fall %u pictures %u want %d\n", f + 1,
                        (unsigned long long)ins, dc_stats()->renders, sa_rd32(0x8C752B28u), (int)sa_rd32(LAG_C_ADDR),
                        sa_rd32(LAG_I_ADDR), lagstep_stats()->steps, lagstep_stats()->fired, lagstep_stats()->missed,
-                       lagstep_stats()->natural, aica_stats()->key_ons, g_aica_bulk_n, g_aica_bulk_fall);
+                       lagstep_stats()->natural, aica_stats()->key_ons, g_aica_bulk_n, g_aica_bulk_fall,
+                       lagstep_stats()->pictures, lagstep_wanted());
+            if (lag_trace) {
+                static u32 c_last[9];
+                const u32 c_now[9] = {sa_rd32(LAG_P_ADDR), sa_rd32(LAG_N_ADDR), sa_rd32(SA_V_GAMEMODE), sa_rd16(SA_V_LEVEL),
+                                      sa_rd16(SA_V_ACT), sa_rd16(SA_V_LSTATE), sa_rd32(SA_V_EVENT), sa_rd16(SA_V_CHAR),
+                                      sa_rd32(SA_V_DEMO)};
+                if (memcmp(c_last, c_now, sizeof c_now)) {
+                    memcpy(c_last, c_now, sizeof c_now);
+                    printf("cadence: frame %d P %u N %u mode %X lv %u act %u ls %X ev %d ch %u play %d demo %u\n", f + 1, c_now[0],
+                           c_now[1], c_now[2], c_now[3], c_now[4], c_now[5], (int)c_now[6], c_now[7], lagstep_play(), c_now[8]);
+                }
+            }
         }
         stepx_field((u32)(f + 1));
         if (!pad_hit) { /* a guest store past the end of RAM (core mem.h): the 3DS's guard check stops there */
@@ -1833,6 +1972,7 @@ booted:
             }
             /* ta/ex: the TA stream and the state the first three hashes do not cover (dc_hw.h) */
             hid_mask(1); /* SA_HIDDEN_MASK=1 */
+            unseen_mask(1); /* SA_UNSEEN_MASK=1 */
             if (line_new) {
                 DcLineHash l;
                 dc_line_hash(&l);
@@ -1844,6 +1984,7 @@ booted:
                 dc_extra_hash(&ht, &hx);
                 printf("%sstate %d %08X %08X %08X pc %08X ta %08X ex %08X\n", line_new ? "old" : "", f, hc, hr, ha, g_cpu.pc, ht, hx);
             }
+            unseen_mask(0);
             hid_mask(0);
             if (statelog_regs) { /* the CPU's registers without its instruction count (the A/B of a speed change) */
                 u32 w[72] = {0};
@@ -1855,6 +1996,7 @@ booted:
                 memcpy(w + 37, g_cpu.fr, 16 * 4);
                 memcpy(w + 53, g_cpu.xf, 16 * 4);
                 if (hid_masking()) memset(w + 36, 0, 13 * 4); /* FPUL and fr0-fr11: no row sets them */
+                if (unseen_mask_walk()) { memset(w + 16, 0, 8 * 4); w[26] &= ~1u; w[27] = 0; }
                 printf("regs %d %08X\n", f, state_hash(w, 72));
             }
         }
@@ -1988,16 +2130,25 @@ booted:
     writers_close();
     const long tri_bad = env_on("SA_TRIFAR_SHADOW") ? tri_shadow_report() : 0;
     const long hid_bad = env_on("SA_HIDDEN_SHADOW") ? hid_shadow_report() : 0;
+    const long water_bad = water_check_close();
+    { char line[320]; if (water_say(line, sizeof line)) printf("%s\n", line); }
     const long pair_bad = pair_check_close();
+    const long objfar_bad = objfar_check_close(warpbot_missed());
+    const int tails_bad = tails_check_close();
     irqsync_report();
     if (g_fast) fast_report(host_print_line);
     if (g_fast_step_hook) printf("fast: step waits: %llu (SA_FAST_EPOINTS)\n", (unsigned long long)g_step_waits);
     /* (a mixed run ends with a switch on or off, as its pattern falls: what was counted says that the rule ran) */
     if (g_trifar_on || g_trifar_run || g_trifar_skipped)
         printf("fast: trifar: %u candidate triangles run, %u stepped over\n", g_trifar_run, g_trifar_skipped);
+    if (g_unseen_on || g_unseen_left) printf("fast: unseen: %u models left at once\n", g_unseen_left);
     if (g_hidden_on || g_hidden_left || g_hidden_ran)
         printf("fast: hidden: %u pieces left out, %u refused by a check, %u inverses left out\n", g_hidden_left, g_hidden_ran,
                g_hidden_inv);
+    if (g_objfar_on || g_objfar_left)
+        printf("fast: objfar: %u placed objects passed over, %u asked for in full\n", g_objfar_left, g_objfar_seen);
+    if (g_tails_once || g_to_left)
+        printf("fast: tails once: %u models left out, %u drawn again\n", g_to_left, g_to_drawn);
     printf("cpu: lost fields %u, illegal instructions outside main RAM %u\n", cpu_lost_fields(), g_illegal_out);
     if (lagstep_mode()) {
         const LagStats *ls = lagstep_stats();
@@ -2195,6 +2346,9 @@ booted:
     }
     if (tri_bad) return 5; /* SA_TRIFAR_SHADOW: a candidate stepped over that mattered */
     if (hid_bad) return 5; /* SA_HIDDEN_SHADOW: a piece that leaves something else than its row says */
+    if (water_bad) return 9; /* SA_WATER_CHECK: an answer that is not the game's */
     if (pair_bad) return 6; /* SA_PAIRS_FORGE */
+    if (objfar_bad) return 8; /* SA_OBJFAR_CHECK: a search that is not the game's, or a session that says nothing */
+    if (tails_bad) return 7; /* SA_TAILS_CHECK: a model was left out that is not the one drawn first */
     return trace_lost ? 4 : 0; /* 4: SA_TRACE_BLOCKS could not be written */
 }

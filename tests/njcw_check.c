@@ -69,7 +69,7 @@
  * made so in most cases). The TA model keeps the vertices of both runs instead of hashing them: what the second one sent
  * must be what the first one sent, in order, but for strips of which every triangle lies outside; the first strip of all is
  * never one of these with 4 alone; the depth ranges must be equal, and so must everything of the game's. PLANT 44 to 49, 54.
- * 8 as well: with the wide sides, 50 dots out (g_off_wide: Stronger 3D). PLANT 55.
+ * 8 as well: with the wide sides, 50 dots out (g_off_wide: 3D above 15 px). PLANT 55.
  * 16 as well: a picture of another size than 640 x 480 (g_ta_640 0), where nothing may be left out. PLANT 56.
  */
 static int g_plant;

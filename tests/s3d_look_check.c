@@ -5,7 +5,8 @@
  * 1. The class changes (source/core/video/pvr_s3d.h, pvr_s3d_class_ex): the basic pvr_s3d_class gives what
  *    pvr_s3d_class_ex gives with the changes off, on random first triangles (the 3DS's call keeps its meaning); the
  *    Sky Chase cursor's exact 1/w on whole pixels is WORLD (SCREEN without the change), a neighbouring float is not
- *    affected; the Game Instruction modes 0x12 and 0x13 count as menus, other modes not; stereo_glow=2 sends the
+ *    affected; the Game Instruction modes 0x12 and 0x13 and the staff roll's 0x14 and 0x15 count as menus, other
+ *    modes not; stereo_glow=2 sends the
  *    light's three elements to infinity in a sun level only (also when frame-wide), leaves the rings (other 1/w),
  *    non-additive layers, other texture sizes and untextured ones as glow 0, and the sun level list. The levels that
  *    are never shown in 3D (pvr_s3d_flat_place): the two of Sky Chase, and only while the game is in one.
@@ -94,7 +95,8 @@ static void check_classes(void) {
     CHECK(pvr_s3d_class_ex(v, 0, 0x24000000u, &in) == PVR_S3D_WORLD, "the cursor moving: not WORLD");
     /* the menus */
     CHECK(pvr_s3d_menus(1, 4) && pvr_s3d_menus(0, 0x12) && pvr_s3d_menus(0, 0x13) && !pvr_s3d_menus(0, 0x11) &&
-          !pvr_s3d_menus(0, 4) && !pvr_s3d_menus(0, 0x14), "the menus flag");
+          !pvr_s3d_menus(0, 4) && pvr_s3d_menus(0, 0x14) && pvr_s3d_menus(0, 0x15) && !pvr_s3d_menus(0, 0x16),
+          "the menus flag");
     tri(v, 10.5f, 10.5f, 100.5f, 50.5f, 1.0f / 96.0f);
     in.menus = pvr_s3d_menus(0, 0x13);
     CHECK(pvr_s3d_class_ex(v, 0, 0x94000000u, &in) == PVR_S3D_SCREEN, "a Game Instruction page's text: not SCREEN");
@@ -560,16 +562,15 @@ static void check_edges(void) {
               pvr_s3d_cull_pad(0.0f, 640.0f, 400.0f) == 0.0f && pvr_s3d_cull_pad(6.0f, 640.0f, 0.0f) == 0.0f,
           "the cull's margin");
     /* what the game leaves out beside the picture (natives/offscreen.h) lies past all that an eye sees, in both shapes:
-     * the narrow sides at the slider's top, the wide ones at Stronger 3D's and at the most the test key takes */
+     * the narrow sides at the lower full strength, the wide ones at the slider's top */
     const f32 narrow = u2f(OFF_X1 - 1u) - 640.0f, wide = u2f(OFF_WX1 - 1u) - 640.0f;
     CHECK(narrow == 32.0f && wide == 50.0f && u2f(OFF_LO - 1u) == -narrow && u2f(OFF_WLO - 1u) == -wide, "the sides: %g and %g dots",
           (double)narrow, (double)wide);
     for (int s = 0; s < 2; s++) {
         const f32 topw = s ? 320.0f : 400.0f;
-        CHECK(pvr_s3d_cull_pad(pvr_s3d_full(0, PVR_S3D_STRONG_PX), 640.0f, topw) <= narrow, "Off, width %g: an eye sees past the narrow side", (double)topw);
-        CHECK(pvr_s3d_cull_pad(pvr_s3d_full(1, PVR_S3D_STRONG_PX), 640.0f, topw) <= wide &&
-                  pvr_s3d_cull_pad(pvr_s3d_full(1, PVR_S3D_STRONG_MAX), 640.0f, topw) <= wide, "On, width %g: an eye sees past the wide side", (double)topw);
-        CHECK(pvr_s3d_cull_pad(pvr_s3d_full(1, PVR_S3D_STRONG_PX), 640.0f, topw) > narrow, "On, width %g: the narrow side would do", (double)topw);
+        CHECK(pvr_s3d_cull_pad(PVR_S3D_S_NARROW, 640.0f, topw) <= narrow, "width %g: an eye sees past the narrow side", (double)topw);
+        CHECK(pvr_s3d_cull_pad(PVR_S3D_S_MAX, 640.0f, topw) <= wide, "width %g: an eye sees past the wide side", (double)topw);
+        CHECK(pvr_s3d_cull_pad(PVR_S3D_S_MAX, 640.0f, topw) > narrow, "width %g: the narrow side would do", (double)topw);
     }
 }
 

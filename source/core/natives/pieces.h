@@ -32,6 +32,15 @@
  * its next question starts it anew, whatever it holds. */
 #include "core/natives/routines.h"
 
+/* A sheet of water keeps its records and gets new heights (water.h water_make, game_native.c): its last record, or 0: made as every piece is. And
+ * a piece that was made is shown to it. tests/pieces_check.c knows nothing of it. */
+#ifndef PC_SHEET
+#define PC_SHEET(c, obj, N, r6) 0u
+#define PC_SHEET_MADE(obj, N) ((void)0)
+#define PC_LEFT_NODE(node) (node)
+#endif
+#define PC_SHEET_COST 330       /* what a renewed one counts */
+
 #define PC_ENTRY 0x8C02907Au    /* behind the search for the pieces: r13 their number, r15 the routine's frame */
 #define PC_HEAD 0x8C02909Au     /* the loop over them */
 #define PC_OUT 0x8C02918Cu      /* behind the last pop */
@@ -692,6 +701,15 @@ static u32 pc_string(RtPc *restrict p, u8 *restrict node) {
     return tail;
 }
 
+/* The words on the stack that pc_walk leaves for a model with none below it and no turn, when its triangles are not made again (water.c): the walk's
+ * registers, the conversion's. What lies below those, 12 KB of moved points, is not there: nobody reads so deep (water.c WA_KEPT). */
+static inline void pc_left(const RtPc *restrict p, const u32 obj, const u32 S, const u32 r14, const u32 r12) {
+    const u32 *const fr = p->c->fr;
+    const u32 w[(48u + PC_WALK) / 4u] = {0x8C028B78u, fr[12], fr[13], fr[14], fr[15], PC_BIG, p->r9, p->r10, p->node, p->flags, 0, obj,
+                                         0, 0x8C029168u, obj, r12, PC_LEFT_NODE(p->node), r14};
+    memcpy(__builtin_assume_aligned(RT_HI(S) - sizeof w, 4), w, sizeof w);
+}
+
 /* The piece whose flags and model lie at in and in + 0x318 - 24 (host addresses in the routine's frame); its node is there. */
 static u32 pc_piece(RtPc *restrict p, const u32 S, const u8 *restrict in, const u32 r14, const u32 r12) {
     Sh4 *const c = p->c;
@@ -735,10 +753,19 @@ static u32 pc_piece(RtPc *restrict p, const u32 S, const u8 *restrict in, const 
     p->r10 += 4;
     p->cost += 3 + 15 + (made != 0) + 3 + 645 + 3 + 40 + 6 + 22 + 12 + 19 + 26 + 18 + 3 + 12;
     p->stores += 4u + (made != 0) + 256u + 20u + 3u + 3u + 1u + 3u + 2u + 2u + 6u + 2u + 1u;
-    pc_walk(p, obj, S, r14, node, r12, obj, 0x8C029168u);
-    const u32 tail = pc_string(p, N);
+    u32 tail = PC_SHEET(c, obj, N, &p->r6);
+    const int made_new = !tail;
+    if (LIKELY(made_new)) {
+        pc_walk(p, obj, S, r14, node, r12, obj, 0x8C029168u);
+        tail = pc_string(p, N);
+    } else {
+        pc_move64(p->sp + 64, c->xf);                       /* the place that the walk's push leaves */
+        pc_left(p, obj, S, r14, r12);
+        p->cost += PC_SHEET_COST;
+    }
     rt_w32(N + 40, pc_r(RT_HI(PC_BIG)));
     rt_w32(N + 44, pc_r(RT_HI(PC_ZERO)));
+    if (LIKELY(made_new)) PC_SHEET_MADE(obj, N);
     c->fr[3] = pc_r(RT_HI(PC_ZERO));
     return tail;
 }

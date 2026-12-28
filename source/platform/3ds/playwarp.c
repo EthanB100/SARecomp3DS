@@ -23,8 +23,8 @@
  * the machine writes the game's "no follower now" word at every level start while Sonic plays (warp.h
  * warp_set_tails). The word is not part of the save, so the save file stays open for it.
  *
- * The boss rings setting (Settings, Game, "Reset rings at bosses"; config boss_rings, Off by default): the machine
- * writes the ring count 0 at a boss's level start (warp.h warp_set_boss_rings), as the game does itself for an action
+ * The boss rings setting (Settings, Game, "Reset rings at bosses"; config boss_rings, On by default in the play app):
+ * the machine writes the ring count 0 at a boss's level start (warp.h warp_set_boss_rings), as the game does itself for an action
  * stage. The count in hand is not part of the save either. */
 #include <3ds.h>
 

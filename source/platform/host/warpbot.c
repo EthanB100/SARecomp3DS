@@ -439,6 +439,9 @@ int warpbot_frame(u32 frame) {
     return 0;
 }
 
+/* the targets that were not run to their end (0 without the bot) */
+int warpbot_missed(void) { return g_on ? g_nt - g_ok_n : 0; }
+
 /* main.c at the end of the run */
 void warpbot_close(void) {
     if (!g_on) return;

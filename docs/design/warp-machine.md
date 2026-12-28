@@ -63,6 +63,44 @@ on a list of its screens:
   that (a later mode 0xA may follow a title demo). A card that has not unlocked the character cannot start his story; the
   player then cancels the warp. On the PC this happened only with no card on the exact engine.
 
+## A place inside an act
+
+A level load begins an act at the character's start in the game's table (six tables in main RAM, `sa_start_row`). When
+the game goes on to a stage's next act by itself, it almost always puts the player at that same start, so a warp to the
+section begins where playing leads. Only a few act changes leave him where he stands: Ice Cap 1 to 2 and 2 to 3 as Sonic
+and Twinkle Park 1 to 2 and back as Amy (Casinopolis' change it too, but its ball and its sewers then have places of
+their own). For two of these the act's start is another place than the one the game leads to:
+
+- Ice Cap 3 as Sonic: the game changes the act in the tunnel at the end of the cave. Behind it stands the wooden barrier
+  with the snowboard, whose breaking starts the avalanche. The act's own start is on the board already.
+- Twinkle Park as Amy: after the hall of mirrors she is back in the castle's act, far from its start.
+
+So a row of the warp table may name a place (`warp_targets.h`, `WarpPlace`: the act to load, the position, the
+direction). The machine writes it into the character's own start of that act, four logged pokes (`start_x`, `start_y`,
+`start_z`, `start_ang`) in the boundary of the last leg's request, before the request itself. The game does the rest: its
+level load puts the player and the follower there, makes the place the restart point, sets the clock to 0 and lets the
+act's program and camera start from it. Nothing else is written, and nothing after the load: the game clears the restart
+point and places the player within one of its frames, so no boundary lies between the two.
+
+The game's own values come back (`back:start_x`, ...) at the first boundary at which the request is over and the player
+is not in the level: he has left it, or the request ended without getting there. Until then the start stays ours, because
+GAME OVER's Continue loads the level again without a restart point. A death and the pause menu's Restart go by the
+restart point, as always. In Ice Cap that means: up to the gate to the third act he comes back to the tunnel, behind it
+the game itself puts him on the board, warp or no warp. The table is no part of a save.
+
+The game's second stretch of an act has a row act of its own, the act with `WT_AGAIN` (Amy's castle: 1 | `WT_AGAIN`).
+`warp_row_act` tells which row a player is in: the game's act, or a place's row when the restart point stands at that
+place. In Amy's castle the act's only save point stands there, so the Menu reads "section 3" also when she has come back
+by playing. "Already there" goes by the row, and by the act its place lies in: on the snowboard a warp to Ice Cap 3 leads
+back to the tunnel.
+
+The armed line of such a warp says `place`. Without the word the shadow check sends the warp to the act's own start, as in a
+recording from before the rule. One thing it cannot tell from the line: whether "already there" went by the act, as before,
+or by the row. So one kind of old recording is called `shadow: MISMATCH` though the game itself replays equal: Amy is back in
+the castle from the hall of mirrors, and a warp to Twinkle Park 1 was refused there; the machine of today arms it. Only the
+PC's check is touched. The bot and a script's direct warp know acts only. The gate `start-inside` walks all of it. Amy's section is one line of the table:
+with `0` for her character mask there the stage has two sections again, as `tests/run.sh sections` checks.
+
 ## Assists
 
 Written with request number 0: lives refill; upgrades (`warp_upgrades.c`) at a level start, once per session
@@ -70,7 +108,7 @@ Written with request number 0: lives refill; upgrades (`warp_upgrades.c`) at a l
 `warp_set_file_open`), without Big's lures. "Tails follows Sonic"
 (`warp_set_tails`, `tails_follows`, Off in the app): with it off the machine writes the game's "no follower" word
 (`SA_V_NO_FOLLOWER`) at every level start, a word the save never includes. "Reset rings at bosses"
-(`warp_set_boss_rings`, `boss_rings`, Off by default): the game's level load puts the ring count to 0 for the action
+(`warp_set_boss_rings`, `boss_rings`, On in the app; off in the machine itself, and so in a replay, the hardware test and the PC runner): the game's level load puts the ring count to 0 for the action
 stages, Twinkle Circuit and Sand Hill, and leaves it for the bosses (levels 15 to 25); with the setting on the machine
 writes 0 for a boss too, at the first boundary after that load (level state 4, no player yet). It writes once a level
 start and only over the count the player brought: rings a boss gives itself (Super Sonic's 50), rings of the fight and

@@ -22,8 +22,8 @@
 
 /* the stand-ins: every variable that the table names (a new row's switch needs one here) */
 int g_walkcf_on = 63, g_nj_draw = 3 | 16;
-int g_trifar_on = 1, g_onepass = 63, g_routines = 255, g_ta_stripjob = 1, g_mx_leaf = 255, g_nj_clip = 7, g_hidden_on = 1, g_ta_stripidx = 1,
-    g_offscreen = 7, g_whole_on = 1;
+int g_trifar_on = 1, g_onepass = 63, g_routines = 255, g_ta_stripjob = 1, g_mx_leaf = 255, g_nj_clip = 7, g_hidden_on = 1, g_ta_stripidx = 1, g_objfar_on = 1, g_tails_once,
+    g_offscreen = 7, g_unseen_on = 1, g_whole_on = 1, g_trails = TRL_BUILT, g_water = 31;
 const unsigned g_whole_row_count = 1; /* whole.h: a set that has whole functions */
 void (*g_pvr_render_hook)(const PvrFrame *frame);
 int g_ta_job_deferred;
@@ -32,6 +32,7 @@ void ta_frame_release(const PvrFrame *f) { (void)f; g_released++; }
 int native_lookup(u32 pc, RecompFront *fe) { (void)pc; (void)fe; g_lookups++; return 0; }
 int game_native_lookup(u32 pc, RecompFront *fe) { (void)pc; (void)fe; g_lookups++; return 0; }
 int game_native2_lookup(u32 pc, RecompFront *fe) { (void)pc; (void)fe; g_lookups++; return 0; }
+int trails_lookup(u32 pc, RecompFront *fe) { (void)pc; (void)fe; return 0; }
 
 /* the block behind a door: what the lookups say, and who ran */
 enum { BLOCK = 1, SHORTER, STEP };
@@ -344,7 +345,7 @@ int main(void) {
     g_pvr_render_hook = platform_hook;
     check(keymix_word() == 0 && keymix_mask() == 0 && g_pvr_render_hook == platform_hook, "off until it is started");
 
-    /* walkcf 5 (its second bit off), njdraw 3 and a bit that is no row, the lights' switch off (the sixth row) */
+    /* Tails drawn as the game does (the second row), njdraw 3 and a bit that is no row, the lights' switch off (the sixth) */
     g_walkcf_on = 5;
     check(keymix_start(KEYMIX_SWITCHES) == 4, "four rows of the six are on");
     check(g_lookups == 3, "the natives' own samples are made before the switches are read");
@@ -353,7 +354,7 @@ int main(void) {
     check(keymix_say(0, line, sizeof line) == (int)strlen(line), "the length of a line");
     check(!strcmp(line, "keymix: pattern 1 mask 1D rows 1 walkcf.1 4 walkcf.4 8 njdraw.1 10 njdraw.2"), line);
     keymix_say(1, line, sizeof line);
-    static const char k_left[] = "keymix: left out: walkcf.2 (off at the start), routines.32768 (off at the start)";
+    static const char k_left[] = "keymix: left out: tails_once (off at the start), routines.32768 (off at the start)";
     check(!strncmp(line, k_left, sizeof k_left - 1) && (ROWS > 6 || !line[sizeof k_left - 1]), line);
     check(keymix_say(2, line, sizeof line) == 0 && !line[0], "no row that changes the instruction count, no line");
     for (u32 i = 6; i < ROWS; i++) {
@@ -367,7 +368,8 @@ int main(void) {
     check(keymix_say(3, line, sizeof line) == 0 && !line[0], "no row whose work another core does, no line");
     for (u32 i = 0; i < ROWS; i++) {
         check(moves(&k_row[i]) ||
-                  (k_row[i].var != &g_ta_stripjob && k_row[i].var != &g_ta_stripidx && k_row[i].var != &g_offscreen),
+                  (k_row[i].var != &g_ta_stripjob && k_row[i].var != &g_ta_stripidx && k_row[i].var != &g_offscreen &&
+                   k_row[i].var != &g_unseen_on && k_row[i].var != &g_tails_once),
               "what is done with the strips changes another core's work");
         if (!moves(&k_row[i])) continue;
         g_mask |= 1u << i;

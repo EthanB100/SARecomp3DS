@@ -16,13 +16,15 @@
 #include "core/natives/matrix_leaf.h"
 #include "core/natives/ninja_native.h"
 #include "core/natives/offscreen.h"
+#include "core/natives/trails_on.h"
+#include "core/natives/water.h"
 #ifdef AS_HWTEST /* (after the core's headers: with it they want a console's 32-bit pointers) */
 #define SA_HWTEST
 #endif
 #include "platform/3ds/hw.h"
 
 /* ---- the switches cfg_finish sets (one more there does not link until it stands here, and in k_switch) ---- */
-int g_nj_clip, g_offscreen, g_nj_draw, g_mx_leaf, g_whole_on, g_walkcf_on, g_onepass, g_routines;
+int g_nj_clip, g_offscreen, g_nj_draw, g_mx_leaf, g_whole_on, g_walkcf_on, g_onepass, g_routines, g_trails;
 
 /* ---- what the cut functions need of the rest of hwsys.c ---- */
 #define SA_LINEAR_CAP_MB 1 /* (any number) */
@@ -56,7 +58,8 @@ static void file(const char *text) { /* the card's config.txt (NULL: none) */
 static const struct { const char *name; int *now, *cfg; } k_switch[] = {
     {"njclip", &g_nj_clip, &g_cfg.njclip}, {"offscreen", &g_offscreen, &g_cfg.offscreen}, {"njdraw", &g_nj_draw, &g_cfg.njdraw},
     {"leaves", &g_mx_leaf, &g_cfg.leaves}, {"whole", &g_whole_on, &g_cfg.whole}, {"walkcf", &g_walkcf_on, &g_cfg.walkcf},
-    {"onepass", &g_onepass, &g_cfg.onepass}, {"routines", &g_routines, &g_cfg.routines}};
+    {"onepass", &g_onepass, &g_cfg.onepass}, {"routines", &g_routines, &g_cfg.routines},
+    {"trails", &g_trails, &g_cfg.trails}};
 #define N_SWITCH (int)(sizeof k_switch / sizeof k_switch[0])
 static HwConfig start(const char *what, const char *text) {
     file(text);

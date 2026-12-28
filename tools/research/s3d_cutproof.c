@@ -19,7 +19,7 @@
  *
  * usage: s3d_cutproof FRAMES.bin OUT.tsv RUN [STRENGTHS [WIDTH]]
  * STRENGTHS: the full strengths in px per eye, comma-separated (default 6,12, the stored proof's; the game's 3D cuts
- * every picture at 15, the slider's top: core/video/pvr_s3d.h PVR_S3D_S_MAX).
+ * every picture at 15 or 21: core/video/pvr_s3d.h pvr_s3d_full).
  * WIDTH: the picture's width on the 400-pixel screen, the 3DS job's s3d_topw (g_top_w): 400 stretched (the default),
  * 320 with Shape = 4:3. A strength is in pixels of the screen, so a 320-wide picture takes 1.25 times as many frame
  * pixels for it: the cut's rectangle and the errors grow by that much in frame pixels.

@@ -55,7 +55,10 @@
 #include "core/natives/ninja_native.h"
 #include "core/natives/game_native.h"
 #include "core/natives/hidden.h" /* hidden_draw: the same */
+#include "core/natives/objfar.h" /* objfar: the same */
+#include "core/natives/tailsonce.h" /* tails_once: the same */
 #include "core/natives/trifar_guest.h" /* trifar: the replay's state, the perf: line's counts */
+#include "core/natives/water.h" /* water: the same */
 #include "core/video/drawglue.h"
 #include "core/hw/vmu.h"
 #include "core/idle_skip.h"
@@ -1136,8 +1139,8 @@ static void replay_load(void) {
                  (unsigned long)g_rep_end, (unsigned long)g_rl.npoke, (unsigned long)g_rl.narr);
 }
 
-static int g_rep_without; /* what the checkpoints leave out where this run's state of trifar or hidden_draw is not the
-                           * recording's, or the mixer changes it (keymix): replog_hash_ok */
+static int g_rep_without; /* what the checkpoints leave out where this run's state of trifar, objfar, unseen, hidden_draw,
+                           * tails_once or water is not the recording's, or the mixer changes it (keymix): replog_hash_ok */
 
 /* 'check:' against the recorded session's hash lines of this boundary (rh[n], from replog_hashes). */
 static int replay_check(u32 fr, const RepHash *rh, u32 n, u32 hc, u32 hr, u32 ha) {
@@ -1234,14 +1237,16 @@ static void fps60_log_line(const char *line) {
 /* The lag step's lines (core/fast/lagstep.c, "Keep game speed"): the log; in a replay every decision line is checked
  * against the recorded one (replog_lag_switch). */
 static int g_lag_replay;
-static int g_lag_rule; /* the play app's mode (keep_speed_rule: behind or selective) */
+static int g_lag_rule; /* the play app's mode (keep_speed_rule: clock, behind or selective) */
 static int g_video_hz = 60; /* the session's video mode (60 or 50; Settings "Video mode", config video=, a replay's) */
 static int g_lag_late; /* the play app started unarmed: the row's first On arms the step (lag_arm_late) */
 static LagPolicy g_lag_pol; /* modes 2 and 3's policy (live play) */
+static LagClock g_lag_clk;  /* mode 4's account (live play) */
 static void lag_log_line(const char *line) {
     if (!hwlog_room(512)) hwlog_flush(); /* a decision line must not be dropped: a replay checks each one */
     hwlog_printf("%s\n", line);
-    if (g_lag_replay && !strncmp(line, "lag: field ", 11) && strstr(line, " total ")) {
+    if (g_lag_replay && (!strncmp(line, "lag: third ", 11) ||
+                         (!strncmp(line, "lag: field ", 11) && strstr(line, " total ")))) {
         if (!replog_lag_switch(&g_rl, line, replay_report)) hwlog_flush(); /* a divergence: on the card at once */
     }
 }
@@ -2148,6 +2153,26 @@ int main(int argc, char **argv) {
         hwlog_printf("sys: trifar %d config %d replay %s%s\n", tri, g_cfg.trifar,
                      !replaying ? "-" : tri_rec < 0 ? "none-recorded(0)" : tri_rec ? "recorded(1)" : "recorded(0)",
                      g_rep_without ? ": not as recorded: the checkpoints compare main and sound RAM, not the CPU's hash" : "");
+        /* the placed objects that are too far away (config objfar, core natives/objfar.h): the same */
+        const int far_rec = g_rl.have_objfar ? g_rl.objfar : -1;
+        g_objfar_on = replog_trifar_state(g_cfg.objfar, replaying, far_rec, 1);
+        const int far = g_fast && g_native_enabled && g_objfar_on, far_other = replog_trifar_no_cpu(far, replaying, far_rec);
+        if (far_other && !g_rep_without) g_rep_without = 1;
+        hwlog_printf("fast: objfar %s\n", far ? "on" : "off");
+        hwlog_printf("sys: objfar %d config %d replay %s%s\n", far, g_cfg.objfar,
+                     !replaying ? "-" : far_rec < 0 ? "none-recorded(0)" : far_rec ? "recorded(1)" : "recorded(0)",
+                     far_other ? ": not as recorded: the checkpoints compare main and sound RAM, not the CPU's hash" : "");
+        /* a model outside the picture left at once (config unseen, core natives/unseen.h): the same, but in the other state
+         * the draw's own words in main RAM are not the recording's either: sound RAM alone is compared then */
+        const int un_rec = g_rl.have_unseen ? g_rl.unseen : -1;
+        g_unseen_on = replog_trifar_state(g_cfg.unseen, replaying, un_rec, 1) && (g_cfg.offscreen & NJO_MODELS) == NJO_MODELS;
+        const int un = g_fast && g_recomp_enabled && g_unseen_on;
+        const int un_other = replog_trifar_no_cpu(un, replaying, un_rec);
+        if (un_other) g_rep_without = 2;
+        hwlog_printf("fast: unseen %s\n", un ? "on" : "off");
+        hwlog_printf("sys: unseen %d config %d replay %s%s\n", un, g_cfg.unseen,
+                     !replaying ? "-" : un_rec < 0 ? "none-recorded(0)" : un_rec ? "recorded(1)" : "recorded(0)",
+                     un_other ? ": not as recorded: the checkpoints compare sound RAM alone" : "");
         /* the drawing work of a step that is not drawn (config hidden_draw, core natives/hidden.h): the same */
         const int hid_rec = g_rl.have_hidden ? g_rl.hidden : -1;
         g_hidden_on = replog_trifar_state(g_cfg.hidden_draw, replaying, hid_rec, 1) && g_hid_nmain; /* 0: no table */
@@ -2158,20 +2183,39 @@ int main(int argc, char **argv) {
                      !replaying ? "-" : hid_rec < 0 ? "none-recorded(0)" : hid_rec ? "recorded(1)" : "recorded(0)",
                      g_hid_nmain ? "" : ": this build has no table (source/recomp/hidden_table.inc)",
                      hid_other ? ": not as recorded: the checkpoints compare sound RAM alone" : "");
+        /* Tails drawn once (config tails_once, core natives/tailsonce.h): the same */
+        const int to_rec = g_rl.have_tails_once ? g_rl.tails_once : -1;
+        g_tails_once = replog_trifar_state(g_cfg.tails_once, replaying, to_rec, 1);
+        const int to = g_fast && g_recomp_enabled && g_tails_once, to_other = replog_trifar_no_cpu(to, replaying, to_rec);
+        if (to_other) g_rep_without = 2;
+        hwlog_printf("fast: tails once %s\n", to ? "on" : "off");
+        hwlog_printf("sys: tails_once %d config %d replay %s%s\n", to, g_cfg.tails_once,
+                     !replaying ? "-" : to_rec < 0 ? "none-recorded(0)" : to_rec ? "recorded(1)" : "recorded(0)",
+                     to_other ? ": not as recorded: the checkpoints compare sound RAM alone" : "");
+        /* a sheet of water as one thing (config water, core natives/water.h): the same, a number for its parts */
+        const int wat_rec = g_rl.have_water ? g_rl.water : -1;
+        g_water = replog_water_state(g_cfg.water, replaying, wat_rec, WA_ALL);
+        if (!WATER_BUILT || !g_fast || !g_recomp_enabled) g_water = 0;
+        const int wat_other = replaying && g_water != (wat_rec > 0 ? wat_rec : 0);
+        if (wat_other) g_rep_without = 2;
+        hwlog_printf("fast: water %d\n", g_water);
+        hwlog_printf("sys: water %d config %d replay %d%s (a sheet of water as one thing: 1 flight, 2 height over a model, 4 new heights"
+                     " for kept records, 8 near list, six ways, heights in the lists, 16 a record's height when it is asked for; built %d)\n", g_water, g_cfg.water, wat_rec,
+                     wat_other ? ": not as recorded: the checkpoints compare sound RAM alone" : "", WATER_BUILT ? WA_ALL : 0);
     }
     {   /* "Keep game speed", the lag step (config keep_speed=, core/fast/lagstep.h): a replay runs in its session's
-         * mode (its "lag: mode" line, wherever it is; none: 0) and feeds back modes 2 and 3's logged wishes. The play
-         * app arms the step in its rule (keep_speed_rule: behind, or selective; "always" has no policy to turn off, so
-         * the play app takes behind for it) only while the setting is on: at the start with keep_speed=1, else at the
+         * mode (its "lag: mode" line, wherever it is; none: 0) and feeds back modes 2 to 4's logged wishes. The play
+         * app arms the step in its rule (keep_speed_rule: clock, behind or selective; "always" has no policy to turn off,
+         * so the play app takes clock for it) only while the setting is on: at the start with keep_speed=1, else at the
          * first field after the player turns the row On (lag_arm_late). Off, nothing is armed and the engine runs as
-         * today. Once armed, the row turns the policy on and off live (lagstep_policy_enable, every field), and off it
+         * without it. Once armed, the row turns the policy on and off live (lagstep_clock_enable, every field), and off it
          * wishes nothing. A replay arms from its start: armed without a wish, the game runs as unarmed (the step
          * writes nothing and its counts start at 0), so a recording armed late replays. The hardware test and the
          * benchmark builds arm it only with keep_speed=1, in keep_speed_rule's mode. */
         /* In the 50 Hz mode the step is never armed in live play: the game runs its own make-up steps there (two in
          * every five pictures in action, 2-2-3-2-3), and the step is checked in the 60 Hz cadence only
          * (tools/gates.sh lag-replay) */
-        g_lag_rule = g_cfg.keep_speed_rule >= LAG_SELECTIVE ? g_cfg.keep_speed_rule : LAG_BEHIND;
+        g_lag_rule = g_cfg.keep_speed_rule >= LAG_SELECTIVE ? g_cfg.keep_speed_rule : LAG_CLOCK;
         int lm = replaying ? (g_rl.have_lag ? g_rl.lag_mode : 0)
                  : !g_cfg.keep_speed || g_video_hz != 60 ? 0
                  : SETTINGS_ON ? g_lag_rule : g_cfg.keep_speed_rule;
@@ -2182,11 +2226,14 @@ int main(int argc, char **argv) {
         int le = lm ? lagstep_init(lm) : 0;
         lagstep_policy_init(&g_lag_pol, le);
         lagstep_policy_enable(&g_lag_pol, SETTINGS_ON ? g_cfg.keep_speed : 1);
+        lagstep_clock_init(&g_lag_clk);
+        lagstep_clock_enable(&g_lag_clk, SETTINGS_ON ? g_cfg.keep_speed : 1);
         hwlog_printf("sys: lag step mode %d keep_speed %d rule %d replay %s effective %d\n", lm, g_cfg.keep_speed,
                      g_cfg.keep_speed_rule, !replaying ? "-" : g_rl.have_lag ? "recorded" : "none-recorded(0)", le);
         if (le && (!SETTINGS_ON || replaying))
             say(0, "Keep game speed: %s\n", le == LAG_ALWAYS ? "every gameplay picture (test)"
-                                            : le == LAG_SELECTIVE ? "selective (test)" : "on");
+                                            : le == LAG_SELECTIVE ? "selective (test)"
+                                            : le == LAG_BEHIND    ? "behind (test)" : "on");
     }
     {   /* VMU (saves): sdmc:/3ds/sarecomp/vmu_a1.bin, or what a replay names, or none (a benchmark build, config
          * card=0); logged as "vmu:". The kind of run is decided here. */
@@ -2408,8 +2455,10 @@ int main(int argc, char **argv) {
     RecompStats l_rs = g_recomp_stats; /* the front cache per second (perf: lk l2 fl cw cwd) */
     RecompFuncStats l_fs = g_func_stats; /* the function tier per second (perf: fnpick fnfail) */
     u32 l_trirun = g_trifar_run, l_trifar = g_trifar_skipped; /* the sphere query's triangles per second (perf: tri trifar) */
-    /* the work of steps not drawn per second (perf: hid hidrun hidinv) */
-    u32 l_hid = g_hidden_left, l_hidrun = g_hidden_ran, l_hidinv = g_hidden_inv;
+    /* the work of steps not drawn per second (perf: hid hidrun hidinv), and Tails' models left out (perf: tails) */
+    u32 l_hid = g_hidden_left, l_hidrun = g_hidden_ran, l_hidinv = g_hidden_inv, l_tails = g_to_left;
+    u32 l_far = g_objfar_left, l_farask = g_objfar_seen; /* placed objects passed over and asked for in full (perf: objfar objask) */
+    WaterStats l_wat = g_water_stats; /* a sheet of water (perf: wat watnew watno) */
     GdStats l_gd;
     gd_stats(&l_gd);
     u64 emu_total = 0, logx_total = 0; /* logx_total: logging inside dc_run_frame */
@@ -2438,7 +2487,8 @@ int main(int argc, char **argv) {
         l_late = aica_stats()->late_irqs; l_irqs = aica_stats()->sh4_irqs; gd_stats(&l_gd);                       \
         l_skip = g_is_stats.skipped; l_skipver = g_is_stats.verifies;                                            \
         l_rs = g_recomp_stats; l_fs = g_func_stats; l_trirun = g_trifar_run; l_trifar = g_trifar_skipped;         \
-        l_hid = g_hidden_left; l_hidrun = g_hidden_ran; l_hidinv = g_hidden_inv;                                  \
+        l_hid = g_hidden_left; l_hidrun = g_hidden_ran; l_hidinv = g_hidden_inv; l_tails = g_to_left;             \
+        l_far = g_objfar_left; l_farask = g_objfar_seen; l_wat = g_water_stats;                                   \
         ft_min = 0xFFFFFFFFu; ft_max = 0; ft_sum = 0; sec_n = 0;                                                  \
         instr_last = dc_stats()->instructions; emu_last = dc_stats()->emu_cycles;                                 \
         t_last = osGetTime(); frames_since = 0; renders_since = 0;                                                \
@@ -2619,13 +2669,20 @@ int main(int argc, char **argv) {
             g_lag_late = 0; /* one try (another game version: "code other", never armed) */
             int le = lagstep_init(g_lag_rule);
             lagstep_policy_init(&g_lag_pol, le);
+            lagstep_clock_init(&g_lag_clk);
             hwlog_printf("sys: lag step mode %d armed frame %lu by the setting effective %d\n", g_lag_rule,
                          (unsigned long)fr, le);
         }
         if (lagstep_mode() >= LAG_SELECTIVE) { /* the lag step's wish for this field: the policy's or the session's */
             u32 fr = (u32)dc_stats()->frames;
             if (replaying) replog_lag_wants(&g_rl, fr, lagstep_want);
-            else {
+            else if (lagstep_mode() == LAG_CLOCK) { /* the account's wish, for this field alone (nothing is logged for it) */
+                if (SETTINGS_ON && lagstep_clock_enable(&g_lag_clk, g_cfg.keep_speed))
+                    hwlog_printf("sys: lag clock frame %lu the option is %s\n", (unsigned long)fr,
+                                 g_lag_clk.off ? "off" : "on");
+                /* a lag picture only when the log can take its line: that line is what a replay repeats */
+                if (g_lag_clk.want && log_takes(256)) lagstep_want(fr, 1);
+            } else {
                 /* the player's switch (the Settings row sets g_cfg.keep_speed live; the test builds keep it on) */
                 if (SETTINGS_ON && lagstep_policy_enable(&g_lag_pol, g_cfg.keep_speed))
                     hwlog_printf("sys: lag policy frame %lu %s\n", (unsigned long)fr, g_lag_pol.why);
@@ -2878,7 +2935,14 @@ int main(int argc, char **argv) {
                 fps60_policy_field(&g_fps60_pol, cad, renders != 0, 1000.0 * (double)work / SYSCLOCK_ARM11, fms, fps60_scene());
             }
         }
-        if (lagstep_mode() >= LAG_SELECTIVE && !replaying) { /* the lag step's policy learns from this field's work */
+        if (lagstep_mode() == LAG_CLOCK && !replaying) { /* the account: this field's time on the wall, the sleep in it */
+            const s64 ft = (s64)((u64)SYSCLOCK_ARM11 * dc_stats()->field_cycles / DC_CPU_HZ);
+            /* time that was not the game's (the Menu, HOME, the closed lid) is not owed, and what was owed before it is
+             * forgotten */
+            if ((s64)excl > ft) lagstep_clock_clear(&g_lag_clk);
+            lagstep_clock_field(&g_lag_clk, lagstep_play(), wall > excl ? (s64)(wall - excl) : 0, ft,
+                                lagstep_stats()->pictures, lagstep_stats()->steps, fps60_scene());
+        } else if (lagstep_mode() >= LAG_SELECTIVE && !replaying) { /* modes 2, 3: the policy learns from the field's work */
             double fms = 1000.0 * (double)dc_stats()->field_cycles / DC_CPU_HZ;
             lagstep_policy_field(&g_lag_pol, lagstep_cadence(), renders != 0, 1000.0 * (double)work / SYSCLOCK_ARM11,
                                  fms, lagstep_stats()->steps, fps60_scene());
@@ -3002,6 +3066,7 @@ int main(int argc, char **argv) {
 
         /* ---- once per second (excluded) ---- */
         u64 now = osGetTime();
+        if ((s64)(now - t_last) < 0) t_last = now; /* the clock steps back at times (padlatch.h): the second begins again */
         if (now - t_last >= 1000) {
             u64 sx0 = svcGetSystemTick();
             u32 ph = g_hw_phase;
@@ -3117,14 +3182,18 @@ int main(int argc, char **argv) {
              * stepped over (core natives/trifar_guest.h). hid: pieces of
              * drawing work left out in steps that are not drawn, hidrun:
              * pieces refused by a check, hidinv: inverses left out that
-             * nobody reads (core natives/hidden.h). */
+             * nobody reads (core natives/hidden.h). tails: models of him
+             * left out, as they lie there already (core natives/tailsonce.h).
+             * wat: questions about a level's sheet of water answered from
+             * its table, watnew: sheets given new heights, watno: questions
+             * left to the game's own code (core natives/water.h). */
             hwlog_printf("perf: frame %llu fps %.1f sh4 %.0f aica %.0f rnd %.0f prs %.0f recomp %.1f%% bad %llu pc %08lX gpuwait %.0f"
                          " sndsync %lu wait %lu linfree %luK heapfree %luK t %.3f excl %.1f sleep %.1f ftmin %.1f ftavg %.1f"
                          " ftmax %.1f worst %lu wpc %08lX gd %.0f syncw %.0f qfull %.0f log %.0f mips %.1f tex %.0f tris %.0f"
                          " other %.0f dec %lu evict %lu sectors %lu renders %lu ta_lists %lu ta_bytes %lu arm7k %llu speed %.0f%%"
                          " gdhit %lu gdmiss %lu gdwait %lu gdwaitms %.1f gdahead %lu gdwaste %lu skip %.1f%% skipver %lu"
                          " lk %lu l2 %lu fl %lu cw %lu cwd %lu fnpick %lu fnfail %lu tri %lu trifar %lu hid %lu hidrun %lu"
-                         " hidinv %lu\n",
+                         " hidinv %lu objfar %lu objask %lu tails %lu wat %lu watnew %lu watno %lu\n",
                          (unsigned long long)s->frames, fps, ms_sh4, ms_aica, ms_rnd, ms_prs, rpct,
                          (unsigned long long)g_recomp_stats.rejects, (unsigned long)s->last_pc, ms_wait,
                          (unsigned long)syncs, (unsigned long)waits, (unsigned long)(linfree / 1024),
@@ -3149,21 +3218,28 @@ int main(int argc, char **argv) {
                          (unsigned long)(g_func_stats.picks - l_fs.picks), (unsigned long)(g_func_stats.fails - l_fs.fails),
                          (unsigned long)(g_trifar_run - l_trirun + (g_trifar_skipped - l_trifar)),
                          (unsigned long)(g_trifar_skipped - l_trifar), (unsigned long)(g_hidden_left - l_hid),
-                         (unsigned long)(g_hidden_ran - l_hidrun), (unsigned long)(g_hidden_inv - l_hidinv));
+                         (unsigned long)(g_hidden_ran - l_hidrun), (unsigned long)(g_hidden_inv - l_hidinv),
+                         (unsigned long)(g_objfar_left - l_far), (unsigned long)(g_objfar_seen - l_farask),
+                         (unsigned long)(g_to_left - l_tails),
+                         (unsigned long)(water_answers(&g_water_stats) - water_answers(&l_wat)),
+                         (unsigned long)(g_water_stats.made - l_wat.made), (unsigned long)(g_water_stats.declined - l_wat.declined));
             whp_log((u32)s->frames, now_s()); /* where the emulation thread's time went this second (whereprof.c) */
             if (lagstep_mode()) { /* the lag step this second (lagstep.h): gameplay pictures, of them lag pictures */
                 static u32 l_lpic, l_lstep, l_lmiss;
                 static int l_lwant;
                 const LagStats *ls = lagstep_stats();
+                /* mode 4: whether the account asks for the step in the next picture (a wish of its lasts one field) */
+                const int lw = lagstep_mode() == LAG_CLOCK ? g_lag_clk.want : lagstep_wanted();
                 /* a second with nothing to say (the play app's step armed, its policy off or not wishing): no line */
-                if (ls->steps != l_lstep || ls->missed != l_lmiss || lagstep_wanted() || l_lwant)
-                    hwlog_printf("lagps: frame %lu want %d pictures %lu lagpics %lu missed %lu\n",
-                                 (unsigned long)s->frames, lagstep_wanted(), (unsigned long)(ls->pictures - l_lpic),
-                                 (unsigned long)(ls->steps - l_lstep), (unsigned long)(ls->missed - l_lmiss));
+                if (ls->steps != l_lstep || ls->missed != l_lmiss || lw || l_lwant)
+                    hwlog_printf("lagps: frame %lu want %d pictures %lu lagpics %lu missed %lu owed_ms %.1f\n",
+                                 (unsigned long)s->frames, lw, (unsigned long)(ls->pictures - l_lpic),
+                                 (unsigned long)(ls->steps - l_lstep), (unsigned long)(ls->missed - l_lmiss),
+                                 1000.0 * (double)g_lag_clk.owed / SYSCLOCK_ARM11); /* mode 4's account; else 0 */
                 l_lpic = ls->pictures;
                 l_lstep = ls->steps;
                 l_lmiss = ls->missed;
-                l_lwant = lagstep_wanted();
+                l_lwant = lw;
             }
             /* idle-pass skip (idle_skip.c): share of the second's instructions not run, verifications */
             l_skip = g_is_stats.skipped;
@@ -3175,6 +3251,10 @@ int main(int argc, char **argv) {
             l_hid = g_hidden_left;
             l_hidrun = g_hidden_ran;
             l_hidinv = g_hidden_inv;
+            l_far = g_objfar_left;
+            l_farask = g_objfar_seen;
+            l_tails = g_to_left;
+            l_wat = g_water_stats;
             /* audio output (audio_ctl.h): queue depth after the pumps of this
              * second, playback rate (1 = 44.1 kHz; below 1 while the game runs
              * slow), underruns: hard = the DSP ran dry (a cut), soft = ended
@@ -3482,6 +3562,9 @@ int main(int argc, char **argv) {
             u32 after = replaying ? replog_lag_switches_after(&g_rl, g_hw_frame) : 0;
             u32 missing = replaying ? g_rl.nlsw - g_rl.ilsw - after : 0;
             lag_bad = replaying ? g_rl.lsw_bad + missing : 0;
+            if (lagstep_mode() == LAG_CLOCK && !replaying)
+                hwlog_printf("sys: lag clock end: cleared %lu times, %lu pictures over the most one may count for\n",
+                             (unsigned long)g_lag_clk.clears, (unsigned long)g_lag_clk.hitches);
             hwlog_printf("lag: end frame %lu mode %d pictures %lu steps %lu twin %lu fired %lu missed %lu natural %lu"
                          " runs %lu wants %lu replay_lines %lu bad %lu missing %lu after_end %lu\n",
                          (unsigned long)g_hw_frame, lagstep_mode(), (unsigned long)ls->pictures,

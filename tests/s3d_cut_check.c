@@ -640,7 +640,7 @@ int main(void) {
     check_shared();
     check_random(6.0f, 12.0f);
     check_random(18.0f, 24.0f); /* a second million, as before */
-    check_random(PVR_S3D_S_MAX, (f32)PVR_S3D_STRONG_PX); /* a third at the game's two: 15, and 21 with Stronger 3D */
+    check_random(PVR_S3D_S_NARROW, PVR_S3D_S_MAX); /* a third at the game's two: 15 and 21 */
     check_budget();
     check_rect();
     check_mesh();

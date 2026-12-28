@@ -50,8 +50,18 @@
  *
  * Modes: 0 off; 1 every gameplay picture (A/B tests); 2 selective (the policy: only where 2 bodies run under 24
  * pictures a second and 3 bodies reach 90% of full speed); 3 behind (the policy: wherever 2 bodies run under about
- * 28; the play app's "Keep game speed"). Modes 2 and 3 follow the platform's wish (lagstep_want), logged and replayed
- * like fps60's.
+ * 28; the play app's "Keep game speed" until 0.5.1). Modes 2 and 3 follow the platform's wish (lagstep_want), logged
+ * and replayed like fps60's. 4 clock (the play app's "Keep game speed"): the step for single pictures, as many as the
+ * wall clock asks for (the account below, LagClock). Its wish is for one field: lagstep_want(F, 1) before field F, and
+ * the picture whose decision falls into F uses it up. Mode 4 has a narrower idea of play than the others
+ * (lagstep_play).
+ *
+ * Any order of 2 and 3 bodies: both kinds of picture leave the same state behind them. A picture begins with C = P = 2
+ * just after a vsync (the frame wait writes it: at once after the vsync that ended its spin, or, after a lag picture,
+ * at once after the vsync that ended the step wait's), the render wait takes it to 1, the next vsync to 0, and only
+ * then the kinds part: the frame wait passes there, or the step wait goes on to -1. So every picture has exactly one
+ * vsync at which C becomes 0, whatever came before it (tests/lagclock_check.c walks all orders; the gate lag-clock
+ * counts the sound server's runs picture by picture).
  *
  * Log lines (the platform's log; the replays read them):
  *   lag: mode M effective E code ok|other step S       at init (a replay takes M from it and refuses another step S;
@@ -61,15 +71,21 @@
  *                                                      lag pictures, or of 2-body pictures after one); N = lag
  *                                                      pictures so far, this one included. A replay checks every
  *                                                      one in order (replog_lag_switch).
+ *   lag: third F line L total N                        mode 4: the picture whose decision fell into field F, line L got
+ *                                                      the third body; N = lag pictures so far, this one included. One
+ *                                                      line a lag picture (about 30 bytes, at most 20 a second), wish
+ *                                                      and decision in one: a replay wishes the step for field F and
+ *                                                      checks the line it writes itself. There are no want, on or off
+ *                                                      lines in this mode.
  *   lag: field F line L missed ...                     the step was applied but the game did not run body 2 (the
  *                                                      first few; counted)
  * Effects: game state differs from a run without the step with the same inputs (as on a lagging Dreamcast): the game's
  * once-per-picture work (the draw, effect timers gated on the picture, the frame total 0x8C752B28, which adds N per
- * picture) runs once per 3 bodies. A player option, off by default. */
+ * picture) runs once per 3 bodies. A player option, on by default since 0.5.2. */
 #include "core/types.h"
 #include "core/sh4.h"
 
-enum { LAG_OFF = 0, LAG_ALWAYS = 1, LAG_SELECTIVE = 2, LAG_BEHIND = 3, LAG_MODES };
+enum { LAG_OFF = 0, LAG_ALWAYS = 1, LAG_SELECTIVE = 2, LAG_BEHIND = 3, LAG_CLOCK = 4, LAG_MODES };
 
 #define LAG_C_ADDR 0x8C754E00u  /* s32 the vsync countdown */
 #define LAG_P_ADDR 0x8C754DFCu  /* u32 vsyncs per picture */
@@ -81,17 +97,25 @@ enum { LAG_OFF = 0, LAG_ALWAYS = 1, LAG_SELECTIVE = 2, LAG_BEHIND = 3, LAG_MODES
 
 /* After fast_init (and fast_start or a fast replay's set-up), before the first field or between two fields (the play
  * app arms it when the player turns it on; armed without a wish it writes nothing and its counts start at 0, so a
- * replay may arm it from the start): mode 1-3 needs fast mode (g_fast) and the game's code at the check (PAL v1.003's
+ * replay may arm it from the start): mode 1-4 needs fast mode (g_fast) and the game's code at the check (PAL v1.003's
  * bytes; a mod or another version: 0). Returns the mode in effect. Logs the mode line (none for mode 0 with the game's
  * code). A mode in effect adds the two E points to the fast runtime's heads. Once per session. */
 int lagstep_init(int mode);
 int lagstep_mode(void);
 /* Modes 2 and 3: the wish for the pictures from field `frame` on (dc_stats()->frames, before that field runs): 1 = the
- * lag step, 0 = the game's 2 bodies. Logs a want line when it changes. Ignored in modes 0 and 1. */
+ * lag step, 0 = the game's 2 bodies. Logs a want line when it changes. Ignored in modes 0 and 1. Mode 4: for a picture
+ * decided in field `frame` and no other; no line (the decision writes it). */
 void lagstep_want(u32 frame, int on);
+/* The wish that stands: mode 1 always 1; mode 4 1 only until its field has run, whether a picture used it or not. */
 int lagstep_wanted(void);
 /* 1 while the game runs gameplay's cadence (P == N == 2, game mode 4, 5 or 9): the pictures the step applies to. */
 int lagstep_cadence(void);
+/* Mode 4's play, asked for the account and again at the decision: the cadence, and the level runs (level state 0xF: no
+ * pause, no death, no results, no start of a level), no cutscene runs, somebody plays (no demonstration of the title: it
+ * is a recording of the pad, one reading a step, and with third steps Sonic loses his way in it), the video mode is the
+ * 60 Hz one, and the place is none with a pace of its own: Twinkle Circuit (1 step a field: the cadence says so too), Sky
+ * Chase, the Chao gardens and races (2 steps in 2 fields like the stages; left out by their level numbers). */
+int lagstep_play(void);
 /* the same whatever the mode (host traces) */
 int lagstep_gameplay(void);
 /* Where the lines go (default dc_log, with a newline added). */
@@ -180,3 +204,46 @@ void lagstep_policy_init(LagPolicy *p, int mode);
 int lagstep_policy_enable(LagPolicy *p, int on);
 int lagstep_policy_field(LagPolicy *p, int cadence, int rendered, double work_ms, double field_ms, u32 steps,
                          u32 scene);
+
+/* ---- mode 4's account (platform side, wall time) ----
+ * How far the game is behind the wall clock, and when a whole step of the game is owed (one field, 16.7 ms), the next
+ * picture carries a third body; the account goes down by what that picture won back (its three fields less the time it
+ * took). So the game keeps its speed with as few lag pictures as that takes, spread evenly: at 36 ms a picture about
+ * every fifth, at 45 ms and more every one.
+ *
+ * Fed once a field, after the frame limiter's sleep, with the field's wall time without what is not the game's (the
+ * Menu, HOME, the closed lid, hashes, the log), in any unit; the length of a field in the same unit; whether the game
+ * is in play (lagstep_play) and the core's counts of pictures and of lag pictures. The limiter sleeps whenever the
+ * game is ahead of the clock, so the account of a console that keeps up stays near 0 and nothing is ever wished.
+ *   - A picture is entered when its last field has passed (2, or 3 with the step). It counts for at most LAGC_MOST of a
+ *     field, however long it took: one hitch alone, with nothing owed before it, never brings a third body.
+ *   - The account lies between 0 (what is saved up is not kept) and LAGC_CAP fields: when a heavy place ends, at most
+ *     two more pictures get the step. The game never runs ahead of the clock in any case: the limiter does not let it.
+ *   - Three bodies do not reach full speed: the account stays at its cap and every picture has the step, as in mode 3.
+ *   - It is cleared, and stays at 0 for LAGC_SETTLE pictures: outside play (a load, a cutscene, a film, a demonstration,
+ *     the pause, a menu, another cadence, 50 Hz), at a new scene (level or act), when no picture began for LAGC_NOPIC fields, by the
+ *     platform (lagstep_clock_clear: the Menu, HOME, the closed lid) and by the player's switch. */
+#define LAGC_CAP 2        /* fields */
+#define LAGC_MOST_10TH 9  /* tenths of a field */
+#define LAGC_SETTLE 10u
+#define LAGC_NOPIC 8u
+typedef struct LagClock {
+    int off;                /* the player's switch */
+    int want;               /* the picture that begins next gets the step */
+    s64 owed;               /* the account */
+    s64 pic;                /* the picture that runs: its time so far less its fields' */
+    u32 left;               /* its fields still to come */
+    u32 idle;               /* fields since a picture began */
+    u32 settle;             /* pictures for which the account stays at 0 */
+    u32 scene;
+    u32 pictures, steps;    /* the core's counts at the last field */
+    int clean;              /* nothing to clear (the counts below) */
+    u32 clears;             /* how often something was cleared */
+    u32 hitches;            /* pictures that counted for LAGC_MOST */
+} LagClock;
+void lagstep_clock_init(LagClock *k);
+/* The player's switch: 0 off (nothing is counted, nothing wished), 1 on (starts afresh). Returns 1 if it changed. */
+int lagstep_clock_enable(LagClock *k, int on);
+void lagstep_clock_clear(LagClock *k);
+/* Returns k->want. */
+int lagstep_clock_field(LagClock *k, int play, s64 spent, s64 field, u32 pictures, u32 steps, u32 scene);

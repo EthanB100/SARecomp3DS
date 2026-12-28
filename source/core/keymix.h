@@ -81,6 +81,10 @@ int keymix_say(int which, char *line, int size);
  *
  * keymix_behind runs what the lookup would have found at c->pc without the native (recomp.c recomp_lookup_behind). */
 void keymix_behind(Sh4 *c);
+/* Where it keeps what stands behind the door at pc: 32 places, one for each door of today (tests/native_lookup_check.c looks), since two
+ * doors in one place throw each other out and make a look-up at every call. The factor was found by trying. */
+#define KEYMIX_PLACES 32
+static inline u32 keymix_place(u32 pc) { return pc * 0xDA4C4D61u >> 27; }
 void recomp_lookup_behind(u32 pc, RecompFront *fe);
 #endif
 

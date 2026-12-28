@@ -14,8 +14,9 @@ A native must leave exactly the state the interpreter would:
 - Every taken backward branch calls `idle_check`, except in loops that store on every pass.
 - Each block depends on FNV-1a hashes of its code ranges and literal pools.
 
-Two rules leave the instruction count out, on purpose and only in the fast engine: the sphere query's far triangles and
-the work of the step that is not drawn, below.
+Six rules leave the instruction count out, on purpose and only in the fast engine: the sphere query's far triangles, the
+placed objects that are far away, the water as one thing, the work of the step that is not drawn, a model nobody can see,
+and Tails drawn once, below.
 
 ## The Ninja blocks
 
@@ -94,9 +95,9 @@ vertices were made, sent and turned into triangles. Now they are not sent:
 
 The question is asked right after the transform, on the points as it leaves them (`md_outside`): the first point is
 inside in most models, and that is the end of it. The edges are 32 dots outside the picture, for the rounding of the
-transform and of the clipper and for 3D, where each eye sees up to 25 dots past the sides (31 with Shape = 4:3). With
-Stronger 3D on it is more, up to 49, and the sides lie 50 dots out (`g_off_wide`): what the question with 32 dots
-finds outside is asked again with 50, so a model inside the picture costs nothing more. A 3D stronger than these needs
+transform and of the clipper and for 3D, where each eye sees up to 25 dots past the sides (31 with Shape = 4:3) at up to 15
+pixels of strength. While the slider asks for more, it is up to 43, and the sides lie 50 dots out (`g_off_wide`): what
+the question with 32 dots finds outside is asked again with 50, so a model inside the picture costs nothing more. A 3D stronger than these needs
 wider edges; the test asks. Behind the eye the comparisons turn round. A half space holds the whole triangle when it
 holds its corners, so nothing of one that is left out can be seen.
 
@@ -127,6 +128,59 @@ the triangles left out of the hash that lie whole more than 31.9 dots beyond an 
 are equal with the rule off and on, and so is the game but for the bytes sent to the chip. With the wide sides the
 same holds for 49.9 dots at the left and right (above and below it stays 31.9: 3D moves nothing up or down), and there
 the narrow ones fail.
+
+### A model nobody can see
+
+`unseen.h`, config `unseen` (default 1; host `SA_UNSEEN`, off unless named); it needs `offscreen`'s bits 1 and 2. The rule above
+spared the chip the triangles of a model outside the picture. The main core still lit the model, went through its mesh
+sets and walked every strip. Now the fused draw (`onepass_draw.h` `md_draw`) leaves such a model right after the question:
+its points have been moved, and that is all. In Sky Deck act 3 that is one drawn model in three.
+
+The routine has a way out at that place already, for a model that lies whole behind the near plane. `md_unseen` makes the
+state with which a model outside takes the same way. What the rest would have left, and something reads later, it writes:
+
+- **The polygon header.** A mesh set changes only the bits of the header words that are its own, so the next model's sets
+  keep the rest: the wrap, flip, filter and mip bits, the texture, its size. `md_unseen` goes through the model's sets with
+  their materials as the game does and writes what the last one leaves, and the texture's words as the last set with a texture
+  leaves them. Without this a later piece of the picture gets another texture setting. For the door that brings the
+  library's drawing context (`0x8C03700C`) the words are loaded from it first and stored back, as the game does.
+- QACR0 and QACR1, the two stack words that the sets and strips push (the game works with stack words it never set), r0 to
+  r7, T and MACL.
+- For a model with points on both sides of the near plane, which gives more than half of what this saves: its strips would
+  have gone through the clip walk and the clipper, so there are ten stack words, and the clipper's registers in the other
+  bank. They are those of the last triangle that the plane cuts. `un_near` looks for it, from the last set back.
+- **The picture's range of depths**, by which every triangle's depth is scaled. Where the model reaches out of the range so
+  far, `un_depth` goes over the indices of its strips and adds the least and the greatest depth, as the capture would have
+  (1.0 as well for a triangle that the near plane cuts). The strips of a see-through set go to a list in RAM, which the game
+  sends later in the same picture; the range that counts is the one at the picture's end.
+
+Not written: the points' colours, the clipper's records, the see-through list's words, and how far the two lists go; the
+next model writes there. Nor fr0 to fr11 and FPUL and the store queues. Nobody reads these but the model itself. Old words
+of the store queues do get further: the library sends a line of which it has set only the last half (a sprite's corners in
+the points' buffer, read back only after a look at the line's last word), and a polygon without a texture gets a texture
+word and offset colours that the chip and the renderer do not look at.
+
+It is drawn as ever, with nothing written before, when
+
+- it is one at the near plane, and a set of it has no texture or reflects (the game clips those with other routines), or a
+  point lies right on the plane;
+- it is one at the near plane, the last triangle that the plane cuts belongs to a set without light, and a corner of it is
+  point 512 or a later one of the model. Such a set takes its offset colours from a table of 512 zeros (`0x8C03CF60`), and a
+  later point's from what follows it, the lit sets' colours: the clipper's registers then hold those. The largest models
+  have more points (one outside on the Egg Carrier has 1,900);
+- it is outside only with the narrow sides. The sides here are always the wide ones, 50 dots out, wherever the 3D slider
+  stands: what is left out must not depend on it, or a recording made at one height would not replay at another;
+- a set, a material or a texture lies where the fused draw would not take it.
+
+The instructions left out are not counted, with the same effect as for the far triangles and for a step that is not drawn:
+a load may end a field sooner, and a replay runs in its recording's state (`fast: unseen on` or `off`; none is off). In the
+other state the words not written differ in main RAM, so the checkpoints compare sound RAM alone.
+
+Proofs: `tests/run.sh unseen` (forged models at the picture's edges, by the real stages) and the gate `unseen`: in running
+sessions every such model is drawn both ways and every word compared but those above (`SA_UNSEEN_CHECK`,
+`source/platform/host/unseencheck.h`), with planted faults; sessions with the rule off, on, mixed and with the words not
+written filled with rubbish give the same game and the same pictures; and with nearly every model put beside the picture
+the empty pictures and the game are the same with the rule off and on.
 
 ### The lighting clamp in integer
 
@@ -177,7 +231,8 @@ before.
 - `rt_path_in`, `rt_path_wrap`, `rt_path_walk`, bit 2: the place on a path at a given distance (`0x8C089738`,
   `gn_path`): the checks, a closed path's wrap with what its library calls leave, and the sum of the segments' lengths.
 - `rt_far`, bit 4: the loop that brings in the level's objects (`0x8C09133E`). Nearly every entry is too far away; those are
-  passed over together and what the last one leaves is written once. An entry that comes near runs the old steps.
+  passed over together and what the last one leaves is written once. An entry that comes near runs the old steps. Used
+  where "The placed objects that are far away" (below) is off or leaves the search to the game.
 - `rt_range`, bit 8: whether an object is near enough to stay (`0x8C09190C`, `0x8C091928`, `gn_range`). Only the test
   against the first point; the game's code asks the others and removes the object.
 - `rt_words`, bit 16: the word copy into and out of video memory (`0x8C652480`); each page it touches is marked once, and
@@ -252,6 +307,110 @@ matrix stack are left as the game's calls leave them, since the game reads words
 Proofs: `tests/run.sh pieces`, and its form with `-DPIECES_REAL` against the interpreter on the game's own code; on a run
 `SA_ROUTINES_CHECK=1`.
 
+### The water as one thing
+
+Config `water` (default 31), host `SA_WATER` (default 0); `water.c`, the fast engine only. The water of the fourth Chaos is
+two sheets of 330 triangles. The game makes both anew at every step, though only the heights of their points change, and
+walks through all of them at every question about the ground. The triangles over a point are the same ones in every step.
+So a sheet is looked at once, and from then on:
+
+- **bit 4, new heights.** The records stay where they are, in their list's order, and get the heights that change: the
+  middle's, the three corners', the radius, five words of sixteen. When a record is freed and taken again in between, or lies
+  elsewhere, all its other words are compared first.
+- **bit 8, the questions about the records** (with bit 4): the near list for a sphere (`0x8C028BFE`), the six ways around a
+  point (`0x8C029400`, for pieces that stand still beside a sheet; they get such a table from their records), the heights in a
+  piece's list (`0x8C02D2E0`). They look only at the triangles whose box holds the point, or whose middle is near enough. 32
+  slices of the ground each way and 32 of the heights have a bit for each triangle that touches them; two or three words and-ed
+  say which triangles to look at.
+- **bit 16, heights when they are asked for** (with 4 and 8). A making writes no record, but the first. It compares the model
+  and keeps its points' heights, and a record gets its five words when a question comes to it: before its middle or a corner is
+  read, and before the near list names it. That is some 30 of 1,320 records a picture.
+- **bit 2, the height over a model** (`0x8C02CA00`), which reads the model's points as they are now, not the records: the waves
+  move later in the same step.
+- **bit 1, a player in flight** (`0x8C02BC60`, Tails alone), in every stage, with or without a sheet. The game asks whether
+  the point is too far from each triangle, but takes the triangle's corner from the wrong words of its own frame, numbers next
+  to 0. So it asks how far the point is from the middle of the world, and the answer is the same for all triangles. When it is
+  "too far", the native says so at once; else the game's own code goes through them. The slip itself stays: it decides how
+  Tails flies.
+
+**What is a sheet** is told by its content, not by an address or a stage: a piece that the game makes again at every step, not
+turned, not scaled, with nothing below it, whose points keep x and z and whose strips, place and materials stay the same.
+All of it is compared at every making and at every question about the model (points and strips by two sums each). Anything
+else, and the game's own way is gone for this piece in this step; a piece that does not hold still is left alone for longer
+and longer. Up to ten tables, 384 triangles each; no memory of the game's is used.
+
+**The answers are the game's** in all words that the caller can read: what is looked at is tested by the game's steps in the
+game's order (rounding towards zero, no fused step), on the same records, also the choice between walking forward and
+backward, which decides the order of a near list. What is left out could not pass: the game asks on which side of a
+triangle's edges a point lies, by products of differences, and a triangle's box is wider than the rounding of those can
+add (`wa_room`). For a flat needle of a triangle
+nothing can be said that way; there the game's own limits tell how near the point must be (220 from the first corner, or the
+radius and 30 from the middle), and in a sheet it is always looked at.
+
+**Who else reads the records?** Every way to them begins at the list of the pieces' nodes (`0x8C02D548`), which only the game's
+collision library names, between `0x8C028BFE` and `0x8C02D540`: the three questions and three more routines (`0x8C02A680`,
+`0x8C02B2D6`, `0x8C02D060`). A native stands at all six while a sheet is known. When it does not answer itself, it first has
+every missing height written (`wa_settle`), then the game's code goes on. So does a making that finds such a sheet still in the
+list. The near list has one more way in: a whole function calls it in C, past the look-up; `WHOLE_DIRECT` asks
+`g_whole_near` there (`whole.h`). No other call may go past the look-up at these places, or the game would read old heights: a set
+with a direct link to one of them does not verify (`links_build`, `water_stands`: such an address belongs in the generator's
+`--nolink` list), and a whole function that calls one of them in C does not compile. The door itself asks the look-up for the
+game's code with the natives off (`recomp_lookup_behind`): every look-up of a door has to say no then, or the door finds itself
+and stands for ever (Hot Shelter as Gamma did, where routines of the game read the records in every step).
+
+**The registers behind a making** are the game's, though a renewed sheet does without the steps that would fill them: r6, fpul and fr0 to
+fr7 as the sheet's last triangle leaves them (`wa_leave`). As Big in Hot Shelter an object writes three of them into its own memory
+without having set them. The matrix stack is the game's too, with the unused place that the walk's push fills.
+
+**The scratch registers behind an answer** are not the game's: r1 to r7, fr0 to fr11 and fpul hold what the native left there.
+One object that Knuckles meets keeps two of them: an air bubble (`0x8C08702A`) stores them in its own work, at `+0x2C` and
+`+0x34`, so those two words of main RAM differ while the bubble is there. Nothing reads them, neither its drawing nor its
+collision: it is breathed at the same step, and every picture is the same. An interrupt behind an answer saves them too.
+The check fills these registers, like the dead words of the stack and the unused places of the matrix stack, with numbers of
+chance (`SA_WATER_JUNK`), and the game's memory stays the same but for such words. Whoever gives another question a native has
+to look again for routines that read such a register without having set it.
+
+**Nobody makes a piece unseen.** The tables hold from one making to the next, so every making has to come by its native
+(`0x8C02907A`), which asks first what is still a sheet. The generator's function around it (`R_8C028EE8`) has a jump that goes
+past the look-up: when the list of pieces is empty, at a stage's first step, it makes them itself, and a table of the stage
+before would speak of records that belong to others now. While the water is on, a function with such a place behind its
+entry is not used; its blocks run instead (`func_pick`, `water_stands`). The PC runner without generated code does not have that
+function: this is seen only with the full one.
+
+- The natives stand at the questions only while a sheet is known: elsewhere those are whole functions or blocks. Each one
+  gives the question back to what stood there when a pointer, a watched line, the FPU's mode, a number that is none or the
+  slice does not suit it.
+- Casinopolis stays as it is: no table is made there and no flight answered.
+- The tables are thrown away when a sheet is not among the pieces of a step, and when main RAM is written from outside.
+- The instruction count, the dead words deep in the stack and the heights of records that nobody asked for are not the game's, and
+  the free records' order can differ. So the state is a recording's, a number for its parts (`fast: water N`; no line: 0), and in
+  the other state the checkpoints compare sound RAM alone.
+
+The near list calls a whole function for the pieces near. Such a function leaves r15 at its own frame, so the native sets it
+again behind the call. It can hand the game back there, when the slice is nearly over, or at the message of a full list (96
+triangles, and the byte at `0x8C752B1C` at 0 or above); the check then lets the interpreter go on from that place to the return and compares that.
+
+**The stack.** The game works with stack words that it never set. Where there is no ground, the ground query `0x8C091B60` hands on two
+words of its frame that some finished call left there, and a ring that somebody dropped goes on by them. With such a fall over a bent sheet
+an earlier form of the answers gave another game. So every answer, and the making of a renewed sheet, leaves the 6 KB below its r15 as the
+game's routine does: the saved registers, the model's words that the walk has counted off, the frames of the arcs for every
+triangle that was taken on the way, and what the last triangle looked at has left. Below those 6 KB lie only the moved points of a
+model and what is under them. They are not written: only routines with a frame of 4 KB and more reach so deep (six that move a model's
+points and four of the system's libraries), and they fill what they read. A model with more than 512 points is left to the game.
+
+A triangle that stands on its edge in one of the six ways' three planes never answers there, but a point exactly on its line
+passes the game's three tests, and the normal stays in the frame. A still piece's table knows these lines; a question on one of them looks
+at every triangle near it.
+
+Proofs: `SA_WATER_CHECK=1` runs the interpreter beside every answer and every making, on the game's own code, and compares all
+that a caller can read and the 6 KB of stack below it, now and then all of main RAM; `SA_WATER_FORGE` asks about other points too, `SA_WATER_BEND` changes
+the sheets under the table (points moved, pieces turned, pieces that leave and come back), `SA_WATER_JUNK` writes numbers of
+chance into the dead words below those 6 KB, the unused matrices and the scratch registers behind every answer, into the dead words behind every
+making of a sheet, and into every record that waits for its heights; `SA_WATER_DIGEST` writes a hash
+of the game's memory at every making, equal with `SA_WATER=0` and `31`, on the same bent sheets too; 26 planted faults
+(`platform/host/watercheck.h`). The gate `water` does all of it in sessions of the warp bot, and plays the fight to its end as
+Sonic (`SA_WATER_WIN=1`: Chaos' health is 1) and the stage behind it.
+
 ### A light that stands there many times
 
 Config `routines`, bit 32768; `lights.h`, `gn_lights_...`. The library that draws the game's general models (E-101 mkII,
@@ -284,6 +443,42 @@ Proofs: `tests/run.sh lights` (forged tables, queues and corners against a model
 faults), and its form with `-DLIGHTS_REAL` against the interpreter on the game's own code; `tests/run.sh native_lookup`; on
 a run `SA_ROUTINES_CHECK=1`. The table is short in a new session, so a measurement on a console has to visit some thirty
 places first (parts of the Mystic Ruins and of the Past do not count); the yardstick's route hardly shows this switch.
+
+### The glowing trails
+
+Config `trails` (a bit each, default all), host `SA_TRAILS` (`trails_on.h`); `trails.h`, `plainmodel.h`, `trails.c`.
+Some effects are no models: the game works out their corners itself and hands them to the library one polygon at a time.
+While Tails holds his spin attack 34 pieces of trail are alive behind the outer tail and 22 behind the inner one, and
+each is drawn in both steps of a picture: 112 quads, each with its own copy of the drawing context, its own header and
+its own two tests against the near and the far plane. While the lights gather for Sonic's Light Speed Dash 500 to 700
+single triangles go the same way. Once he has gathered them, three shells of twenty small models stand round him: sixty
+models of mostly 8 points and 10 triangles in every picture, for which the library does as much around each model as for
+a large one.
+
+- **Bit 1, the two calls** `0x8C63D354` (a polygon) and `0x8C63D5AC` (a list, strip or fan of triangles) in one piece: the
+  corners through the matrix, the far and the near test, the cut, the context, the header and the corners into the list.
+  Each word of the list, of the library's block and of the call's frame on the stack is written once, as the game leaves
+  it. The frame matters: it is 2 KB that the game never clears, and other routines read what lies there.
+- **Bit 2, a step of Tails' trails** `0x8C0BFD40` (outer) and `0x8C0C017E` (inner): the corners moved, four colours from the
+  piece's age, the blending set, the quad drawn through the function of bit 1. The first and the last step of a piece,
+  and the steps in which an outer piece strikes, stay the game's; their quad still goes through bit 1. A step may also end
+  at one of the four calls it makes (the blending, the quad, the blending again, whether the piece stays) when that call is
+  left to the game, which then goes on from there. In play that is rare: 4,506 steps in one recording as Tails, none in the
+  shorter ones; so the test declines each of the four itself.
+- **Bit 4, a simple model** `0x8C6214B4` (`njSimpleDrawModel`) without textures and light, see-through, made of strips and
+  wholly in the picture: the sphere test, the points onto the screen, each set's colours and header, the triangles that
+  face the camera, and at the end once each the words that some thirty calls leave in the library and on the stack,
+  among them the light's direction, which such a model does not use. Any other model is left to the game's code.
+
+All three leave registers, memory, instruction count and store count as the game's code does, so a recording made with the
+switch in either state replays in the other. A call is left to the game when it asks for an outline, has more than 16
+corners or 1,024 triangles, or when a pointer, the library's state or watched code is not as it always is (the head of
+each routine in `trails.h` and `plainmodel.h` lists it). Nothing is written then, but for one case: a model given up late,
+at a point beyond the picture's edge, has put points and list words in place that the game's code writes again at once (the
+test runs such a call on to its end and compares all of RAM).
+
+Proofs: `tests/run.sh trails` (forged calls against models; 33 planted faults) and its form with `-DTRAILS_REAL` against
+the interpreter on the game's own code; on a run `SA_TRAILS_CHECK=1`, the interpreter beside every answer.
 
 ### The sphere query's far triangles
 
@@ -351,6 +546,47 @@ Proofs: `tests/run.sh longline`, forged lines against a model of the search's te
 `-DLONGLINE_REAL` runs the game's own search to its end with and without the rule and compares every register and all of main
 RAM (its header has the command); `SA_LONGLINE_SHADOW=1` on a run lets the interpreter run the points passed over in the
 game's memory, uncounted, and reports whether it ends in the same place.
+
+### The placed objects that are far away
+
+Config `objfar` (default 1), host `SA_OBJFAR` (default 0); `objfar.c`, the fast engine only. A stage has a list of up to
+1,023 places where objects stand, at `0x8C79A320`, 565 to 976 in the stages looked at. In every step the game measures how
+far each one is from the player and brings in what is near: at `0x8C09133E` with one player, at `0x8C091120` with two
+(Sonic against Tails, and the stages in which Tails is the player), where every place that is far from the first is
+measured from the second too. Nearly all are far away, as they were a step before.
+
+A place 300 units outside its range cannot come in before the player has gone 300 units. So the room that is left is kept
+for every place, and what the players have gone since is added up; only a place whose room is used up is looked at again.
+Sixteen places share the least room among them, so a step in which nothing is due looks at some sixty numbers.
+
+- The kept numbers are whole, in 1/64 of a unit: the way rounded up, the room down, with a millionth of the distance for
+  the rounding of the game's own sums and of these. An error can only make a place be looked at too early. From one step to
+  the next the way is the straight line between the two positions, so it does not matter how a player came there.
+- The first position is taken from the search's own registers, since it can be the camera's instead of the player's.
+- Looked at in every step: a place whose object lives, for its flags alone, since it may go at any time; and one
+  that was to come in, since the game may have had no room for the object. A dead place (its object is not to come back)
+  sleeps until one of the routines below runs.
+- All is thrown away at the head of each of the five routines that write the list (`0x8C0915EE` clear, `0x8C09162E` add,
+  `0x8C09168E` release, `0x8C091720` compact, `0x8C0917D0` reset, as after a death); when the search changes its form or the
+  other player comes or goes; when the list has another length or the stage another table; in a stage's first step; when
+  somebody has moved a million units or is nowhere (not a number); and after every search that the game ran itself.
+- The whole list is decided before the first object comes in. Then the walk goes from one such place to the next, in the
+  list's order, and leaves each time the registers and the stack word that the game's test leaves (only `fr0` can be the
+  one from a place further on: nothing reads it). The game's own code brings the object in (`0x8C0911BA`, `0x8C091416`).
+  It comes back to the loop's end when there was no room (`0x8C09125E`, `0x8C0914BA`); the block that has made an object
+  runs over that address and comes out at the loop's branch back (`0x8C091266`, `0x8C0914C2`), so a native stands at both.
+- Left to the game: Casinopolis; a place that keeps a position of its own (bit 1 of its flags; none was ever seen); a pointer
+  outside main RAM; a watched stack word; another mode of the FPU.
+
+The game's memory stays the same to the byte. The count of instructions does not: 70 for each place, whether it was looked
+at or not, about what a test costs. So the state is a recording's, as for the far triangles (`fast: objfar on` or `off`).
+
+Proofs: `tests/run.sh objfar`, forged stages, players and list routines against a test of the whole list in every step,
+thirteen planted faults. The gate `objfar`: sessions with the rule off, on and mixed, the game's memory equal after every
+step; then `SA_OBJFAR_CHECK=1`, with which the interpreter runs the game's own search beside every answer and every
+register is compared (a search that the game's own loop takes over halfway counts as a mistake too), while the player is
+carried through the stage, thrown about, objects are killed and the stage starts again (`SA_OBJFAR_TOUR`, `_JUMP`,
+`_JUMP2`, `_HIDE`, `_KILL`, `_RESTART`: `platform/host/objfarcheck.h`); then planted faults.
 
 ### The work of the step that is not drawn
 
@@ -420,6 +656,60 @@ nothing reads a register the row leaves out, and that the judged calls are as ju
 whole state behind the second inverse and watches that nothing loads the first one. After any change run all three. Two
 sessions, off and on, that are equal in every field do not show that the stack words are right: a single wrong one often
 changes nothing for thousands of fields. The forged cases and the shadow do.
+
+### Tails drawn once
+
+Config `tails_once` (default 1), host `SA_TAILS_ONCE=1`, `tailsonce.h`. While Tails is the player his routine
+(`0x8C0BA760`) draws him three times in every picture: once as he is, then two more times, see-through, with his two tails
+turned a little further each time. That is the blur of the turning tails. But both times it draws the rest of him again
+too, 26 of 28 models, exactly on the first ones: the same corners, picture and light, on what cannot be seen through.
+Nobody can see those.
+
+- The models of the first drawing are remembered with their matrices, when their draw was finished and what it drew
+  hides what lies behind it. Solid strips do. Nine of his 28 models go into the see-through list also when nothing of
+  him can be seen through: their strips are read in the list, and hide when every point has a full alpha (254 or 255),
+  the blending is the ordinary one and the picture has no alpha of its own. In the two drawings after it a model that is
+  remembered with the same matrix, bit for bit, is left at the door of the model draw (`0x8C037098`), by the exit that
+  the game takes there in a step that is not drawn. The walk over his parts, the matrices and everything else goes on as
+  before.
+- A tail that has moved has another matrix and is drawn, so the blur stays. Curled up, the first drawing is the ball and
+  the two others are his body: nothing matches, all is drawn. When he follows and spins his tails the same routine draws
+  him so, and the same rule holds.
+- Which drawing it is says the routine that draws an animated object (`0x8C040942`): the native of its context load and
+  store (`g2_kctx`) reads there where the drawing goes back to. The two must come right after the first, from the same
+  call of his routine; any other drawing between them, but for the ball's, forgets what was remembered. So nothing is
+  looked up for another object.
+- The rule needs his routine, that routine and the walk as they are in the European release (their hashes, asked again
+  when the code changes), and is off in Casinopolis.
+
+The walk must stay, also over the parts that are left out. Between `0x8C00F134` and `0x8C00F1CC` the stack keeps other words
+than the two later drawings would leave there, and the game does read stack words that it has not set: a dropped ring takes
+some from `0x8C00F1EC` on. Those are right only because the walk writes them again after his last part. A form that goes to
+his two tails alone needs a proof of its own. (One word further down is read, `0x8C00F1A4`, by the 3D library's cutter at the
+near plane, as the place in the picture of triangles that have none: nothing of it is drawn.)
+
+Off and on, the game's memory is the same after every step but for what only drawing writes: the picture's list, its
+pointers, scratch. The instructions left out are not counted, as above, and a replay runs in its recording's state (`fast:
+tails once on` or `off`; none is off); a key that names the other state holds, and the checkpoints then compare sound RAM
+alone.
+
+Proofs: `tests/run.sh tailsonce` runs 200,000 forged pictures against a plain model of the rule, with nine planted faults
+(`SA_TAILS_PLANT=k`). The gate `tails-once` plays acts and places as Tails with the rule off, on and mixed: the memory
+after every step, and every picture's triangles (`SA_TAILS_LISTS=<file>`, `tools/research/tailsonce.py`): the same in the
+same order, but for see-through ones that lie corner for corner on one that hides them, with the same texture and colour. In the
+same runs `SA_TAILS_CHECK=1` asks at every model left out whether its data are still those of the first drawing.
+
+A single dot can change. Where two of his parts pass through each other at exactly the same depth, the game's way mixes the
+copies of both into that dot; without them it has the colour of the part drawn last. Drawn on the PC with the
+Dreamcast's sorting for each dot, in five places, 557 of 558 pictures with copies left out were the same dot for dot, and
+one had one such dot. How often the 3DS chip, whose depths are coarser, has two parts at the same depth is not counted.
+
+On the 3DS more than that changes, and not only on him. The chip draws whole triangles, in an order that `ta.c` sorts and
+repairs as far as its tables reach ("the grid refinement"). Two thousand triangles fewer leave it more room, so other
+see-through things in the picture can come out in another order: the lily pads and leaves in Chaos 4, the snow in Ice Cap.
+Counted on the PC with that order, against the Dreamcast's sorting, in 550 pictures of four places: 172 changed, 148 of
+them nearer to the Dreamcast's by more dots than they lost and 8 further away. The worst of the 8, a patch of sea at the
+lower edge in Emerald Coast, stays for one picture; the game's own way has such patches too, in other pictures.
 
 ### Card waits and matrices
 

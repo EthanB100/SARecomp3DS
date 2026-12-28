@@ -3,8 +3,8 @@
  * 1. The question alone (source/core/natives/offscreen.h): off_code on every edge's floats and their neighbours, on zeros,
  *    denormals, infinities and NaNs and on random bits, against the same said in doubles; off_clear and off_near on
  *    models of points with all, all but one or none beyond an edge, the odd one first, last or anywhere. All of it with
- *    the sides 32 dots out and with the wide ones, 50 (g_off_wide: Stronger 3D). And 3D: what an eye can see past the
- *    sides at the strongest setting lies beyond none of them, and with Stronger 3D beyond none of the wide ones.
+ *    the sides 32 dots out and with the wide ones, 50 (g_off_wide: 3D above 15 px). And 3D: what an eye can see past the
+ *    sides at up to 15 px lies beyond none of them, and with the slider at its top (21) beyond none of the wide ones.
  * 2. The strips of a model that lies outside (ninja_native.c tx_out, included here with the fused draw's build): the
  *    strip submit nj_tex_strips on forged states, plain and environment-mapped, twice from the same start: once as it is
  *    (the fused strips, or in a third of the cases the segments, a vertex at a time), once with g_nj_out.on. Compared at
@@ -20,8 +20,8 @@
  *   clang -O2 -std=gnu11 -w -ffp-contract=off -Isource -DSA_FAST_UNTIMED -DSA_FAST_SLICES -DSA_FAST_LINKS
  *         -DSA_FAST_CLINKS tests/offscreen_check.c -o build/tests/offscreen.exe
  *   build/tests/offscreen.exe CASES [SEED] [PLANT]
- * PLANT k builds in a fault: 50 to 53 and 57 to 59 of tx_out (ninja_native.c), 61 to 66 of offscreen.h, 67 and 68 a 3D and
- * a Stronger 3D one pixel an eye stronger; it must be found.
+ * PLANT k builds in a fault: 50 to 53 and 57 to 59 of tx_out (ninja_native.c), 61 to 66 of offscreen.h, 67 and 68 a 3D
+ * of 16 px with the narrow sides and one of 25 with the wide ones; it must be found.
  * Last line: "offscreen: OK ..." (exit 0) or "offscreen: FAIL ..." (exit 1). */
 static int g_plant;
 #define NJ_PLANT(k) (g_plant == (k))
@@ -153,16 +153,17 @@ static u64 questions(int n, int wide) {
     return bad;
 }
 
-/* the farthest that an eye sees past the sides: the strongest 3D in the narrowest picture (4:3, 320 dots of the screen's 400), and
- * the most that Stronger 3D can be, against the wide sides */
+/* the farthest that an eye sees past the sides: in the narrowest picture (4:3, 320 dots of the screen's 400) the most that is shown
+ * with the narrow sides, and the slider's top against the wide ones */
 static u64 reach_3d(void) {
     u64 bad = 0;
     for (int wide = 0; wide < 2; wide++) {
-        const f32 pad = pvr_s3d_cull_pad((wide ? PVR_S3D_STRONG_MAX : PVR_S3D_S_MAX) + (g_plant == 67 + wide), 640.0f, 320.0f);
+        const f32 px = g_plant == 67 + wide ? (wide ? 25.0f : 16.0f) : wide ? PVR_S3D_S_MAX : PVR_S3D_S_NARROW;
+        const f32 pad = pvr_s3d_cull_pad(px, 640.0f, 320.0f);
         const u32 p[2][4] = {{f2b(-pad), f2b(240.0f), f2b(0.5f), 0}, {f2b(640.0f + pad), f2b(240.0f), f2b(0.5f), 0}};
         g_side = wide ? 50 : 32;
         const u64 b = (code_of(p[0]) != 0) + (code_of(p[1]) != 0);
-        if (b) printf("  %s shows %g dots past the sides of a 4:3 picture: more than the edges leave\n", wide ? "Stronger 3D" : "3D", pad);
+        if (b) printf("  3D of %g px shows %g dots past the sides of a 4:3 picture: more than the edges leave\n", px, pad);
         bad += b;
     }
     return bad;

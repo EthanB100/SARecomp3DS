@@ -21,7 +21,8 @@
  *
  * PLANT k is a planted fault, and the run must find it: that is its OK. 1 the code of the header's helper is not looked at, 2 the
  * lookup does not ask the header copy's switch, 3 its door does not, 4 its door asks the header's switch, 5 there are no doors,
- * 6 the last and shortest piece of the small sprite's code is not looked at, 7 the lookup does not ask its switch, 8 its door does not.
+ * 6 the last and shortest piece of the small sprite's code is not looked at, 7 the lookup does not ask its switch, 8 its door does not,
+ * 9 the doors' places as they were, 16 of them.
  * Last line: "native_lookup: OK ..." (exit 0) or "native_lookup: FAIL ..." (exit 1). */
 #include "core/natives/routines.h"
 #include <stdarg.h>
@@ -170,6 +171,17 @@ static u32 code(void) {
     return bytes;
 }
 
+/* every door has a place of its own in keymix_behind: those of k_sw, the glowing trails' (trails.c), the level's two (game_native.c gn_level_in) */
+static void places(void) {
+    static const u32 k_more[] = {0x8C63D354u, 0x8C63D5ACu, 0x8C0BFD40u, 0x8C0C017Eu, 0x8C6214B4u, 0x8C0519C0u, 0x8C0986FAu};
+    u32 of[KEYMIX_PLACES] = {0};
+    for (u32 i = 0; i < NSW + sizeof k_more / sizeof k_more[0]; i++) {
+        const u32 pc = i < NSW ? k_sw[i].pc : k_more[i - NSW], k = g_plant == 9 ? (pc >> 2 ^ pc >> 9) & 15u : keymix_place(pc);
+        if (of[k]) bad("%08X and %08X have one place in keymix_behind: find another factor (keymix.h)", of[k], pc);
+        of[k] = pc;
+    }
+}
+
 static void doors(void) {
     static RecompFn door[NSW];
     static Sh4 c;
@@ -210,6 +222,7 @@ int main(int argc, char **argv) {
     switches();
     const u32 bytes = code();
     doors();
+    places();
     if (g_plant) {
         printf("native_lookup: %s planted fault %d: %u times\n", g_bad ? "OK" : "FAIL", g_plant, g_bad);
         return !g_bad;

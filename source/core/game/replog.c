@@ -196,8 +196,24 @@ int replog_line(RepLog *r, const char *line) {
         if (!r->have_trifar) { r->have_trifar = 1; r->trifar = line[14] == 'n'; }
         return REPLOG_NONE;
     }
+    if (!strncmp(line, "fast: objfar o", 14)) { /* the placed objects that are too far away (core/natives/objfar.h) */
+        if (!r->have_objfar) { r->have_objfar = 1; r->objfar = line[14] == 'n'; }
+        return REPLOG_NONE;
+    }
+    if (!strncmp(line, "fast: unseen o", 14)) { /* a model outside the picture left at once (core/natives/unseen.h) */
+        if (!r->have_unseen) { r->have_unseen = 1; r->unseen = line[14] == 'n'; }
+        return REPLOG_NONE;
+    }
+    if (!strncmp(line, "fast: water ", 12)) { /* the sheets of water (core/natives/water.h) */
+        if (!r->have_water) { r->have_water = 1; r->water = atoi(line + 12); }
+        return REPLOG_NONE;
+    }
     if (!strncmp(line, "fast: hidden o", 14)) { /* the work of the step that is not drawn (core/natives/hidden.h) */
         if (!r->have_hidden) { r->have_hidden = 1; r->hidden = line[14] == 'n'; }
+        return REPLOG_NONE;
+    }
+    if (!strncmp(line, "fast: tails once o", 18)) { /* Tails drawn once (core/natives/tailsonce.h) */
+        if (!r->have_tails_once) { r->have_tails_once = 1; r->tails_once = line[18] == 'n'; }
         return REPLOG_NONE;
     }
     if (!strncmp(line, "sound: ", 7)) { /* the game's Sound Output at the start (core/hw/dc_hw.h) */
@@ -221,6 +237,15 @@ int replog_line(RepLog *r, const char *line) {
             if (!grow((void **)&r->lwant, &r->clwant, r->nlwant, sizeof *r->lwant)) { r->oom = 1; return REPLOG_NONE; }
             RepFps *x = &r->lwant[r->nlwant++];
             x->frame = fr; x->a = w; x->b = 0;
+            return REPLOG_LAG;
+        }
+        if (sscanf(line, "lag: third %u line %u total %u", &fr, &w, &tot) == 3) { /* mode 4: wish and decision in one */
+            if (!grow((void **)&r->lwant, &r->clwant, r->nlwant, sizeof *r->lwant) ||
+                !grow((void **)&r->lsw, &r->clsw, r->nlsw, sizeof *r->lsw)) { r->oom = 1; return REPLOG_NONE; }
+            RepFps *x = &r->lwant[r->nlwant++];
+            x->frame = fr; x->a = 1; x->b = 0;
+            x = &r->lsw[r->nlsw++];
+            x->frame = fr; x->a = w; x->b = 0x80000000u | tot;
             return REPLOG_LAG;
         }
         if (sscanf(line, "lag: field %u line %u %3s total %u", &fr, &w, st, &tot) == 4 &&
@@ -467,9 +492,10 @@ void replog_lag_wants(RepLog *r, u32 frame, void (*want)(u32 frame, int on)) {
 
 int replog_lag_switch(RepLog *r, const char *line, void (*report)(const char *line)) {
     unsigned fr, ln, tot;
-    char st[4], b[200];
-    if (sscanf(line, "lag: field %u line %u %3s total %u", &fr, &ln, st, &tot) != 4 ||
-        (strcmp(st, "on") && strcmp(st, "off")))
+    char st[4] = "on", b[200]; /* a mode 4 line: a lag picture, as an "on" */
+    if (sscanf(line, "lag: third %u line %u total %u", &fr, &ln, &tot) != 3 &&
+        (sscanf(line, "lag: field %u line %u %3s total %u", &fr, &ln, st, &tot) != 4 ||
+         (strcmp(st, "on") && strcmp(st, "off"))))
         return 1;
     u32 key = (st[1] == 'n' ? 0x80000000u : 0u) | tot;
     const RepFps *x = r->ilsw < r->nlsw ? &r->lsw[r->ilsw] : NULL;

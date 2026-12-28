@@ -1571,6 +1571,7 @@ struct RjJob {
      * Zc), additive near layers at infinity (config stereo_glow), FRONT moves: never in the game (no pop-out), so FRONT
      * polygons are SCREEN and a frame of them alone stays a one-eye frame */
     int s3d, s3d_menus, s3d_glow, s3d_front;
+    PvrS3dSel s3d_sel; /* in the menus: the character select as the game had it then, the one page with depth */
     float s3d_zn;
     /* set at the post (s3d_post; docs/design/stereo-3d.md): the sun rule may act (a sun level, no
      * event), the Sky Chase cursor's rule (stereo_cursor), the look's Zc (final: the menus' 40 included) and P; the
@@ -1659,7 +1660,8 @@ static int g_s3d_pair_shown;           /* the top screen shows a pair, or (at 80
 static int g_s3d_lcd;                  /* the strength was above 0 at the last top frame (the s3d: on and off lines) */
 static u32 g_s3d_lines;                /* s3d: on and off lines written (at most 40 a run) */
 static S3dDwell g_s3d_dwell;           /* the hold at the slider's bottom end, at 800 dots (s3d_plan.h s3d_dwell) */
-static S3dFull g_s3d_full = {PVR_S3D_S_MAX, PVR_S3D_S_MAX, 0}; /* the full strength in force: Stronger 3D (s3d_full_step) */
+static S3dFull g_s3d_full = {PVR_S3D_S_NARROW, PVR_S3D_S_NARROW, 0}; /* the full strength in force (s3d_full_step) */
+static float g_s3d_ask;                /* the strength the last sample asked for, px, before the full strength held it */
 static int g_s3d_first_pair;           /* the run's first pair was drawn (its log line and flush come before it) */
 static int g_s3d_prev_pair;            /* the frame submitted last was a pair: the next GPU sample is its */
 static float g_s3d_prev_px;
@@ -2458,8 +2460,8 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
     /* Stereo: one class per polygon from its first triangle (tri_poly is non-decreasing), only when the frame was
      * posted with stereo wanted (core/video/pvr_s3d.h; the vertices are decoded by now, ta_defer's too); the
      * rule (pvr_s3d_class_ex: the 3D rule's own menus flag, the sun, the Sky Chase cursor); in the game's menus the
-     * layers of the page after it (pvr_s3d_menu_classes). Then, in a pair build only: the focus (stereo_focus) and the
-     * cut's two passes before the batch loop (s3d_build_cut). */
+     * layers of the character select after it, and everything else flat (pvr_s3d_menu_picture). Then, in a pair build
+     * only: the focus (stereo_focus) and the cut's two passes before the batch loop (s3d_build_cut). */
     int cutting = 0;
     r->s3d_zc = j->s3d_zc;
     r->s3d_fst = j->s3d_fst;
@@ -2479,10 +2481,8 @@ static void rj_build(const RjJob *j, const RjTarget *t, RjResult *r) {
                 t->s3d_cls[pi] = (u8)(c == PVR_S3D_FRONT && !j->s3d_front ? PVR_S3D_SCREEN : c);
             }
         }
-        if (j->s3d_menus) {
-            PvrS3dMenu menu;
-            pvr_s3d_menu_classes(&menu, f->verts, tri_poly, f->ntris, f->polys, np, (float)j->frame_w, (float)j->frame_h, t->s3d_cls);
-        }
+        if (j->s3d_menus)
+            pvr_s3d_menu_picture(&j->s3d_sel, f->verts, tri_poly, f->ntris, f->polys, np, (float)j->frame_w, (float)j->frame_h, t->s3d_cls);
         if (j->s3d_focus && t->s3d_work) {
             S3X_ADD(focus);
             s3d_build_focus(j, t, r, np);
@@ -3043,9 +3043,10 @@ static void rj_log(const char *tag) {
                  (unsigned long)ts.idx_nospare, (unsigned long)(g_vert_lin_max >> 10));
     /* config offscreen (core natives/offscreen.h): what was not sent since the start; a picture of another size than 640 x 480
      * after one of these would show a fault of the rule (ta.h g_ta_640) */
-    hwlog_printf("rjob: %s offscreen %d models %lu with %lu triangles, cut triangles %lu | pictures of another size %lu\n", tag,
+    hwlog_printf("rjob: %s offscreen %d models %lu with %lu triangles, cut triangles %lu | pictures of another size %lu |"
+                 " unseen %d left at once %lu\n", tag,
                  g_offscreen, (unsigned long)g_nj_out.models, (unsigned long)g_nj_out.tris, (unsigned long)g_nj_out.cuts,
-                 (unsigned long)g_ta_640_other);
+                 (unsigned long)g_ta_640_other, g_unseen_on, (unsigned long)g_unseen_left);
 }
 
 /* The second's own "rjob: frame" line (main.c, beside perf:): whether core 2 has room. The jobs whose end the
@@ -3200,11 +3201,11 @@ static s16 made_lod(u32 w, u32 h, S3dScale sc, int sharp) {
  * (P = 0 and Zc's zn, glow, the sun, the cursor), the look's Zc ("by scene", the game's only look; final) and P (0),
  * the cut's (stereo_split, the full strength s3d_full_px, stereo_split_eps), the focus's (stereo_focus). Nothing
  * here writes game memory. */
-static float s3d_full_px(void) { /* the full strength in px (the slider at its top: 15, or Stronger 3D's 21), or the forced one */
+static float s3d_full_px(void) { /* the full strength in force in px (15 or 21), or the forced one */
     const float full = g_s3d_full.now;
     return g_cfg.stereo_force > 0 && (float)g_cfg.stereo_force < full ? (float)g_cfg.stereo_force : full;
 }
-static float s3d_full_want(void) { return pvr_s3d_full(g_cfg.stereo_strong, g_cfg.stereo_strong_px); } /* the setting's */
+static float s3d_full_want(void) { return pvr_s3d_full(g_s3d_ask, g_s3d_full.want); } /* what the slider needs */
 
 static void s3d_post(RjJob *j) {
     if (!g_s3d_armed) return;
@@ -3220,6 +3221,7 @@ static void s3d_post(RjJob *j) {
     j->s3d_focus = g_cfg.stereo_focus;
     j->s3d_fst = g_s3p.fst;
     j->s3d_menus = 0;
+    j->s3d_sel = (PvrS3dSel){0.0f, 0};
     j->s3d_sun = 0;
     j->s3d_zc = czc;
     j->s3d_pop = pvr_s3d_pop_eff(cpop, j->s3d_sfull);
@@ -3264,6 +3266,7 @@ static void s3d_post(RjJob *j) {
     cfg.pop = cpop;
     const PvrS3dLook lk = pvr_s3d_look(&cfg, &p, &g_s3p.st);
     j->s3d_menus = p.menus;
+    if (pvr_hud_menus()) j->s3d_sel = pvr_s3d_sel_read(g_ram, RAM_SIZE);
     j->s3d_sun = pvr_s3d_sun_at(p.lv, p.ev);
     j->s3d_zc = lk.zc;
     j->s3d_pop = pvr_s3d_pop_eff(lk.pop, j->s3d_sfull);
@@ -3281,19 +3284,22 @@ static void s3d_post(RjJob *j) {
 
 /* The draw order's cull margin (ta.h g_ta_cull_xpad; the emulation thread, at every STARTRENDER, before the post):
  * the strength is sampled here once for the post (g_s3d_post_px), so that the frame the margin was given for is the
- * frame classified as a pair. Before it the full strength follows the setting Stronger 3D (s3d_plan.h s3d_full_step), and
+ * frame classified as a pair. Then the full strength follows what the slider asks for (s3d_plan.h s3d_full_step), and
  * with it what the game leaves out beside the picture (natives/offscreen.h g_off_wide). stereo_cullpad 0, 3D not shown
  * or a build that cannot classify: margin 0 (the order is the 2D app's). w: the render area's width in frame pixels. */
 static f32 s3d_cull_xpad(f32 w) {
     if (!g_s3d_armed) return 0.0f;
     S3X_ADD(cull);
-    const float full0 = g_s3d_full.now;
-    if (UNLIKELY(s3d_full_step(&g_s3d_full, s3d_full_want()) != full0))
-        hwlog_printf("s3d: frame %lu the slider's top is now %.0f px (was %.0f)\n", (unsigned long)g_hw_frame,
-                     (double)g_s3d_full.now, (double)full0);
-    g_off_wide = s3d_full_wide(&g_s3d_full, PVR_S3D_S_MAX);
     g_s3d_post_px = s3d_sample();
     g_s3d_post_have = 1;
+    const float full0 = g_s3d_full.now;
+    if (UNLIKELY(s3d_full_step(&g_s3d_full, s3d_full_want()) != full0)) {
+        static u32 lines;
+        if (lines++ < 40)
+            hwlog_printf("s3d: frame %lu pictures made for %.0f px from now on (were for %.0f)\n", (unsigned long)g_hw_frame,
+                         (double)g_s3d_full.now, (double)full0);
+    }
+    g_off_wide = s3d_full_wide(&g_s3d_full, PVR_S3D_S_NARROW);
     g_s3d_cull_w = w;
     g_s3d_cull_last = g_s3d_cls && g_s3d_post_px > 0.0f && g_cfg.stereo_cullpad
                           ? pvr_s3d_cull_pad(s3d_full_px(), w < 640.0f ? w : 640.0f, (float)g_top_w) : 0.0f;
@@ -3755,8 +3761,9 @@ const char *pvr_c3d_ab_state(void) { return "ab:n/a"; } /* no knob table in this
  * 0 when unavailable or during an A/B run, and in a level that is never shown in 3D (Sky Chase: s3d_flat_here); with
  * the test key top_switch=N on and off by itself every N renders, at the full strength; the forced strength
  * (stereo_force, the test builds: in an emulator always, on a console while the slider reads above 0.1); 0 with stereo
- * off; else the slider's own strength (pvr_s3d_slider_px: 0 at the bottom, 4.5 px just above it to 15 px at the top;
- * with Stronger 3D on 6.3 to 21), filtered (pvr_s3d_filter: a dead band of 0.2 px, on from 0.5 px, off below 0.4 px).
+ * off; else the slider's own strength (pvr_s3d_slider_px: 0 at the bottom, 6.3 px just above it to 21 px at the top),
+ * filtered (pvr_s3d_filter: a dead band of 0.2 px, on from 0.5 px, off below 0.4 px) and held to the full strength in
+ * force. g_s3d_ask keeps what was asked for before that: from it the full strength follows (s3d_cull_xpad).
  * At 800 dots the screen changes its mode where the slider leaves its bottom end, so there the strength comes back only
  * half a second after it last went (s3d_plan.h s3d_dwell). The emulation thread's. */
 static float s3d_held(float px) {
@@ -3772,6 +3779,7 @@ static int s3d_flat_here(void) { return pvr_s3d_flat_place(sa_rd32(SA_V_GAMEMODE
 static float s3d_sample(void) {
     if (!g_s3d_armed) return 0.0f;
     S3X_ADD(sample);
+    g_s3d_ask = 0.0f;
     float sl = osGet3DSliderState();
     if (!(sl >= 0.0f)) sl = 0.0f; /* NaN */
     if (sl > 1.0f) sl = 1.0f;     /* Azahar reports up to 2.55 */
@@ -3781,14 +3789,14 @@ static float s3d_sample(void) {
     if (g_ab.on) return 0.0f; /* its knob owns the left output and its windows assume one eye */
 #endif
     if (s3d_flat_here()) return s3d_held(pvr_s3d_filter(&g_s3d_filter, 0.0f, g_s3d_full.now)); /* Sky Chase: as with the slider down */
-    if (g_cfg.top_switch > 0) return (g_renders / (u32)g_cfg.top_switch) & 1u ? s3d_full_px() : 0.0f;
-    if (g_cfg.stereo_force > 0 && (g_is_emu || sl > 0.1f)) return s3d_held(s3d_full_px());
-    float raw = 0.0f;
-    if (g_cfg.stereo) {
-        /* the slider: never above the full strength, the one every picture is cut for */
-        raw = pvr_s3d_slider_px(sl, &g_s3d_slider_on, g_s3d_full.now);
+    if (g_cfg.top_switch > 0 || (g_cfg.stereo_force > 0 && (g_is_emu || sl > 0.1f))) {
+        g_s3d_ask = g_cfg.stereo_force > 0 ? (float)g_cfg.stereo_force : PVR_S3D_S_MAX;
+        if (g_cfg.top_switch > 0) return (g_renders / (u32)g_cfg.top_switch) & 1u ? s3d_full_px() : 0.0f;
+        return s3d_held(s3d_full_px());
     }
-    return s3d_held(pvr_s3d_filter(&g_s3d_filter, raw, g_s3d_full.now));
+    if (g_cfg.stereo) g_s3d_ask = pvr_s3d_slider_px(sl, &g_s3d_slider_on);
+    /* never above the full strength in force, the one the pictures are cut for */
+    return s3d_held(pvr_s3d_filter(&g_s3d_filter, g_s3d_ask, g_s3d_full.now));
 }
 
 /* The s3d: lines of the strength: one when it comes on and one when it goes, at most 40 a run (the screen's mode has
@@ -4980,11 +4988,7 @@ int pvr_c3d_init(void) {
     }
     g_c3d_vbo_bytes = 2u * GPUBUFS_BYTES;
     g_s3d_split_ok = split;
-    if (g_s3d_armed) {
-        g_ta_cull_xpad = s3d_cull_xpad; /* the draw order's margin in pair frames (stereo_cullpad) */
-        s3d_full_start(&g_s3d_full, s3d_full_want());
-        g_off_wide = s3d_full_wide(&g_s3d_full, PVR_S3D_S_MAX);
-    }
+    if (g_s3d_armed) g_ta_cull_xpad = s3d_cull_xpad; /* the draw order's margin in pair frames (stereo_cullpad) */
     if (g_target_r)
         dc_log("c3d: stereo: the cut %s (split buffers 2 x %lu bytes, working memory %lu bytes)\n",
                split ? "ready" : "unavailable (no memory)", (unsigned long)S3D_SPLIT_BYTES, (unsigned long)sizeof(S3dWork));
@@ -5969,7 +5973,7 @@ static void s3d_draw_pair(float px, u32 share) {
     /* never above the full strength the job was cut for (s3d_full_px at its post) */
     px = pvr_s3d_present_px(px, g_s3d_sfull_job);
     /* the job's Zc and P (the look's, or the focus's: final, so menus 0), the ones its classes and cut were made for;
-     * P is 0 in the game (nothing in front of the screen), so the front plane's factor F does not matter */
+     * P is 0 in the game (no pop-out), so the front plane's factor F does not matter */
     pvr_s3d_vectors(px, +1, g_s3d_zc_job, g_s3d_pop_job, 1.0f, 0, g_s3d_vec);
     /* the left eye: the plain 240x400 target (s3d_left: its own eye target where there is one, which the present has
      * linked to the left output, top_left_link), so a pair sends the same words whatever the flat target is */

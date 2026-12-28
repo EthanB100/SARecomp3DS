@@ -5,16 +5,14 @@ What is missing, what is open, and where help is welcome.
 ## Known issues
 
 - Not full speed everywhere. The game is CPU-bound almost everywhere: before 0.5.0 six of the slowest acts averaged
-  about 20 fps in the hardware test on a console (30 is full speed) and were at full speed 12% of the time. What 0.5.0's
-  speed work brings there is in [PERFORMANCE.md](PERFORMANCE.md).
+  about 20 fps in the hardware test on a console (30 is full speed) and were at full speed 12% of the time. What the
+  speed work of 0.5.0 and 0.5.2 brings is in [PERFORMANCE.md](PERFORMANCE.md).
 - A player of a published version reported that the last fight, Perfect Chaos, now and then stood still for a few
   seconds at a time. In the project's own fights it never did, and what made it stand still for that player is not
   found.
 - The opening film stopped for good once, in the hardware test (New 3DS XL, 2026-12-26; one of more than 70 starts of
   that film in the logs). Two ways in which a film can stop like that were found in the code and are closed; whether it
   was one of them is not known.
-- On the title screen in 3D the logo's shadow does not fit the logo ([design/stereo-3d.md](design/stereo-3d.md), "The
-  menus").
 - As Tails in Casinopolis the sound breaks up.
 - Speed Highway's turning panels make a loud, harsh sound.
 - A few stray bright pixels show around leaves (the cut-out drawing, `tcut`).
@@ -35,7 +33,8 @@ What is missing, what is open, and where help is welcome.
 - The VMU clock, and a long session that never trips the RAM guard.
 - Modded discs ([MODS.md](MODS.md)).
 - The 50 Hz video mode and its sound.
-- Keep game speed's second step and its calmer policy ([design/lag-step.md](design/lag-step.md)).
+- Keep game speed ([design/lag-step.md](design/lag-step.md)) has been played in two places only, and how even its motion
+  is was judged by one player's eye.
 - START skipping the first scene of Knuckles', Amy's and Big's story on your own save (proven on the PC on a fresh
   card only: whether a played save ever matches is not known), and a story movie there. The first scene of Sonic's
   and of Tails' story is confirmed.
@@ -73,7 +72,6 @@ What is missing, what is open, and where help is welcome.
 - Hot textures in VRAM: texture fetch is the console GPU's biggest cost.
 - Leaner block boundaries in the generated code, and more of the game's routines as whole functions
   ([design/whole-functions.md](design/whole-functions.md)): only a part of them is translated that way.
-- A picture skip that keeps gameplay at full speed when a picture would be late.
 
 ## Help wanted
 

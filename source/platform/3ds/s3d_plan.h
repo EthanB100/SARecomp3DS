@@ -225,21 +225,22 @@ static inline int s3d_dwell(S3dDwell *d, int want, unsigned now_ms) {
     return d->on;
 }
 
-/* The full strength in force (px per eye at infinity with the slider at its top: 15, or Stronger 3D's 21), and when it
- * may change. The setting is changed in the app's Menu, while pictures made for the old strength are still on their way:
- * one is held and shown, the next ones are half sent. Each picture is cut for the strength in force at its STARTRENDER
- * and is never shown above it (pvr_s3d.h pvr_s3d_present_px); this is for what is decided earlier, while the game draws:
- * what lies beside the picture is left out by the strength then in force (natives/offscreen.h g_off_wide).
- * One step at every STARTRENDER, before anything reads the strength: a lower one counts at once, since a picture sent for
+/* The full strength in force (pvr_s3d.h pvr_s3d_full: 15 px per eye at infinity with the 3D slider down or up to about
+ * three fifths of its way, 21 above), and when it may change. The slider moves while pictures made for the old strength
+ * are still on their way: one is held and shown, the next ones are half sent. Each picture is cut for the strength in
+ * force at its STARTRENDER and is never shown above it (pvr_s3d.h pvr_s3d_present_px); this is for what is decided
+ * earlier, while the game draws: what lies beside the picture is left out by the strength then in force
+ * (natives/offscreen.h g_off_wide).
+ * One step at every STARTRENDER, before the post reads the strength: a lower one counts at once, since a picture sent for
  * the higher one has more than it needs. A higher one counts from the third STARTRENDER on: from the first one on the
  * game's models are asked with the wide sides (s3d_full_wide), so every picture of the higher strength was sent whole
- * with them. The start (s3d_full_start) needs no wait: nothing has been drawn. */
+ * with them; a slider that is pushed up fast stands at 15 px for those two pictures. So with the slider down the game
+ * sends what it sent before there was a stronger 3D than 15 px, and 3D costs more only where it is stronger. */
 #define S3D_FULL_WAIT 2
 typedef struct {
     float now, want; /* in force; asked for */
     int wait;        /* STARTRENDERs since a higher one was asked for */
 } S3dFull;
-static inline void s3d_full_start(S3dFull *f, float want) { f->now = f->want = want, f->wait = 0; }
 static inline float s3d_full_step(S3dFull *f, float want) {
     if (want != f->want) f->want = want, f->wait = 0;
     if (want <= f->now || f->wait++ >= S3D_FULL_WAIT) f->now = want, f->wait = 0;

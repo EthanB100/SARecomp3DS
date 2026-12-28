@@ -57,9 +57,10 @@ Chao gardens. A player has finished every character's story and the last fight w
 Reddit, 2026-12-23). Story movies play at full speed. The Menu, warps, the bottom-screen HUD and START skipping work on
 a console.
 
-It does not run at full speed (30 fps) everywhere. In five of the slowest acts one person's play of a test version
-averaged 28 to 30 fps, with 20 in the slowest second (on a New 3DS XL; [docs/PERFORMANCE.md](docs/PERFORMANCE.md) has
-the figures). Making it faster is ongoing work.
+It does not run at full speed (30 fps) everywhere. In five of the slowest acts one person's play of a test version of
+0.5.0 averaged 28 to 30 fps, with 20 in the slowest second. The fight with Chaos 4 as Tails, slower than those until
+0.5.1, averaged 29 fps with 0.5.2 (one fight, the 3D slider down). All of that is from a New 3DS XL;
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) has the figures. Making it faster is ongoing work.
 
 Known issues:
 
@@ -69,7 +70,6 @@ Known issues:
 - In one of the project's own tests the opening film stopped for good. Two ways in which a film can stop like that are
   closed; whether it was one of them is not known. If a film stands still for you all the same, hold POWER until the
   console is off and start the game again.
-- On the title screen in 3D the logo's shadow does not fit the logo: it looks flat, or much deeper than the logo.
 - As Tails in Casinopolis the sound breaks up.
 - Speed Highway's turning panels make a loud, harsh sound.
 - A few stray bright pixels show around leaves.
@@ -168,32 +168,37 @@ The two oldest versions can't update themselves, so they need Universal-Updater 
 - **"Sonic Adventure 3D" (0.2.0-3d):** 3D is part of the one game now. Install Sonic Adventure, start it once, then
   delete Sonic Adventure 3D in System Settings (Data Management > Nintendo 3DS > Software). Both use the save and
   settings in `sdmc:/3ds/sarecomp/`, so your progress stays. The old rows 3D, Depth, Pop-out and Screen are gone, and
-  what you chose there is not used any more, "3D: Off" included: the slider decides. At its top the depth is a quarter
-  stronger than the old strongest step (without Stronger 3D).
+  what you chose there is not used any more, "3D: Off" included: the slider decides. At its top the depth is 1.75
+  times that of the old strongest step.
 
 ## 3D
 
 The 3D slider turns 3D on and sets its depth. All the way down the picture is flat, and the top screen shows it at
 its full 800 pixels across instead of 400, for sharper edges and small text. Above that the picture is in 3D: gentle
 just above the bottom, strongest at the top. Lower the slider if the depth is too strong. The game changes between the
-two by itself, also while you play. The screen's depth is chosen for each kind of scene, and nothing comes out of the
-screen.
+two by itself, also while you play. The screen's depth is chosen for each kind of scene. Nothing comes out of the screen.
 
-- **Stronger 3D** (Menu > Settings > Picture, Off by default) makes the depth 1.4 times as strong wherever the slider
-  stands. It can strain your eyes more.
-- **The game's menus** have depth too, from the title screen to the character select. The pause box, the results and
-  GAME OVER are flat.
+- **The depth is that of 0.5.1 with its switch "Stronger 3D" on,** 1.4 times as deep as with the switch off. The switch is
+  gone. If the depth strains your eyes, lower the slider: a little above its middle the 3D is as deep as it was at the top
+  with the switch off.
+- At the top of the slider one eye can see a narrow **black strip** at the side of the picture in a few places: on the Egg
+  Carrier's deck, in the first scene in Station Square and at moments in Red Mountain and Windy Valley. The game draws
+  nothing there. Lower the slider and the strip gets narrower.
+- **Of the game's menus** only the character select has depth, in the story and in Trial. The title screen and the other
+  pages are flat, as are the pause box, the results, GAME OVER and the credits. With the slider up they show 400 pixels
+  across.
 - With **Supersampling** on (Off by default), the pictures drawn while the slider is up are drawn without it.
 - In **Sky Chase** the picture is flat whatever the slider says: in 3D the aiming markers stood in front of their
   targets.
 - A New 2DS XL has no 3D and should show 800 pixels; the project has not tried one.
 - `stereo=0` in `config.txt` keeps 3D off whatever the slider says.
 
-In five heavy stages on a New 3DS XL, without Supersampling and Stronger 3D, the game ran on average about 5% slower
-with the slider at the top than with it all the way down (about 9% in Final Egg 2), and the 800 pixels cost on average
-about 1% against 400. The game itself has become faster since that was measured, so the share of 3D is probably a little
-larger now. The fight with Chaos 4, one of the slow places, averaged 28 to 30 fps as Sonic and 24 to 25 as Tails; in 3D
-it was the lower figure each time. [docs/design/stereo-3d.md](docs/design/stereo-3d.md) says how it works.
+In five heavy stages on a New 3DS XL, without Supersampling, the game ran on average about 5% slower with the slider at
+the top than with it all the way down (about 9% in Final Egg 2), and the 800 pixels cost on average about 1% against 400.
+That was measured with the gentler 3D of before. The game itself has become faster since, so the share of 3D is probably
+a little larger now. In the fight with Chaos 4, one of the slow places, one fight as Sonic averaged 29.5 fps with the
+slider down and 28.1 in 3D (0.5.1, the gentler 3D), and one as Tails 29.5 and 27.0 (0.5.2, with Keep game speed On, as
+the game ships). [docs/design/stereo-3d.md](docs/design/stereo-3d.md) says how it works.
 
 ## Troubleshooting
 
@@ -255,10 +260,10 @@ start says so and stays gold until then.
 
 | Group | What you can set |
 |---|---|
-| Picture | The picture's shape, supersampling (sharper, slower; Off by default), Stronger 3D (a deeper 3D effect; Off by default, and only on a console that can show 3D), smooth text, and how sharp distant textures are |
+| Picture | The picture's shape, supersampling (sharper, slower; Off by default), smooth text, and how sharp distant textures are |
 | HUD and bottom screen | Where the HUD is drawn, the boss gauge, the bottom screen's pictures and their brightness, the progress bar, place names, the ring counter, the fps counter |
 | Sound and buttons | A volume boost; the face buttons' layout |
-| Game | Keep game speed, Tails follows Sonic, Reset rings at bosses, Video mode (60 or 50 Hz), Check for updates and, at the bottom of the page, Check now (their help says how the last check went) |
+| Game | Keep game speed (On by default: where the console cannot keep up, single pictures are skipped and the game slows down less or not at all), Tails follows Sonic, Reset rings at bosses (On by default: a boss starts with 0 rings, but not in Trial, nor the three robots Gamma fights inside a stage, nor the fights between two characters; Off: you keep your rings, as in the original game), Video mode (60 or 50 Hz), Check for updates and, at the bottom of the page, Check now (their help says how the last check went) |
 | Log | The session log, and a recording for bug reports |
 
 The 3D slider chooses between 800 pixels and 3D, so there is no row for either ([3D](#3d)).
@@ -286,7 +291,8 @@ now) to learn whether a newer version is out and, only when you choose Update no
   GitHub.
 - **What you see:** if a newer version is out, a page says so before play, once for each version. It lists up to four
   points on what changed, which the project writes into that small file; those that do not fit on the page are left out
-  (the points are not yet seen on a console). A start that already shows the first-start question or the page "3D is
+  (the points are not yet seen on a console). A row "What's new" there opens a longer list, when the file has one (seen
+  in an emulator, not yet on a console). A start that already shows the first-start question or the page "3D is
   switched off" leaves the page for a later one. While the check is On, the Menu keeps a reminder: from this start's
   answer, or for up to 14 days from an earlier one. The start does not wait for the answer: the page comes when the
   answer does, as long as you are not playing yet; a film or a demo is not interrupted. Once you play, a short note

@@ -23,7 +23,8 @@
  *    the film is over; one that stands in a picture it has begun and comes back; and the hardware test's own way to lose
  *    wake-ups (config movie_lose, main.c). Also after START. The film goes on: every picture is right and there in time,
  *    one that nobody has begun is decoded by the game's thread and the log says so, one that the worker has begun is waited
- *    for, the worker is called for the pictures behind it, and after a lost wake-up the next kick reaches the worker.
+ *    for, the worker is called for the pictures behind it, and after a lost wake-up the next kick reaches the worker. The first
+ *    stand, a long one, ends while the game's thread is between two looks and gets no time: that is no standstill.
  * 4. Films in which the worker finishes its last picture between two looks that the game's thread takes at the count of
  *    finished pictures, at the end of the field that waits for this picture: the film goes on. (The wait was once for a
  *    picture behind the queue's end, which nobody had asked for, and never ended.) In the source the count's name is a call
@@ -147,6 +148,7 @@ static u32 g_lost, g_void;                          /* calls lost; signals that 
 static volatile int g_late, g_late_now;             /* 1, 2: the woken worker gets no time before its look at the queue (2: until
                                                      * the game's thread is decoding); it stands there now */
 static volatile u32 g_stand;                        /* it stands in this picture (its number + 1) until the game's thread has */
+static u32 g_npaused;                               /* the long stand ended while the game's thread had no time */
 static volatile int g_standing;                     /* looked for it 400 times (the first time 6000); it stands there now */
 static volatile int g_gap;                          /* the worker finishes all it has just before the game's thread looks at the
                                                      * count for the g_gap-th time from now on */
@@ -294,12 +296,22 @@ static void svcSleepThread(s64 ns) { /* mv_wait: the game's thread waits for a p
     while (g_stand && !g_standing) give_way(); /* it has its signal: this look takes until it has begun its picture */
     if (g_standing) {
         g_progress++; /* (this comes to its end, however slow the PC is) */
-        if (looks > stand_looks) { g_stand = 0; stand_looks = 400; }
+        if (looks > stand_looks) {
+            g_stand = 0;
+            stand_looks = 400;
+            /* and just now the game's thread gets no time, until the worker has finished and sleeps (it does so by itself on a busy PC) */
+            if (looks > 5000) {
+                for (const double t0 = now_us(); !g_asleep && now_us() - t0 < 1e6;) give_way();
+                g_npaused += g_asleep && g_q_done != done;
+            }
+        }
     }
-    if (looks > 5000 && g_asleep && g_q_done == g_q_head)
-        die("the game stands still: it waits for a picture that nobody has asked for");
-    if (looks > 5000 && (g_asleep || g_late_now))
-        die("the game stands still: it waits for a picture that nobody has begun, and the worker sleeps or gets no time");
+    /* A standstill: 5000 looks, and still no picture more. The count is read once more, after the worker's sleep: it may have finished
+     * since the look above, and then the game goes on at its next look. */
+    const int asleep = g_asleep, idle = looks > 5000 && (asleep || g_late_now);
+    if (idle && g_q_done == done)
+        die(asleep && done == g_q_head ? "the game stands still: it waits for a picture that nobody has asked for"
+                                       : "the game stands still: it waits for a picture that nobody has begun, and the worker sleeps or gets no time");
     give_way();
 }
 
@@ -696,10 +708,11 @@ int main(int argc, char **argv) {
     }
     g_quit_all = 1;
     th_join(dog);
+    if (g_nstood && !g_npaused) die("the long stand did not end while the game's thread had no time");
     if (holds && movies && (g_nheld[0] < movies || g_nheld[1] < movies)) { printf("(%u and %u) ", g_nheld[0], g_nheld[1]); die("the bad moments did not come up"); }
     printf("movie_worker: OK: %u pictures of %u movies, %u of them after START, %u and %u at the two bad moments, each there in time and none decoded twice; "
            "%u wake-ups lost and %u times a worker without time: %u pictures decoded by the game's thread instead, none that the worker had begun (%u times it "
-           "stood in one); %u finished between two looks of the game's thread; %u closings in a movie, %u of them with an older signal waiting; %u damaged pictures write nothing outside the frames\n",
+           "stood in one, once ending while the game's thread had no time); %u finished between two looks of the game's thread; %u closings in a movie, %u of them with an older signal waiting; %u damaged pictures write nothing outside the frames\n",
            g_npics, first + movies, g_nafter, g_nheld[0], g_nheld[1], g_nlost, g_nlate, g_nhelped, g_nstood, g_ngaps, g_nclosed[0] + g_nclosed[1], g_nclosed[1], hurt);
     return 0;
 }

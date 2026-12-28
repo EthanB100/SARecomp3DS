@@ -30,3 +30,8 @@ int game_native2_lookup(u32 pc, RecompFront *fe);
 #define ONEPASS_SMALL 32
 #define ONEPASS_BUILT (ONEPASS_NORMALS | ONEPASS_CONTEXT | ONEPASS_SETS | ONEPASS_MODEL | ONEPASS_ARCS | ONEPASS_SMALL)
 extern int g_onepass;
+
+/* The two arcs for another native (water.c), as the called forms of the whole functions give them: atan2(fr4, fr5) of 0x8C10D038 and
+ * asin(fr4) of 0x8C10E4EC, the result in fr0; every register that the game's code may change is changed. 0: it says no, nothing done. */
+int g2_arc_tan2(Sh4 *c);
+int g2_arc_sin(Sh4 *c);

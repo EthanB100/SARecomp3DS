@@ -39,9 +39,23 @@
  *                 free play on to the next place of the list: "L,A" by the
  *                 words the game's own story writes for a level change (the
  *                 next level and act, exit request 3; logged poke: lines),
- *                 "wL,A" by a warp (not to the place he is in), "sL,A" by
- *                 nothing: the story goes there itself. The session ends
- *                 after the last (test_go below).
+ *                 "wL,A" by a script's warp (not to the place he is in),
+ *                 "mL,A" by the Menu's (only what it offers him), "sL,A" by
+ *                 nothing: the story goes there itself, "aL,A:X,Y,Z" by
+ *                 the game's own gate or door: the player is put at X,Y,Z
+ *                 (logged poke: lines; again after every second of free
+ *                 play in which the game has not gone on, 12 times at
+ *                 most; in the act he is in: put there once), "rL,A:X,Y,Z" on foot: the stick is held towards
+ *                 X,Z until he has been there or the act has changed to
+ *                 L,A, "kL,A" by a death, "tL,A" by the pause menu's
+ *                 Restart, "oL,A" by his last life, GAME OVER and Continue
+ *                 (SA_WARP_LIVES=0 with it), "qL,A" by the pause menu's
+ *                 Quit: the exit request the game itself writes for it,
+ *                 and he comes back in L,A. The session ends after the
+ *                 last (test_go below).
+ *   SA_GO_LOG=N   (tests) every N fields of a level "at:" with the player's
+ *                 place, the level's state, the time, rings, lives, the
+ *                 player's mode, the music and the restart point.
  *   SA_REPLAY=log every poke: line is applied at its boundary (after the
  *                 hash checks, in log order; the value it replaces is
  *                 checked), every arrival line is checked against the game's
@@ -78,6 +92,7 @@
 #include "core/hw/dc_hw.h"
 #include "core/hw/mem.h"
 #include "core/game/warp.h"
+#include "core/game/warp_targets.h"
 #include "core/game/replog.h"
 #include "core/game/sawarp.h"
 #include "core/game/sceneskip.h"
@@ -91,6 +106,7 @@
 #include "host_env.h"
 #endif
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -122,8 +138,9 @@ static int g_prove_warp_idle;
 static int g_prove_title, g_prove_title_done;
 static u32 g_skip_ctx, g_skip_auto_at = 0xFFFFFFFFu;
 static int g_test_rings = -1; /* SA_TEST_RINGS, -1 off */
-static struct { int lv, act; char how; } g_go[48]; /* SA_TEST_GO: its places, how 0, 'w' or 's' */
+static struct { int lv, act; char how; f32 at[3]; } g_go[48]; /* SA_TEST_GO: its places, how 0, 'w', 'm', 's', 'a', 'r', 'k', 't', 'o' or 'q' */
 static int g_go_n, g_go_i = -1, g_go_arm, g_go_end; /* ... the one under way, 1 = arm its warp, 1 = the list's end */
+static int g_go_run, g_go_start; /* 1: on foot to g_go[g_go_i].at (test_walk); 1: START held (GAME OVER) */
 
 /* the replayed log's warp:/poke: lines, in order (shadow check, framelog copy) */
 typedef struct LLine { u32 frame; int cmd, skip; char *text; } LLine;
@@ -239,37 +256,124 @@ static void test_rings(u32 frame) {
  * datarun_input, as the script's are) */
 static void test_go_parse(const char *p) {
     while (*p) {
-        int used = 0;
-        const int w = *p == 'w' || *p == 's';
+        int used = 0, more = 0;
+        const int w = *p && strchr("wmsarktoq", *p) != NULL, at = *p == 'a' || *p == 'r';
         if (g_go_n >= (int)(sizeof g_go / sizeof *g_go) ||
-            sscanf(p + w, "%d,%d%n", &g_go[g_go_n].lv, &g_go[g_go_n].act, &used) != 2) {
-            fprintf(stderr, "SA_TEST_GO: \"%s\" (L,A;wL,A;sL,A;... at most %d)\n", p, (int)(sizeof g_go / sizeof *g_go));
+            sscanf(p + w, "%d,%d%n", &g_go[g_go_n].lv, &g_go[g_go_n].act, &used) != 2 ||
+            (at && sscanf(p + w + used, ":%f,%f,%f%n", &g_go[g_go_n].at[0], &g_go[g_go_n].at[1],
+                           &g_go[g_go_n].at[2], &more) != 3)) {
+            fprintf(stderr, "SA_TEST_GO: \"%s\" (L,A;wL,A;mL,A;sL,A;aL,A:X,Y,Z;rL,A:X,Y,Z;kL,A;tL,A;oL,A;qL,A;... at most %d)\n", p,
+                    (int)(sizeof g_go / sizeof *g_go));
             exit(1);
         }
         g_go[g_go_n++].how = w ? *p : 0;
-        p += w + used;
+        p += w + used + more;
         while (*p == ';' || *p == ' ') p++;
     }
 }
+/* "aL,A:X,Y,Z": the player's place (his object's three floats, sa_vars.h SA_V_PLAYER0) written, so that the gate or the
+ * door that stands there takes him on */
+static void test_put(u32 frame, const f32 *at) {
+    const u32 w = sa_rd32(SA_V_PLAYER0);
+    for (u32 i = 0; i < 3; i++) {
+        u32 v;
+        memcpy(&v, &at[i], 4);
+        prove_poke(frame, w + 0x20 + 4 * i, 4, v, "test:put");
+    }
+}
+static f32 rdf(u32 a) {
+    const u32 v = sa_rd32(a);
+    f32 f;
+    memcpy(&f, &v, 4);
+    return f;
+}
+/* "rL,A:X,Y,Z": the stick towards X,Z, as seen from the camera */
+#define CAM_VIEW 0x8C788910u /* f32[3]: the camera's view as a unit vector (chaos7bot.c) */
+static void test_walk(DcInput *in) {
+    const u32 w = sa_rd32(SA_V_PLAYER0);
+    if (!g_go_run || !w || g_go_i < 0 || g_go_i >= g_go_n) return;
+    const f32 dx = g_go[g_go_i].at[0] - rdf(w + 0x20), dz = g_go[g_go_i].at[2] - rdf(w + 0x28), dl = sqrtf(dx * dx + dz * dz);
+    const f32 vx = rdf(CAM_VIEW), vz = rdf(CAM_VIEW + 8), vl = sqrtf(vx * vx + vz * vz);
+    if (dl > 1 && vl > 0.05f) {
+        in->joyx = (s8)lrintf(127 * (dz * vx - dx * vz) / (dl * vl));
+        in->joyy = (s8)lrintf(-127 * (dx * vx + dz * vz) / (dl * vl));
+    }
+}
+/* SA_GO_LOG=N */
+static void test_at(u32 frame) {
+    static int every = -1;
+    if (every < 0) every = getenv("SA_GO_LOG") ? atoi(getenv("SA_GO_LOG")) : 0;
+    const u32 w = sa_rd32(SA_V_PLAYER0), mode = sa_rd32(SA_V_GAMEMODE);
+    if (every <= 0 || frame % (u32)every || !w || (mode != 4 && mode != 5)) return;
+    printf("at: frame %u lv %u act %u state %X xyz %.1f %.1f %.1f ang %04X mode %d time %d:%02d.%02d %s rings %d lives %d"
+           " ctrl %u%u ev %d music %d cam %.0f %.0f %.0f restart %04X %u %.1f %.1f %.1f\n",
+           (unsigned)frame, sa_rd16(SA_V_LEVEL), sa_rd16(SA_V_ACT), sa_rd16(SA_V_LSTATE), rdf(w + 0x20), rdf(w + 0x24),
+           rdf(w + 0x28), sa_rd16(w + 0x18), (int)(s8)sa_rd8(w), (int)(s8)sa_rd8(SA_V_TIME_MIN), (int)(s8)sa_rd8(SA_V_TIME_SEC),
+           (int)(s8)sa_rd8(SA_V_TIME_FRAMES), sa_rd32(0x8C1BF0D8u) ? "runs" : "stands", (int)(s16)sa_rd16(SA_V_RINGS),
+           (int)(s8)sa_rd8(SA_V_LIVES), sa_rd8(SA_V_CTRL), sa_rd8(SA_V_CTRL_P1), (int)sa_rd32(SA_V_EVENT),
+           (int)sa_rd32(0x8C5FB9F0u), rdf(CAM_VIEW - 12), rdf(CAM_VIEW - 8), rdf(CAM_VIEW - 4), sa_rd16(SA_V_RESTART),
+           sa_rd32(SA_V_RESTART + 8), rdf(SA_V_RESTART + 12), rdf(SA_V_RESTART + 16), rdf(SA_V_RESTART + 20));
+}
+static int go_warps(int i) { return g_go[i].how == 'w' || g_go[i].how == 'm'; }
+/* the act of the game an entry is in: a warp's row may be a place inside another act (warp_targets.h) */
+static int go_act(int i) {
+    const WarpPlace *p = warp_place((int)sa_rd16(SA_V_CHAR), g_go[i].lv, g_go[i].act);
+    return go_warps(i) && p ? p->in : g_go[i].act;
+}
 static void test_go(u32 frame) {
-    static int calm, loaded;
+    static int calm, loaded, near, wait, puts, dead;
     const u32 ls = sa_rd16(SA_V_LSTATE), mode = sa_rd32(SA_V_GAMEMODE);
     if (g_go_i >= g_go_n) return;
     if (g_go_i < 0 && g_go[0].how == 's') g_go_i = 0;
     /* (-1: the story's first place, wherever that is) */
-    const int here = g_go_i < 0 || (sa_rd16(SA_V_LEVEL) == g_go[g_go_i].lv && sa_rd16(SA_V_ACT) == g_go[g_go_i].act);
+    const int here = g_go_i < 0 || (sa_rd16(SA_V_LEVEL) == g_go[g_go_i].lv && (int)sa_rd16(SA_V_ACT) == go_act(g_go_i));
     if (g_go_i < 0 || (here && (ls == 1 || ls == 0x16))) loaded = 1;
     const int free_play = (mode == 4 || mode == 5) && ls == 0xF && sa_rd8(SA_V_CTRL) && sa_rd8(SA_V_CTRL_P1) &&
                           sa_rd32(SA_V_EVENT) == 0xFFFFFFFFu && sa_rd32(SA_V_PLAYER1) && !sa_rd16(SA_V_EXIT_REQ);
+    if (near && here) loaded = 1;
+    if (!here && g_go[g_go_i].how == 'a' && free_play && ++wait >= 60 && puts < 12) {
+        wait = 0;
+        puts++;
+        test_put(frame, g_go[g_go_i].at);
+    }
+    if (here && !near && !loaded && g_go_i >= 0 && g_go[g_go_i].how == 'a' && free_play) { /* the act he is in: once */
+        loaded = 1;
+        test_put(frame, g_go[g_go_i].at);
+    }
+    if (g_go_i >= 0 && g_go[g_go_i].how == 'r') {
+        const u32 w = sa_rd32(SA_V_PLAYER0);
+        const f32 dx = w ? g_go[g_go_i].at[0] - rdf(w + 0x20) : 1e9f, dz = w ? g_go[g_go_i].at[2] - rdf(w + 0x28) : 0;
+        if (here && !near && dx * dx + dz * dz < 20 * 20) loaded = 1;
+        g_go_run = !loaded && free_play;
+    }
+    if (g_go_i >= 0 && (g_go[g_go_i].how == 'k' || g_go[g_go_i].how == 't' || g_go[g_go_i].how == 'o' ||
+                         g_go[g_go_i].how == 'q')) {
+        if (free_play && !dead && !loaded && ++wait >= 30) { /* the level's end as the game asks for it (test_go's head) */
+            if (g_go[g_go_i].how == 'o') prove_poke(frame, SA_V_LIVES, 1, 0, "test:lives");
+            prove_poke(frame, SA_V_EXIT_REQ, 2, g_go[g_go_i].how == 't' ? 4 : g_go[g_go_i].how == 'q' ? 6 : 2, "test:exit_req");
+            wait = 0;
+        }
+        if (ls != 0xF && ls != 0x10 && ls != 4) dead = 1;
+        if (dead && here && ls == 4) { loaded = 1; dead = 0; }
+        g_go_start = ls == 0x13 && frame % 60 < 6; /* GAME OVER: Continue */
+    }
     calm = loaded && here && free_play ? calm + 1 : 0;
     if (calm < 30) return;
-    calm = loaded = 0;
+    calm = loaded = wait = puts = 0;
+    if (g_go_i >= 0) { /* what a player reads for it (tools/gates.sh section-order) */
+        const int c = (int)sa_rd16(SA_V_CHAR), l = g_go[g_go_i].lv, a = g_go[g_go_i].act, row = warp_here();
+        int n = 0, k = warp_section(c, l, row, &n);
+        printf("go: frame %u char %d %c%d,%d section %d of %d \"%s\"\n", (unsigned)frame, c,
+               g_go[g_go_i].how ? g_go[g_go_i].how : ' ', l, a, k, n, warp_place_name(c, l, row));
+    }
     if (++g_go_i >= g_go_n) {
         g_go_end = 1;
         return;
     }
-    if (g_go[g_go_i].how == 's') return;
-    if (g_go[g_go_i].how == 'w') {
+    /* another act of the same level: a field's area and a stage's next act come without a level load */
+    near = sa_rd16(SA_V_LEVEL) == g_go[g_go_i].lv && (int)sa_rd16(SA_V_ACT) != go_act(g_go_i);
+    if (g_go[g_go_i].how && !go_warps(g_go_i)) return;
+    if (go_warps(g_go_i)) {
         g_go_arm = 1;
         return;
     }
@@ -484,9 +588,11 @@ int datarun_input(int f, DcInput *in) {
         in->buttons |= (u16)warp_script_buttons(&g_script, (u32)f); /* "btn" (tests: pause) */
     }
     if (g_go_arm) { /* SA_TEST_GO: a warp of its list, or its end */
-        warp_arm((u32)f, g_go[g_go_i].lv, g_go[g_go_i].act, WARP_VIA_SCRIPT);
+        warp_arm((u32)f, g_go[g_go_i].lv, g_go[g_go_i].act, g_go[g_go_i].how == 'm' ? WARP_VIA_MENU : WARP_VIA_SCRIPT);
         g_go_arm = 0;
     }
+    test_walk(in); /* SA_TEST_GO: on foot */
+    if (g_go_start) in->buttons |= DC_BTN_START;
     /* (SA_PRESS_START40's last tap, field 2,470, may have paused the game: nobody else goes on) */
     if (g_go_n && f >= 2500 && f % 40 >= 30 && f % 40 < 36 && sa_rd16(SA_V_LSTATE) == 0x10) in->buttons |= DC_BTN_START;
     if (g_go_end && !end) {
@@ -581,6 +687,7 @@ void datarun_boundary(u32 frame) {
     if (g_live && chaos7bot_rings(&ca, &cv)) prove_poke(frame, ca, 2, cv, "chaos7:rings");
     if (g_test_rings >= 0) test_rings(frame);
     if (g_live && g_go_n) test_go(frame);
+    test_at(frame);
     if (g_skip || g_replaying) { /* live: the watch and a request's writes; a replay: the watch (the stop fence) */
         SkipCpu c = {g_cpu.pc, g_cpu.r[15], g_cpu.gbr, g_cpu.mach, g_cpu.macl, g_cpu.fr[12], g_cpu.fr[13],
                      g_cpu.fr[14], g_cpu.fr[15]};

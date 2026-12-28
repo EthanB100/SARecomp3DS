@@ -167,12 +167,23 @@ s32 whole_run(Sh4 *c, u32 i);                /* function i from the state in c, 
 s32 whole_direct_hook(Sh4 *c, u32 i, s32 left, u8 *sph);
 #define WHOLE_FORCED(site) (UNLIKELY(g_whole_force != NULL) && g_whole_force(site))
 #define WHOLE_PLANT(k) (UNLIKELY(g_whole_plant == (k)))
-#define WHOLE_DIRECT(c, i, fn, left, sph) (UNLIKELY(g_whole_hook != NULL) ? whole_direct_hook((c), (i), (left), (sph)) : fn((c), (left), (sph)))
+#define WHOLE_DIRECT(c, i, fn, left, sph) (WHOLE_NEAR(#fn) ? g_whole_near((c), (left), (sph), (fn)) : \
+    UNLIKELY(g_whole_hook != NULL) ? whole_direct_hook((c), (i), (left), (sph)) : fn((c), (left), (sph)))
 #else
 #define WHOLE_FORCED(site) 0
 #define WHOLE_PLANT(k) 0
-#define WHOLE_DIRECT(c, i, fn, left, sph) fn((c), (left), (sph))
+#define WHOLE_DIRECT(c, i, fn, left, sph) (WHOLE_NEAR(#fn) ? g_whole_near((c), (left), (sph), (fn)) : fn((c), (left), (sph)))
 #endif
+/* One routine that whole functions call in C has a native that stands only at times: the near list, while a level's sheet of water is known
+ * (natives/water.c). A look-up would find it; a call in C asks here. fn: the whole function, for what the native does not answer. NULL: none
+ * stands. (The name is compared by the compiler: no other call pays for it.) */
+extern s32 (*g_whole_near)(Sh4 *c, s32 left, u8 *sph, WholeFn fn);
+#define WHOLE_NEAR(name) (__extension__({ \
+    _Static_assert(__builtin_strcmp(name, "W_8C029400") && __builtin_strcmp(name, "W_8C02D2E0") && __builtin_strcmp(name, "W_8C02A680") && \
+                   __builtin_strcmp(name, "W_8C02B2D6") && __builtin_strcmp(name, "W_8C02D060") && __builtin_strcmp(name, "W_8C028EC2"), \
+                   "a call in C of a routine at which a native of water.c can stand (water_stands), or of the one with the making in it:" \
+                   " it needs a way as the near list's"); \
+    !__builtin_strcmp(name, "W_8C028BFE") && UNLIKELY(g_whole_near != NULL); }))
 
 /* The tests. After a call: may the function go on (a call that gave WHOLE_LEFT fails it as well)? At a loop's end, when
  * something in the loop stores or calls; and when nothing does (such a loop has the idle check too, as the blocks have it:

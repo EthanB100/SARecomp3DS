@@ -85,6 +85,7 @@
 #define SA_V_SET_COUNT 0x8C79A31Cu
 #define SA_FN_SAVE_POINT 0x0C064E80u /* object main routines, compared without the P1 bits */
 #define SA_FN_CAPSULE 0x0C062580u
+#define SA_FN_SCENE_CHANGER 0x0C0349CCu /* "C SCENECHANGER"; its z angle: level << 8 | entrance << 4 | act it leads to */
 #define SA_FN_BALLOON 0x0C059D60u
 
 /* Reads of main RAM at a game address (any mirror), unaligned allowed. */

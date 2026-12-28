@@ -11,7 +11,7 @@
 
 #define SA_VERSION_MAJOR 0
 #define SA_VERSION_MINOR 5
-#define SA_VERSION_PATCH 1
+#define SA_VERSION_PATCH 2
 
 #define SA_VERSION_TEXT2_(a, b, c) #a "." #b "." #c
 #define SA_VERSION_TEXT_(a, b, c) SA_VERSION_TEXT2_(a, b, c)

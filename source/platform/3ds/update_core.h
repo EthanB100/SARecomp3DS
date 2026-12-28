@@ -6,7 +6,7 @@
  *
  *   sarecomp3ds-update 1 release                      line 1: the channel word, inside the signed bytes
  *   seq 3                                             exactly one, 1 to 2^31-1; a lower one than seen is stale
- *   game sarecomp3ds 0.5.1 <size> <sha256> <path>     at most one line per name; only the app's own name is read
+ *   game sarecomp3ds 0.5.2 <size> <sha256> <path>     at most one line per name; only the app's own name is read
  *   game sarecomp3ds-3d 0.2.0 <size> <sha256> <path>  the retired 3D game: 0.2.0 for good
  *   point sarecomp3ds <text>                          what is new, a bullet point each (docs/design/update-notes.md)
  *   note sarecomp3ds <text>                           the longer list, behind the page's row "What's new" (since 0.5.1)
@@ -236,7 +236,7 @@ typedef enum UpdText {
 typedef struct UpdTextArgs {
     UpdVersion newer;     /* %v */
     UpdVersion installed; /* %i */
-    int flavour;          /* %g "Sonic Adventure", %t "v0.5.1" (of newer); never UPD_FL_3D, the notice's retired line */
+    int flavour;          /* %g "Sonic Adventure", %t "v0.5.2" (of newer); never UPD_FL_3D, the notice's retired line */
     unsigned err;         /* %x, with UPD_R_ERROR */
     uint64_t total;       /* %m: bytes, shown as megabytes with one decimal (the update's file) */
     uint64_t done;        /* %d: bytes so far, as %m */

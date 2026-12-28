@@ -9,7 +9,11 @@
 #include "core/natives/matrix_leaf.h"
 #include "core/natives/native_common.h" /* sh4_step1 */
 #include "core/natives/ninja_native.h"
+#include "core/natives/objfar.h"
+#include "core/natives/tailsonce.h"
+#include "core/natives/trails_on.h"
 #include "core/natives/trifar_guest.h"
+#include "core/natives/water.h"
 #include "core/video/ta.h"
 #include "core/whole.h"
 
@@ -21,15 +25,19 @@
  * whether the switch changes how many instructions the game's processor counts (tools/reports/keymix.py measures such a
  * row in another way): 1, or 2 when words of main RAM that nothing reads differ too. The rows' places are the bits of the
  * column mix: add new rows at the end. At most 32: routines.16 and .32 gave their places to newer ones, since a console had
- * shown that they do nothing in play (their work is in the loads), and so did walkcf.8 (nothing of it in play either) and
- * njdraw.4 (a console showed about a tenth of a millisecond, hardly more than its error; it is off by default).
+ * shown that they do nothing in play (their work is in the loads), and so did walkcf.8 (nothing of it in play either),
+ * njdraw.4 (a console showed about a tenth of a millisecond, hardly more than its error; it is off by default), walkcf.2
+ * (the same, and nothing at all in the picture after), walkcf.16 (a tenth too, 0.105 +- 0.070 in the same acts; its place
+ * is that of trails), walkcf.32 (a console showed nothing of it) and njclip.1 (nothing at all, neither in its picture nor in
+ * the next: the triangles it skips are few; its place is that of water). objfar has the place of routines.4, whose work it
+ * does in another way: while it is on, nothing asks for that one.
  * A switch may be a row when both of its ways give the same game, and when what it asks for at the start is there
  * whether it is on or off then. One that the lookup reads needs a door (keymix.h). The table is full: onepass.32 (small
  * models in one piece) has no row of its own, and onepass.8's shows both, since without that bit nothing asks for it. */
 typedef struct KeymixRow { const char *name; int *var; int bits; const int *need; int counts; } KeymixRow;
 static const KeymixRow k_row[] = {
     {"walkcf.1", &g_walkcf_on, WCF_LISTC, NULL, 0},
-    {"walkcf.2", &g_walkcf_on, WCF_LISTE, NULL, 0},
+    {"tails_once", &g_tails_once, 1, NULL, 2}, /* read at the load of a context: no door */
     {"walkcf.4", &g_walkcf_on, WCF_WALK, NULL, 0},
     {"njdraw.1", &g_nj_draw, NJD_TXRAM, NULL, 0},
     {"njdraw.2", &g_nj_draw, NJD_CWRUN, NULL, 0},
@@ -39,17 +47,17 @@ static const KeymixRow k_row[] = {
     {"onepass.2", &g_onepass, ONEPASS_CONTEXT, NULL, 0},
     {"routines.1", &g_routines, RTN_TREE, NULL, 0},
     {"routines.2", &g_routines, RTN_PATH, NULL, 0}, /* a door: game_native.c gn_path_door */
-    {"routines.4", &g_routines, RTN_NEAR, NULL, 0},
+    {"objfar", &g_objfar_on, 1, NULL, 1}, /* doors: the natives themselves (objfar.c of_walk) */
     {"routines.8", &g_routines, RTN_RANGE, NULL, 0}, /* doors: gn_range_door, gn_range_in_door */
     {"stripjob", &g_ta_stripjob, 1, NULL, 0},
     {"routines.16384", &g_routines, RTN_PIECES, NULL, 0}, /* a door: gn_pieces_door */
-    {"walkcf.16", &g_walkcf_on, WCF_KEYS, NULL, 0},
-    {"walkcf.32", &g_walkcf_on, WCF_BSEARCH, NULL, 0},
+    {"trails", &g_trails, TRL_BUILT, NULL, 0}, /* doors: the natives themselves (trails.c TR_ASK) */
+    {"unseen", &g_unseen_on, 1, &g_offscreen, 2}, /* read at every model outside the picture: no door */
     {"onepass.4", &g_onepass, ONEPASS_SETS, NULL, 0},
     {"onepass.8", &g_onepass, ONEPASS_MODEL, NULL, 0},
     {"onepass.16", &g_onepass, ONEPASS_ARCS, NULL, 0},
     {"leaves", &g_mx_leaf, ML_BUILT, NULL, 0}, /* doors: matrix_native.c k_mx_door */
-    {"njclip.1", &g_nj_clip, NJC_DROP, NULL, 0},
+    {"water", &g_water, WA_ALL, NULL, 2}, /* doors: the natives themselves (water.c WA_DOOR) */
     {"njclip.2", &g_nj_clip, NJC_CUT, NULL, 0},
     {"njclip.4", &g_nj_clip, NJC_WALK, NULL, 0},
     {"hidden_draw", &g_hidden_on, 1, NULL, 2}, /* read at every push and determinant: no door */
@@ -73,7 +81,7 @@ static u32 g_extra;                              /* its kind for the picture bei
 
 /* The switches that give the render job other work, on another core beside the next picture (the log names them: the tool
  * says how much longer or shorter the job becomes, and what that costs the main core there, or saves it). */
-static const int *const k_moves[] = {&g_ta_stripjob, &g_ta_stripidx, &g_offscreen};
+static const int *const k_moves[] = {&g_ta_stripjob, &g_ta_stripidx, &g_offscreen, &g_unseen_on, &g_tails_once};
 static int moves(const KeymixRow *r) {
     for (u32 i = 0; i < sizeof k_moves / sizeof k_moves[0]; i++)
         if (r->var == k_moves[i]) return 1;
@@ -105,6 +113,7 @@ int keymix_start(int what) {
     native_lookup(0x8C037202u, &none);
     game_native_lookup(0x8C037202u, &none);
     game_native2_lookup(0x8C037202u, &none);
+    trails_lookup(0x8C037202u, &none);
     for (u32 i = 0; i < ROWS; i++)
         if (row_on(&k_row[i]) && (!k_row[i].need || *k_row[i].need > 0)) g_mask |= 1u << i;
     if (!(what & KEYMIX_SWITCHES)) g_mask = 0;
@@ -167,9 +176,8 @@ int keymix_say(int which, char *line, int size) {
 
 /* A door's other side: as idle_skip.c is_wrap runs the block behind a head. */
 void keymix_behind(Sh4 *c) {
-    static struct { RecompFront real; u32 gen; } behind[16];
-    const u32 k = (c->pc >> 2 ^ c->pc >> 9) & 15u;  /* (a place of its own for each routine of game_native.c with a door, but the level's
-                                                     * pieces, once a step, have that of 0x8C091928) */
+    static struct { RecompFront real; u32 gen; } behind[KEYMIX_PLACES];
+    const u32 k = keymix_place(c->pc);
     RecompFront *const real = &behind[k].real;
     if (real->pc != c->pc || behind[k].gen != c->code_gen) {
         recomp_lookup_behind(c->pc, real);

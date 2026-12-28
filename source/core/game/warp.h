@@ -37,7 +37,7 @@
 /* Called just before a write: boundary, guest address, size (1, 2, 4), new
  * value, the value it replaces, request number (0 = an assist) and what it
  * is ("char", "next_level", "next_act", "exit_req", "entrance", "prev_level",
- * "prev_act", "lives", "upgrade:...", "withdraw:..."). In dry mode the write
+ * "prev_act", "start_x", "back:start_x", "lives", "upgrade:...", "withdraw:..."). In dry mode the write
  * does not happen. */
 typedef void (*WarpPokeFn)(u32 frame, u32 addr, int size, u32 val, u32 old, u32 req, const char *why);
 /* One complete log line, without a newline. */
@@ -92,6 +92,9 @@ int warp_arm(u32 frame, int lv, int act, int via);
  * before the quit and the story start, which the game saves), and the upgrades assist follows the character
  * played. */
 int warp_arm_as(u32 frame, int lv, int act, int ch, int via);
+/* The row of the warp table the player is in now (warp_targets.h warp_row_act): the game's act, or the act of the row
+ * whose place he began at, so that a stretch reads the same number however he came there. */
+int warp_here(void);
 /* WarpStatus.drive: WAIT for free play in a field (or warping to one), PAUSE pressing START, MENU choosing Quit,
  * QUIT on the way to the title, START the story start (until the request at its first level start; the machine's
  * own phase after the story start, WARP_DRIVE_OPEN, is reported as WARP_DRIVE_START), TITLE at the title with the
@@ -301,8 +304,10 @@ void warp_feed_command(const char *line);
 /* Scripted commands (host SA_WARP_SCRIPT):
  * "F:cmd;F:cmd;..." with cmd one of
  *   char C          warp_set_story_char
- *   warp L,A        warp_arm via script (any level; same-level through a field)
- *   warpd L,A       the same, same-level warps direct (WARP_VIA_DIRECT)
+ *   warp L,A        warp_arm via script (any level; same-level through a field). A row that begins at a place inside an
+ *                   act begins there, as from the Menu: warp 8,2 as Sonic is the tunnel to Ice Cap 3, warpd 8,2 the
+ *                   act's own start on the snowboard (warp_targets.h WarpPlace)
+ *   warpd L,A       the same, same-level warps direct (WARP_VIA_DIRECT), and to the game's act itself, never to a place
  *   menu L,A        warp_arm via menu (only what the menu offers)
  *   warp L,A,C      (also warpd, menu) the same as character C (warp_arm_as)
  *   cancel          warp_cancel

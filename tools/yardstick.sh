@@ -41,8 +41,14 @@
 #                      log's "fast: trifar on|off" line says which, and a replay takes it, on the console too: use
 #                      another --out. The interpreter always runs them all, so its replay of such a recording compares
 #                      main and sound RAM.
+#        SA_OBJFAR=1   the same for the placed objects that are far away, passed over as the apps do ("fast: objfar on|off")
 #        SA_HIDDEN=1   the same for the drawing work of a step that is not drawn, left out as the apps do ("fast: hidden
-#                      on|off"); the interpreter's replay then compares sound RAM. Both together: as the apps run.
+#                      on|off"); the interpreter's replay then compares sound RAM.
+#        SA_UNSEEN=1   the same for a model outside the picture, left at once ("fast: unseen on|off", core natives/unseen.h;
+#                      with SA_OFFSCREEN=7).
+#        SA_TAILS_ONCE=1  the same for Tails drawn once in a picture ("fast: tails once on|off"): it does something only with a
+#                      --chain that plays as Tails ("2:2,2@3000;17,0@3000").
+#        SA_WATER=31   the same for a sheet of water as one thing ("fast: water N"). All six together: as the apps run.
 # output: one line "yardstick: OK|FAIL ..." with the checkpoint counts, the card hash and the arrival field of every
 #         target; details and the per-run out.txt are in DIR. Exit 0 on OK, 1 on FAIL, 2 on a usage error.
 # Pass criteria (as gate_fast_replay in tools/gates.sh): "replay: OK, N of N checkpoints match" with N the recording's
@@ -63,8 +69,16 @@ VIDEO=${SA_VIDEO:-60}
 case $VIDEO in 50|60) ;; *) echo "yardstick.sh: SA_VIDEO must be 60 or 50" >&2; exit 2 ;; esac
 TRIFAR=${SA_TRIFAR:-0}
 case $TRIFAR in ''|0) TRIFAR=0 ;; *) TRIFAR=1 ;; esac
+OBJFAR=${SA_OBJFAR:-0}
+case $OBJFAR in ''|0) OBJFAR=0 ;; *) OBJFAR=1 ;; esac
 HIDDEN=${SA_HIDDEN:-0}
 case $HIDDEN in ''|0) HIDDEN=0 ;; *) HIDDEN=1 ;; esac
+UNSEEN=${SA_UNSEEN:-0}
+case $UNSEEN in ''|0) UNSEEN=0 ;; *) UNSEEN=1 ;; esac
+TAILS=${SA_TAILS_ONCE:-0}
+case $TAILS in ''|0) TAILS=0 ;; *) TAILS=1 ;; esac
+WATER=${SA_WATER:-0}
+case $WATER in ''|0) WATER=0 ;; esac
 CHAIN="0:6,2@3000;10,1@3000;4,2@3000;2,0@3000;2,1@3000;5,0@3000"
 while [ $# -gt 0 ]; do
     case $1 in
@@ -117,7 +131,11 @@ if [ $SKIP = 0 ]; then
     [ $FOLLOWER = 1 ] && fo=(SA_WARP_FOLLOWER=1)
     [ $VIDEO = 50 ] && fo+=(SA_VIDEO=50)
     [ $TRIFAR = 1 ] && fo+=(SA_TRIFAR=1)
+    [ $OBJFAR = 1 ] && fo+=(SA_OBJFAR=1)
     [ $HIDDEN = 1 ] && fo+=(SA_HIDDEN=1)
+    [ $UNSEEN = 1 ] && fo+=(SA_UNSEEN=1 SA_OFFSCREEN=7)
+    [ $TAILS = 1 ] && fo+=(SA_TAILS_ONCE=1)
+    [ $WATER != 0 ] && fo+=(SA_WATER=$WATER)
     run "$REC" SA_FAST=1 SA_VMU=fresh SA_RTC_BASE=2400000000 SA_WARP="$CHAIN" SA_BOT_LIVES=1 SA_NO_RENDER=1 \
         SA_FRAMELOG=. SA_SCENELOG=map.txt "${fo[@]}"
     [ "$(cat "$REC/rc")" = 0 ] || why="$why; recording exit $(cat "$REC/rc")"
@@ -127,7 +145,12 @@ grep -q '^engine: fast ' "$REC/log.txt" || why="$why; the recording has no engin
 grep -q '^vmu: a1 fresh' "$REC/log.txt" || why="$why; the recording has no fresh card"
 grep -qE "^video: mode $VIDEO( |$)" "$REC/log.txt" || why="$why; the recording is not in the $VIDEO Hz mode"
 [ $TRIFAR = 0 ] || grep -q '^fast: trifar on' "$REC/log.txt" || why="$why; SA_TRIFAR=1 but the recording has the far triangles run"
+[ $OBJFAR = 0 ] || grep -q '^fast: objfar on' "$REC/log.txt" || why="$why; SA_OBJFAR=1 but the recording asks for every placed object"
 [ $HIDDEN = 0 ] || grep -q '^fast: hidden on' "$REC/log.txt" || why="$why; SA_HIDDEN=1 but the recording has that work run"
+[ $TAILS = 0 ] || grep -q '^fast: tails once on' "$REC/log.txt" || why="$why; SA_TAILS_ONCE=1 but the recording draws Tails three times"
+[ $UNSEEN = 0 ] || grep -q '^fast: unseen on' "$REC/log.txt" || why="$why; SA_UNSEEN=1 but the recording draws every model"
+OFFS=; ! grep -q '^fast: unseen on' "$REC/log.txt" || OFFS=SA_OFFSCREEN=7 # a replay leaves the models only if it asks where they are
+[ $WATER = 0 ] || grep -q "^fast: water $WATER" "$REC/log.txt" || why="$why; SA_WATER=$WATER but the recording has another state of it"
 nf=$(grep -c '^poke: .* follower:story_flag_48$' "$REC/log.txt")
 if [ $FOLLOWER = 1 ]; then
     [ "$nf" -ge 1 ] || why="$why; SA_WARP_FOLLOWER=1 but the recording has no follower poke"
@@ -142,7 +165,7 @@ card=$(grep -m1 '^vmu: end' "$REC/out.txt" 2>/dev/null | grep -o 'hash [0-9A-F]*
 lasth=$(grep '^hash: ' "$REC/log.txt" | tail -1 | awk '{print $3}')
 arr=$(grep '^warp: .* arrived ' "$REC/log.txt" | awk '{printf "%s%s", (n++ ? "," : ""), $3}')
 LW=$(cygpath -m "$REC/log.txt")
-ALLON="SA_NJ_DRAW=15 SA_TRIFAR=1 SA_STRIPJOB=1 SA_STRIPIDX=1 SA_OFFSCREEN=7" # the mixer mixes what is on at the start: here also the switches whose default is off
+ALLON="SA_NJ_DRAW=15 SA_TRIFAR=1 SA_OBJFAR=1 SA_STRIPJOB=1 SA_STRIPIDX=1 SA_OFFSCREEN=7" # the mixer mixes what is on at the start: here also the switches whose default is off
 if [ -n "$MIX" ]; then # a short session recorded while the switches are mixed: its replay must know that, and hold
     f=$FRAMES; FRAMES=6100
     run "$OUT/mixrec" SA_FAST=1 SA_VMU=fresh SA_RTC_BASE=2400000000 SA_WARP="0:6,2@600" SA_BOT_LIVES=1 SA_NO_RENDER=1 \
@@ -156,7 +179,7 @@ fi
 for k in recomp interp $MIX; do
     if [ $k = interp ]; then run "$OUT/$k" SA_REPLAY="$LW" SA_NO_RENDER=1 SA_NO_RECOMP=1
     elif [ $k = keymix ]; then run "$OUT/$k" SA_REPLAY="$LW" SA_NO_RENDER=1 SA_KEYMIX=3 $ALLON
-    else run "$OUT/$k" SA_REPLAY="$LW" SA_NO_RENDER=1; fi
+    else run "$OUT/$k" SA_REPLAY="$LW" SA_NO_RENDER=1 $OFFS; fi
     o=$OUT/$k/out.txt
     r=$(grep -m1 '^replay: \(OK\|FAILED\)' "$o")
     case $r in "replay: OK, $nh of $nh checkpoints match"*) ;; *) why="$why; $k: ${r:-no replay verdict}" ;; esac

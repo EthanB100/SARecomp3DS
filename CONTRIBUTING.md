@@ -91,7 +91,7 @@ No other build is published, the hardware test included: a build you make yourse
 
 The update check tells installed copies of a new release. The routine, per release:
 
-1. Raise the version in `source/platform/3ds/version.h` and write the CHANGELOG heading (`## 0.5.2 - date`) before
+1. Raise the version in `source/platform/3ds/version.h` and write the CHANGELOG heading (`## 0.5.3 - date`) before
    the first build. Look whether devkitPro has a newer `3ds-curl`, `3ds-mbedtls` or `3ds-zlib`; if so take it, correct
    `THIRD_PARTY_NOTICES.md`, and try the update check and Update now again in step 3.
 2. Build with `./build.sh --release -j2 RAWTWIN=1` (`--release` turns Update now on: `SA_UPDATE_OFFICIAL`), prove the
@@ -105,7 +105,7 @@ The update check tells installed copies of a new release. The routine, per relea
    maintainer's banner picture, banner sound or icon, and libraries whose versions differ from those in
    `THIRD_PARTY_NOTICES.md`; it prints the manifest line with the CIA's size and SHA-256.
 3. Try the exact files on a console.
-4. Publish the release (`v0.5.2`) with its file, its install QR code and a link to
+4. Publish the release (`v0.5.3`) with its file, its install QR code and a link to
    `THIRD_PARTY_NOTICES.md` at the tag. Until step 5 a file may still be replaced.
 5. Last: download each published file, check its size and SHA-256 against step 2's line, then
    `tools/packaging/update_manifest.py set sarecomp3ds ... --point "..." --note "..."` (up to four lines of what is new,
@@ -138,7 +138,7 @@ every check and its expected lines. Run the checks for your change, with no exce
 | Emulation: the core, the recompiler or its generators, the natives, the AICA, timing | `tools/gates.sh` (the default list); `native-exits` and `native-selftest` for natives or the dispatcher; `walk-fuzz` for the searches in closed form; `trifar` for the sphere query's far triangles or the matrix push; `pairs-forge` for the pass over all pairs of objects; `sound-driver` for any change to the sound side, the ARM7 or the sound clock. Every line unchanged unless the change means to change it and says which and why. 3DS builds of both apps (`./build.sh`, `./build.sh --hwtest`) |
 | A new generated set | the default gates, the rounding check (`EXTRA_CFLAGS=-frounding-math tools/gates.sh`), 3DS builds of both apps, then the link order and the order of the code |
 | The order of the code: `tools/layout/coldsplit.py`, a new `build/blockorder` | `tests/run.sh code_order`; for both apps `tools/layout/coldsplit_check.py` with planted faults and equal end states of all pictures ([docs/design/code-order.md](docs/design/code-order.md)); no gate of the PC runner sees it |
-| The fast runtime, the fast set, links, `ta_defer`, the render job, the draw glue | the default gates (exact mode must not move) and `g5600-fast`, `fast-replay`, `fast-probe`, `lag-replay`, `sound-driver`, `trifar`, `hidden`, `stripjob`, `stripidx`, the yardstick (`tools/yardstick.sh`); 3DS builds of both apps |
+| The fast runtime, the fast set, links, `ta_defer`, the render job, the draw glue | the default gates (exact mode must not move) and `g5600-fast`, `fast-replay`, `fast-probe`, `lag-replay`, `lag-clock`, `sound-driver`, `trifar`, `hidden`, `stripjob`, `stripidx`, the yardstick (`tools/yardstick.sh`); 3DS builds of both apps |
 | Whole functions: `source/core/whole*`, `tools/recomp/sh4gen_whole.py` and its two lists, a native with a called form | the row above; `called-forms` and `whole-shadow`; the rest of [docs/TESTING.md](docs/TESTING.md), "Whole functions" |
 | Display only: the bottom screen, HUD drawing, renderer output, audio output | `tools/gates.sh g5600`, a 3DS build, and a screenshot of the result. No replay campaigns |
 | 3D: the 3D code in `source/platform/3ds/` (`s3d_*`, the 3D parts of `pvr_c3d.c`), `source/core/video/pvr_s3d*.h`, the 3D tests | `tests/run.sh`, `tools/gates.sh g5600 g5600-fast`; both apps (`./build.sh`, `./build.sh --hwtest`); the hardware test's top-screen hash (`topcmd`) and 3D entry counts with the slider down equal before and after; a screenshot of both eyes |
