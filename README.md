@@ -6,6 +6,9 @@ the bottom screen and updates from inside the game. The app reads the game from 
 This is an unofficial homebrew project in active development. The ready-to-install `sarecomp3ds.cia` is on the
 [Releases page](https://github.com/EthanB100/sarecomp3ds/releases). The repository itself holds source code only.
 
+**AI use:** The code and documentation are written by AI (Claude). I decide what gets built, test it on my own New 3DS
+and release it.
+
 **New here?** Check [what you need](#what-you-need), then follow the [setup guide](#install). It has four steps.
 
 **Already playing?** See [Updating](#updating). [CHANGELOG.md](CHANGELOG.md) says what each version brings.
